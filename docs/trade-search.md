@@ -1,0 +1,12 @@
+# Trade Search
+
+Open **Item Tools → Trade search**. Select **Paste rare item** with an English rare item copied, or choose **Use inspected item** to reuse the current Inspect snapshot. For a wanted upgrade, choose **New brief**, name it, enter a class and base, and add the stats you want.
+
+1. Select the league. Set **Solo Self-Found** to use the brief as a wanted-item checklist with trade links, budget, and prices hidden.
+2. Select a stat to set **Required** and any minimum or maximum for the selected numeric value. Explicit affixes start required on an imported rare. Displayed properties, implicit, socket and enchant lines start optional. You can add wanted stats by source and use `#` for a numeric roll.
+3. Choose **Apply stat** after editing a row. Choose **Undo change** for each adjustment you want to reverse. For a multi-value line, such as added damage, choose the first or second value before setting bounds. Displayed weapon properties may include local modifiers and quality. Their values are tracked independently of the modifier lines.
+4. Set an optional budget, such as `4 Exalted Orbs`. Use **Copy brief** to copy the league, class, base and current criteria. **Open trade** opens official PoE 2 trade in your browser. Select the league and base there, add the required stats, and then use the optional stats to compare results. Paste the URL of a search you ran into **Saved official search URL** to reopen it later. Edits to the brief and a saved web search are independent, so recheck the browser filters after changing the brief.
+
+In **Comparables**, paste a copied rare item and enter its asking price, currency, league, observation date and source. The report ranks manually recorded listings and explains how they match or differ. Matches use the displayed English wording and source, so lines from different origins stay distinct and ambiguous copies may need review. Fewer than three qualifying listings are labelled a limited sample. Asking prices are observations, and prices in different currencies are shown separately.
+
+**Save brief** stores the criteria, listings, official URL and recent stat undo history in `trade-searches.json` beside the executable. Choose a saved entry and select **Open** to review or edit it later. Use **Retire brief** to archive it and **Restore brief** to bring it back. The brief stores extracted item facts. Pasting or editing a brief leaves the game item alone.

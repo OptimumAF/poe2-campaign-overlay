@@ -17,15 +17,17 @@ pub enum Tool {
     Waystone,
     Filter,
     Spirit,
+    Trade,
 }
 
 impl Tool {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Inspect,
         Self::Compare,
         Self::Waystone,
         Self::Filter,
         Self::Spirit,
+        Self::Trade,
     ];
 
     pub fn title(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Tool {
             Self::Waystone => "Waystone Check",
             Self::Filter => "Loot Filter Trace",
             Self::Spirit => "Spirit Check",
+            Self::Trade => "Trade Search",
         }
     }
 
@@ -55,6 +58,9 @@ impl Tool {
             Self::Spirit => {
                 "Find Spirit costs and skill requirements by weapon set.\r\n\r\nNeeds manually entered values for the selected set."
             }
+            Self::Trade => {
+                "Build a rare-item search from a copy or desired stats. Relax one affix at a time and review manually recorded comparables."
+            }
         }
     }
 
@@ -65,6 +71,7 @@ impl Tool {
             Self::Waystone => "map atlas tablet danger regex",
             Self::Filter => "loot visibility continue imports",
             Self::Spirit => "aura reservation skill support attributes",
+            Self::Trade => "rare market listings comparable prices budget buy ssf",
         }
     }
 }
@@ -176,12 +183,14 @@ mod tests {
                 Tool::Waystone,
                 Tool::Compare,
                 Tool::Inspect,
-                Tool::Filter
+                Tool::Filter,
+                Tool::Trade,
             ],
         );
         assert_eq!(prefs.search("DPS swap"), [Tool::Compare]);
         assert!(prefs.search("loot dps").is_empty());
         assert_eq!(prefs.search("loot imports"), [Tool::Filter]);
+        assert_eq!(prefs.search("rare comparable"), [Tool::Trade]);
         prefs.toggle_favorite(None, Tool::Waystone).unwrap();
         assert_eq!(
             prefs.search("")[..3],

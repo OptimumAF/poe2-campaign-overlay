@@ -14,6 +14,8 @@ build-link.json
 quest-choices.json
 waystone-profiles.json
 item-tools.json
+trade-searches.json
+trade-searches.lock
 log-settings.json
 Client.txt
 *.log

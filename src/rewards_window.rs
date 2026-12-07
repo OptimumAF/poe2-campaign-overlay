@@ -73,6 +73,9 @@ use hub_controls::{CLEAR_PIN, HubControls, INSPECT_RESULT, OPEN_TOOL, PIN_RESULT
 #[path = "spirit_controls.rs"]
 mod spirit_controls;
 use spirit_controls::SpiritControls;
+#[path = "trade_controls.rs"]
+mod trade_controls;
+use trade_controls::TradeControls;
 #[path = "waystone_controls.rs"]
 mod waystone_controls;
 use waystone_controls::WaystoneControls;
@@ -129,6 +132,7 @@ const TOOL_COMPARE_TAB: u16 = 172;
 const TOOL_WAYSTONE_TAB: u16 = 173;
 const TOOL_FILTER_TAB: u16 = 174;
 const TOOL_SPIRIT_TAB: u16 = 175;
+const TOOL_TRADE_TAB: u16 = 176;
 const QUEST_NAV: u16 = 210;
 const QUEST_PICK: u16 = 211;
 const REWARD_PICK: u16 = 212;
@@ -164,6 +168,7 @@ enum Section {
     Filter,
     Spirit,
     Tools,
+    Trade,
 }
 
 impl Section {
@@ -174,6 +179,7 @@ impl Section {
             Self::Waystone => Some(Tool::Waystone),
             Self::Filter => Some(Tool::Filter),
             Self::Spirit => Some(Tool::Spirit),
+            Self::Trade => Some(Tool::Trade),
             _ => None,
         }
     }
@@ -195,6 +201,7 @@ impl From<Tool> for Section {
             Tool::Waystone => Self::Waystone,
             Tool::Filter => Self::Filter,
             Tool::Spirit => Self::Spirit,
+            Tool::Trade => Self::Trade,
         }
     }
 }
@@ -229,7 +236,8 @@ struct Dialog {
     hub: HubControls,
     tool_notice: Option<String>,
     tool_context: String,
-    tool_tabs: [HWND; 5],
+    tool_tabs: [HWND; 6],
+    trade: TradeControls,
     quest_fields: [HWND; 4],
     quest_group: usize,
     quest_key: Option<String>,
@@ -1012,21 +1020,28 @@ impl Dialog {
                 window,
                 w!("BUTTON"),
                 title,
-                (x, 109, 113, 31),
+                (x, 109, 95, 31),
                 id,
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )
         };
         let tool_tabs = [
             tool_tab(TOOL_INSPECT_TAB, "Inspect item", 222)?,
-            tool_tab(TOOL_COMPARE_TAB, "Compare gear", 342)?,
-            tool_tab(TOOL_WAYSTONE_TAB, "Waystone check", 462)?,
-            tool_tab(TOOL_FILTER_TAB, "Loot filter trace", 582)?,
-            tool_tab(TOOL_SPIRIT_TAB, "Spirit check", 702)?,
+            tool_tab(TOOL_COMPARE_TAB, "Compare gear", 322)?,
+            tool_tab(TOOL_WAYSTONE_TAB, "Waystones", 422)?,
+            tool_tab(TOOL_FILTER_TAB, "Filter trace", 522)?,
+            tool_tab(TOOL_SPIRIT_TAB, "Spirit check", 622)?,
+            tool_tab(TOOL_TRADE_TAB, "Trade search", 722)?,
         ];
         let inspect = InspectControls::new(window)?;
         let filter = FilterControls::new(window)?;
         let spirit = SpiritControls::new(window)?;
+        let trade = TradeControls::new(
+            window,
+            prefs_path
+                .as_ref()
+                .map(|path| path.with_file_name(crate::trade_search::FILE)),
+        )?;
         let hub = HubControls::new(
             window,
             prefs_path
@@ -1333,6 +1348,7 @@ impl Dialog {
             tool_notice: None,
             tool_context: String::new(),
             tool_tabs,
+            trade,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_group: 0,
             quest_key: None,
@@ -1364,6 +1380,8 @@ impl Dialog {
         } else if dialog.page == Section::Tools {
             dialog.hub.reload();
             dialog.update_tool_context();
+        } else if dialog.page == Section::Trade {
+            dialog.trade.enter();
         }
         dialog.refresh(None);
         Ok(dialog)
@@ -1377,6 +1395,9 @@ impl Dialog {
         self.tool_notice = None;
         if page == Section::Tools {
             self.hub.reload();
+        }
+        if page == Section::Trade {
+            self.trade.enter();
         }
         if let Some(tool) = page.tool() {
             self.hub.select_tool(tool);
@@ -1570,6 +1591,7 @@ impl Dialog {
             Section::Waystone => self.waystone.first(),
             Section::Filter => self.filter.first(),
             Section::Spirit => self.spirit.first(),
+            Section::Trade => self.trade.first(),
             Section::Tools => self.hub.first(),
         }
     }
@@ -2007,6 +2029,10 @@ impl Dialog {
                 "Spirit Check",
                 "Find what keeps a skill from activating in each weapon set.",
             ),
+            Section::Trade => (
+                "Trade Search",
+                "Choose the stats that matter and review manually recorded listings.",
+            ),
             Section::Tools => ("Item Tools", "Search by tool or task, or choose a tab."),
         };
         draw_text(
@@ -2308,9 +2334,10 @@ impl Dialog {
             INSPECT_NAV => ("Item Tools", self.page.item_tool()),
             TOOL_INSPECT_TAB => ("Inspect item", self.page == Section::Inspect),
             TOOL_COMPARE_TAB => ("Compare gear", self.page == Section::Compare),
-            TOOL_WAYSTONE_TAB => ("Waystone check", self.page == Section::Waystone),
-            TOOL_FILTER_TAB => ("Loot filter trace", self.page == Section::Filter),
+            TOOL_WAYSTONE_TAB => ("Waystones", self.page == Section::Waystone),
+            TOOL_FILTER_TAB => ("Filter trace", self.page == Section::Filter),
             TOOL_SPIRIT_TAB => ("Spirit check", self.page == Section::Spirit),
+            TOOL_TRADE_TAB => ("Trade search", self.page == Section::Trade),
             INSPECT_PASTE => ("Paste item", false),
             INSPECT_CLEAR => ("Clear", false),
             INSPECT_COMPARE => (self.inspect.handoff_title(), false),
@@ -2326,13 +2353,15 @@ impl Dialog {
             CLEAR_BUILD => ("Disconnect build", false),
             SAVE_CHOICE => ("Save choice", false),
             PREVIEW_OVERLAY => ("Preview overlay", false),
-            id => match gear_controls::button_title(id)
-                .or_else(|| waystone_controls::button_title(id))
-                .or_else(|| filter_controls::button_title(id))
-                .or_else(|| self.spirit.button_title(id))
-                .or_else(|| self.hub.button_title(id))
-            {
-                Some(title) => (title, false),
+            id => match self.trade.button(id).or_else(|| {
+                gear_controls::button_title(id)
+                    .or_else(|| waystone_controls::button_title(id))
+                    .or_else(|| filter_controls::button_title(id))
+                    .or_else(|| self.spirit.button_title(id))
+                    .or_else(|| self.hub.button_title(id))
+                    .map(|title| (title, false))
+            }) {
+                Some(button) => button,
                 None => return false,
             },
         };
@@ -2356,6 +2385,7 @@ impl Dialog {
             TOOL_WAYSTONE_TAB,
             TOOL_FILTER_TAB,
             TOOL_SPIRIT_TAB,
+            TOOL_TRADE_TAB,
             SAVE_CHOICE,
             PREVIEW_OVERLAY,
         ]
@@ -2364,7 +2394,8 @@ impl Dialog {
             || waystone_controls::button_title(item.CtlID as u16).is_some()
             || filter_controls::button_title(item.CtlID as u16).is_some()
             || self.spirit.button_title(item.CtlID as u16).is_some()
-            || self.hub.button_title(item.CtlID as u16).is_some();
+            || self.hub.button_title(item.CtlID as u16).is_some()
+            || self.trade.button(item.CtlID as u16).is_some();
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -2477,6 +2508,7 @@ impl Dialog {
                     TOOL_WAYSTONE_TAB => Some(Section::Waystone),
                     TOOL_FILTER_TAB => Some(Section::Filter),
                     TOOL_SPIRIT_TAB => Some(Section::Spirit),
+                    TOOL_TRADE_TAB => Some(Section::Trade),
                     _ => None,
                 };
                 if let Some(tab) = tab {
@@ -2590,6 +2622,14 @@ impl Dialog {
             self.refresh(None);
             return Some(());
         }
+        if self.page == Section::Trade {
+            self.trade
+                .command(id, notification, self.inspect.item.current())?;
+            self.tool_notice = None;
+            self.refresh(None);
+            unsafe { InvalidateRect(self.window, null(), 0) };
+            return Some(());
+        }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
             match self.checklist.switch(&name) {
@@ -2655,6 +2695,7 @@ impl Dialog {
             Section::Compare => self.compare.comparison.candidate.current(),
             Section::Waystone => self.waystone.source_item(),
             Section::Filter => self.filter.source.clone(),
+            Section::Trade => self.trade.source(),
             _ => None,
         }
     }
@@ -2670,6 +2711,7 @@ impl Dialog {
             Tool::Waystone => self.waystone.pin_summary()?,
             Tool::Filter => self.filter.summary.clone()?,
             Tool::Spirit => self.spirit.pin_summary()?,
+            Tool::Trade => self.trade.pin_summary()?,
         };
         Pin::new(tool, &summary)
     }
@@ -2714,6 +2756,10 @@ impl Dialog {
             self.inspect.item.current().is_some(),
         );
         self.spirit.show(self.page == Section::Spirit);
+        self.trade.show(
+            self.page == Section::Trade,
+            self.inspect.item.current().is_some(),
+        );
         self.hub.show(
             self.page == Section::Tools,
             self.page.tool().is_some(),
@@ -2822,6 +2868,8 @@ impl Dialog {
             self.filter.status.clone()
         } else if self.page == Section::Spirit {
             self.spirit.status.clone()
+        } else if self.page == Section::Trade {
+            self.trade.status.clone()
         } else if self.page == Section::Build {
             self.build_status
                 .clone()
@@ -2877,6 +2925,18 @@ unsafe extern "system" fn window_proc(
     lp: LPARAM,
 ) -> LRESULT {
     match message {
+        WM_CLOSE => {
+            let confirmed = DIALOG.with(|slot| {
+                slot.try_borrow().ok().is_none_or(|dialog| {
+                    dialog
+                        .as_ref()
+                        .is_none_or(|dialog| dialog.trade.confirm_close())
+                })
+            });
+            if !confirmed {
+                return 0;
+            }
+        }
         WM_DESTROY => {
             let dialog = DIALOG.with(|slot| slot.borrow_mut().take());
             if dialog.is_some_and(|dialog| dialog.standalone) {
@@ -2962,6 +3022,8 @@ unsafe extern "system" fn window_proc(
                         i32::from(filter_controls::PATH),
                         i32::from(filter_controls::REPORT),
                         i32::from(spirit_controls::BREAKDOWN),
+                        i32::from(trade_controls::STAT_TEXT),
+                        i32::from(trade_controls::REPORT),
                     ]
                     .contains(&GetDlgCtrlID(lp as HWND))
                 };
@@ -3069,6 +3131,7 @@ unsafe extern "system" fn window_proc(
                         10 => Section::Filter,
                         11 => Section::Spirit,
                         12 => Section::Tools,
+                        13 => Section::Trade,
                         _ => Section::Overlay,
                     });
                 }
@@ -3244,6 +3307,9 @@ mod tests {
         fs::remove_file(path.with_file_name("quest-choices.json"))?;
         fs::remove_file(path.with_file_name("waystone-profiles.json"))?;
         fs::remove_file(path.with_file_name(tool_hub::FILE))?;
+        let trade_path = path.with_file_name(crate::trade_search::FILE);
+        fs::remove_file(trade_path.with_extension("lock"))?;
+        fs::remove_file(trade_path)?;
         fs::remove_file(path)?;
         fs::remove_dir(dir)
     }
@@ -3761,7 +3827,74 @@ mod tests {
                 window.click(PREVIEW_CHANGE);
                 assert!(window_text(spirit).contains("Entered in-game cost · 36"));
                 assert!(window_text(spirit).contains("Headroom after this skill · -3"));
+                use crate::trade_search::{self, tests::RARE_BOW};
+                use trade_controls as trade;
+                let fixture = Arc::new(ItemSnapshot::parse(RARE_BOW).unwrap());
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .inspect
+                        .item
+                        .use_snapshot(fixture.clone());
+                });
+                window.click(INSPECT_NAV);
+                label(window.item(FIND_TOOL), "rare comparable");
+                window.click(OPEN_TOOL);
+                window.click(trade::USE_INSPECTED);
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let dialog = slot.as_ref().unwrap();
+                    assert!(dialog.page == Section::Trade);
+                    assert!(Arc::ptr_eq(&fixture, &dialog.trade.source().unwrap()));
+                });
+                let stats = window.item(trade::STATS);
+                unsafe {
+                    SendMessageW(stats, LB_SETCURSEL, 6, 0);
+                    SendMessageW(
+                        window.0,
+                        WM_COMMAND,
+                        usize::from(trade::STATS) | ((LBN_SELCHANGE as usize) << 16),
+                        stats as LPARAM,
+                    );
+                    SendMessageW(window.item(trade::REQUIRED), BM_SETCHECK, 0, 0);
+                }
+                window.click(trade::APPLY);
+                label(window.item(trade::LEAGUE), "Fixture League");
+                let url =
+                    "https://www.pathofexile.com/trade2/search/poe2/Fixture%20League/Fixture1";
+                label(window.item(trade::URL), url);
+                window.click(trade::SAVE);
+                let trade_path = path.with_file_name(trade_search::FILE);
+                let book = trade_search::Book::load(Some(&trade_path))?;
+                assert!(!book.briefs[0].stats[6].required);
+                assert_eq!(book.briefs[0].url, url);
+                let visible =
+                    |item| unsafe { GetWindowLongW(item, GWL_STYLE) as u32 & WS_VISIBLE != 0 };
+                assert!(visible(window.item(trade::OPEN_TRADE)));
+                unsafe { SendMessageW(window.item(trade::SSF), BM_SETCHECK, 1, 0) };
+                window.click(trade::SSF);
+                assert!(!visible(window.item(trade::OPEN_TRADE)));
+                window.click(trade::LISTING_VIEW);
+                assert!(!visible(window.item(trade::PASTE_LISTING)));
+                assert!(window_text(window.item(trade::REPORT)).contains("wanted item checklist"));
+                window.click(trade::RETIRE);
                 drop(window);
+
+                let reopened = TestWindow(open_window()?);
+                reopened.click(INSPECT_NAV);
+                reopened.click(TOOL_TRADE_TAB);
+                assert_eq!(
+                    unsafe { SendMessageW(reopened.item(trade::SAVED), CB_GETCOUNT, 0, 0) },
+                    1
+                );
+                reopened.click(trade::OPEN);
+                assert_eq!(window_text(reopened.item(trade::RETIRE)), "Restore brief");
+                assert_eq!(window_text(reopened.item(trade::URL)), url);
+                assert!(!visible(reopened.item(trade::OPEN_TRADE)));
+                reopened.click(trade::RETIRE);
+                assert_eq!(window_text(reopened.item(trade::RETIRE)), "Retire brief");
+                drop(reopened);
 
                 let full = TestWindow(
                     open(

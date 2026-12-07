@@ -38,6 +38,8 @@ mod storage;
 #[cfg(windows)]
 mod tool_hub;
 #[cfg(windows)]
+mod trade_search;
+#[cfg(windows)]
 mod waystone_check;
 #[cfg(windows)]
 mod windows;

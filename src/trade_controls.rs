@@ -1,0 +1,859 @@
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+
+use super::*;
+use crate::trade_search::{
+    self, Book, Brief, FACT_LIMIT, ItemFacts, Listing, Origin, Price, Range,
+};
+
+const BRIEF_VIEW: u16 = 280;
+pub(super) const LISTING_VIEW: u16 = 281;
+pub(super) const SAVED: u16 = 282;
+pub(super) const OPEN: u16 = 283;
+const NEW: u16 = 284;
+const PASTE: u16 = 285;
+pub(super) const USE_INSPECTED: u16 = 286;
+pub(super) const SAVE: u16 = 287;
+pub(super) const RETIRE: u16 = 288;
+const NAME: u16 = 289;
+const CLASS: u16 = 290;
+const BASE: u16 = 291;
+pub(super) const LEAGUE: u16 = 292;
+const BUDGET: u16 = 293;
+pub(super) const SSF: u16 = 294;
+pub(super) const URL: u16 = 295;
+pub(super) const OPEN_TRADE: u16 = 296;
+pub(super) const STATS: u16 = 297;
+pub(super) const STAT_TEXT: u16 = 298;
+pub(super) const REQUIRED: u16 = 299;
+const ROLL: u16 = 300;
+const MIN: u16 = 301;
+const MAX: u16 = 302;
+pub(super) const APPLY: u16 = 303;
+const UNDO: u16 = 304;
+const ORIGIN: u16 = 305;
+const STAT_ENTRY: u16 = 306;
+const ADD_STAT: u16 = 307;
+const COPY_BRIEF: u16 = 308;
+pub(super) const PASTE_LISTING: u16 = 309;
+const OBS_ITEM: u16 = 310;
+const OBS_PRICE: u16 = 311;
+const OBS_LEAGUE: u16 = 312;
+const OBS_DATE: u16 = 313;
+const OBS_SOURCE: u16 = 314;
+const ADD_LISTING: u16 = 315;
+pub(super) const REPORT: u16 = 316;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Common,
+    Brief,
+    Trade,
+    Listings,
+    Prices,
+}
+
+pub(super) struct TradeControls {
+    window: HWND,
+    path: Option<PathBuf>,
+    prefs: Book,
+    draft: Brief,
+    loaded: bool,
+    dirty: bool,
+    source: Option<Arc<ItemSnapshot>>,
+    listing: Option<ItemFacts>,
+    controls: Vec<(HWND, View)>,
+    view: View,
+    pub(super) status: String,
+}
+
+impl TradeControls {
+    pub(super) fn new(window: HWND, path: Option<PathBuf>) -> io::Result<Self> {
+        let mut controls = Vec::new();
+        let mut create = |class, text, bounds, id, style, view| {
+            let hwnd = control(window, class, text, bounds, id, style)?;
+            controls.push((hwnd, view));
+            Ok::<_, io::Error>(hwnd)
+        };
+        for (id, text, x, y, width, view) in [
+            (BRIEF_VIEW, "Search brief", 222, 148, 112, View::Common),
+            (LISTING_VIEW, "Comparables", 341, 148, 115, View::Common),
+            (OPEN, "Open", 747, 148, 70, View::Common),
+            (NEW, "New brief", 222, 185, 100, View::Common),
+            (PASTE, "Paste rare item", 329, 185, 119, View::Common),
+            (
+                USE_INSPECTED,
+                "Use inspected item",
+                455,
+                185,
+                146,
+                View::Common,
+            ),
+            (SAVE, "Save brief", 608, 185, 98, View::Common),
+            (RETIRE, "Retire brief", 713, 185, 104, View::Common),
+            (OPEN_TRADE, "Open trade", 705, 324, 112, View::Trade),
+            (APPLY, "Apply stat", 548, 471, 132, View::Brief),
+            (UNDO, "Undo change", 687, 471, 130, View::Brief),
+            (ADD_STAT, "Add stat", 734, 510, 83, View::Brief),
+            (COPY_BRIEF, "Copy brief", 222, 550, 112, View::Brief),
+            (
+                PASTE_LISTING,
+                "Paste comparable",
+                222,
+                227,
+                235,
+                View::Prices,
+            ),
+            (ADD_LISTING, "Add comparable", 222, 518, 235, View::Prices),
+        ] {
+            create(
+                w!("BUTTON"),
+                text,
+                (x, y, width, 29),
+                id,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                view,
+            )?;
+        }
+        for (id, x, y, width, view, cue, limit) in [
+            (NAME, 222, 245, 206, View::Brief, "Brief name", FACT_LIMIT),
+            (CLASS, 435, 245, 163, View::Brief, "Item class", FACT_LIMIT),
+            (BASE, 605, 245, 212, View::Brief, "Item base", FACT_LIMIT),
+            (LEAGUE, 222, 290, 211, View::Brief, "League", FACT_LIMIT),
+            (BUDGET, 440, 290, 203, View::Trade, "4 Exalted Orbs", 80),
+            (
+                URL,
+                222,
+                325,
+                476,
+                View::Trade,
+                "Saved official search URL (optional)",
+                512,
+            ),
+            (MIN, 548, 439, 131, View::Brief, "Minimum", 20),
+            (MAX, 686, 439, 131, View::Brief, "Maximum", 20),
+            (
+                STAT_ENTRY,
+                369,
+                511,
+                358,
+                View::Brief,
+                "Wanted stat (use # for a roll)",
+                240,
+            ),
+            (OBS_PRICE, 222, 324, 235, View::Prices, "4 Exalted Orbs", 80),
+            (
+                OBS_LEAGUE,
+                222,
+                369,
+                235,
+                View::Prices,
+                "Listing league",
+                FACT_LIMIT,
+            ),
+            (OBS_DATE, 222, 414, 235, View::Prices, "YYYY-MM-DD", 10),
+            (
+                OBS_SOURCE,
+                222,
+                459,
+                235,
+                View::Prices,
+                "Where you saw the listing",
+                300,
+            ),
+        ] {
+            let field = create(
+                w!("EDIT"),
+                "",
+                (x, y, width, 26),
+                id,
+                WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+                view,
+            )?;
+            unsafe {
+                SendMessageW(field, EM_SETLIMITTEXT, limit, 0);
+                SendMessageW(field, 0x1501, 1, wide(cue).as_ptr() as LPARAM);
+            }
+        }
+        for (id, title, bounds, view) in [
+            (SSF, "Solo Self-Found", (650, 287, 167, 28), View::Brief),
+            (REQUIRED, "Required", (548, 405, 106, 27), View::Brief),
+        ] {
+            create(
+                w!("BUTTON"),
+                title,
+                bounds,
+                id,
+                WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                view,
+            )?;
+        }
+        for (id, bounds, view) in [
+            (SAVED, (463, 150, 277, 220), View::Common),
+            (ROLL, (657, 407, 160, 160), View::Brief),
+            (ORIGIN, (222, 511, 140, 162), View::Brief),
+        ] {
+            create(
+                w!("COMBOBOX"),
+                "",
+                bounds,
+                id,
+                WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                view,
+            )?;
+        }
+        create(
+            w!("LISTBOX"),
+            "",
+            (222, 362, 315, 143),
+            STATS,
+            WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
+            View::Brief,
+        )?;
+        for (id, bounds, view) in [
+            (STAT_TEXT, (548, 362, 269, 40), View::Brief),
+            (REPORT, (468, 227, 349, 351), View::Listings),
+        ] {
+            create(
+                w!("EDIT"),
+                "",
+                bounds,
+                id,
+                WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_READONLY | ES_MULTILINE) as u32,
+                view,
+            )?;
+        }
+        for (text, bounds, view) in [
+            ("Name", (222, 225, 200, 19), View::Brief),
+            ("Class", (435, 225, 158, 19), View::Brief),
+            ("Base", (605, 225, 210, 19), View::Brief),
+            ("League", (222, 272, 205, 18), View::Brief),
+            (
+                "Budget · amount and currency",
+                (440, 272, 205, 18),
+                View::Trade,
+            ),
+            (
+                "Asking price · amount and currency",
+                (222, 304, 236, 19),
+                View::Prices,
+            ),
+            ("League as listed", (222, 350, 236, 19), View::Prices),
+            ("Date seen", (222, 395, 236, 19), View::Prices),
+            (
+                "Source · link or description",
+                (222, 440, 236, 19),
+                View::Prices,
+            ),
+        ] {
+            create(w!("STATIC"), text, bounds, 0, 0, view)?;
+        }
+        create(
+            w!("STATIC"),
+            "",
+            (222, 269, 235, 34),
+            OBS_ITEM,
+            0,
+            View::Prices,
+        )?;
+        let mut result = Self {
+            window,
+            path,
+            prefs: Book::default(),
+            draft: Brief::default(),
+            loaded: false,
+            dirty: false,
+            source: None,
+            listing: None,
+            controls,
+            view: View::Brief,
+            status: "Paste a rare item or enter the class, base and wanted stats.".into(),
+        };
+        for origin in Origin::ALL {
+            combo_add(result.field(ORIGIN), origin.label());
+        }
+        result.set_index(ORIGIN, 0);
+        result.render_fields();
+        Ok(result)
+    }
+
+    pub(super) fn enter(&mut self) {
+        if self.loaded {
+            return;
+        }
+        if let Err(error) = self.reload_book() {
+            self.status = format!("Could not read saved briefs. {error}");
+            return;
+        }
+        self.loaded = true;
+        if let Some(profile) = self
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .and_then(|root| EditionConfig::load(root).ok())
+            .and_then(|config| config.active)
+        {
+            self.draft.league = profile.league;
+        }
+        self.render_fields();
+    }
+
+    pub(super) fn first(&self) -> HWND {
+        self.field(match self.view {
+            View::Brief => NAME,
+            _ if self.is_ssf() => REPORT,
+            _ => PASTE_LISTING,
+        })
+    }
+
+    pub(super) fn source(&self) -> Option<Arc<ItemSnapshot>> {
+        self.source.clone()
+    }
+
+    pub(super) fn confirm_close(&self) -> bool {
+        self.confirm_discard(w!(
+            "Close Item Tools and discard unsaved trade search changes?"
+        ))
+    }
+
+    pub(super) fn pin_summary(&self) -> Option<String> {
+        let class = window_text(self.field(CLASS));
+        let base = window_text(self.field(BASE));
+        let item = match (class.trim(), base.trim()) {
+            ("", "") => return None,
+            (class, "") => class,
+            (_, base) => base,
+        };
+        let stats = self.draft.stats.iter().filter(|stat| stat.required).count();
+        Some(format!("{item} · {stats} required stats"))
+    }
+
+    pub(super) fn show(&self, visible: bool, inspected: bool) {
+        let trade = visible && !self.is_ssf();
+        for &(hwnd, view) in &self.controls {
+            let show = visible
+                && match view {
+                    View::Common => true,
+                    View::Brief => self.view == View::Brief,
+                    View::Trade => self.view == View::Brief && trade,
+                    View::Listings => self.view == View::Listings,
+                    View::Prices => self.view == View::Listings && trade,
+                };
+            set_visible(hwnd, show);
+        }
+        self.enable(USE_INSPECTED, inspected);
+        self.enable(RETIRE, self.draft.id != 0);
+        self.enable(OPEN, !self.prefs.briefs.is_empty());
+        self.enable(UNDO, self.draft.can_undo());
+        self.enable(ADD_LISTING, self.listing.is_some());
+    }
+
+    pub(super) fn button(&self, id: u16) -> Option<(&'static str, bool)> {
+        let title = match id {
+            BRIEF_VIEW => return Some(("Search brief", self.view == View::Brief)),
+            LISTING_VIEW => return Some(("Comparables", self.view == View::Listings)),
+            OPEN => "Open",
+            NEW => "New brief",
+            PASTE => "Paste rare item",
+            USE_INSPECTED => "Use inspected item",
+            SAVE => "Save brief",
+            RETIRE if self.draft.retired => "Restore brief",
+            RETIRE => "Retire brief",
+            OPEN_TRADE => "Open trade",
+            APPLY => "Apply stat",
+            UNDO => "Undo change",
+            ADD_STAT => "Add stat",
+            COPY_BRIEF => "Copy brief",
+            PASTE_LISTING => "Paste comparable",
+            ADD_LISTING => "Add comparable",
+            _ => return None,
+        };
+        Some((title, false))
+    }
+
+    pub(super) fn command(
+        &mut self,
+        id: u16,
+        notification: u32,
+        inspected: Option<Arc<ItemSnapshot>>,
+    ) -> Option<()> {
+        match (id, notification) {
+            (STATS, LBN_SELCHANGE) => self.render_stat(),
+            (ROLL, CBN_SELCHANGE) => self.render_range(),
+            (NAME | CLASS | BASE | BUDGET | URL | MIN | MAX, EN_CHANGE)
+            | (REQUIRED, BN_CLICKED) => {
+                self.dirty = true;
+            }
+            (LEAGUE, EN_CHANGE) | (SSF, BN_CLICKED) => {
+                self.dirty = true;
+                self.status = if self.is_ssf() {
+                    "Solo Self-Found · use the brief as a wanted item checklist.".into()
+                } else {
+                    "Trade league · set the stats and bounds you want to search for.".into()
+                };
+            }
+            (_, BN_CLICKED) => {
+                self.status = match self.click(id, inspected)? {
+                    Ok(text) => text,
+                    Err(error) => error,
+                };
+            }
+            _ => return None,
+        }
+        if self.view == View::Listings
+            && matches!(
+                id,
+                LISTING_VIEW | ADD_LISTING | OPEN | NEW | SSF | SAVE | RETIRE
+            )
+        {
+            self.render_report();
+        }
+        Some(())
+    }
+
+    fn click(
+        &mut self,
+        id: u16,
+        inspected: Option<Arc<ItemSnapshot>>,
+    ) -> Option<Result<String, String>> {
+        let result = (|| -> io::Result<&'static str> {
+            Ok(match id {
+                BRIEF_VIEW => {
+                    self.view = View::Brief;
+                    "Select an affix, change its requirement or bounds, then choose Apply stat."
+                }
+                LISTING_VIEW => {
+                    self.view = View::Listings;
+                    if self.is_ssf() {
+                        "Solo Self-Found · review the wanted item checklist."
+                    } else {
+                        "Record a few observed listings to review their similarities and differences."
+                    }
+                }
+                OPEN => {
+                    let index = self.selected(SAVED);
+                    if !self.confirm_replace() {
+                        return Ok("Kept your current draft.");
+                    }
+                    let id = index
+                        .and_then(|i| self.prefs.briefs.get(i))
+                        .map(|brief| brief.id);
+                    self.reload_book()?;
+                    let brief = id
+                        .and_then(|id| self.prefs.briefs.iter().find(|brief| brief.id == id))
+                        .ok_or_else(|| io::Error::other("Choose a saved brief to reopen."))?;
+                    self.draft = brief.clone();
+                    self.reset_draft();
+                    if self.draft.retired {
+                        "Opened retired brief."
+                    } else {
+                        "Opened saved brief."
+                    }
+                }
+                NEW => {
+                    if !self.confirm_replace() {
+                        return Ok("Kept your current draft.");
+                    }
+                    self.draft = Brief::new(self.text(LEAGUE), self.is_ssf());
+                    self.view = View::Brief;
+                    self.reset_draft();
+                    "New brief. Enter a class, base and wanted stats, or paste a rare item."
+                }
+                PASTE | USE_INSPECTED => {
+                    if !self.confirm_replace() {
+                        return Ok("Kept your current draft.");
+                    }
+                    let source = if id == PASTE {
+                        self.read_copy()?
+                    } else {
+                        inspected.ok_or_else(|| io::Error::other("Inspect an item first."))?
+                    };
+                    let facts = ItemFacts::from_snapshot(&source).map_err(io::Error::other)?;
+                    self.draft = Brief::new(self.text(LEAGUE), self.is_ssf());
+                    self.draft.use_item(facts);
+                    self.view = View::Brief;
+                    self.reset_draft();
+                    self.source = Some(source);
+                    self.dirty = true;
+                    "Loaded item. Explicit affixes start required. Relax incidental stats before searching."
+                }
+                SAVE | RETIRE => {
+                    let mut changed = self.read_fields()?;
+                    if changed.name.is_empty() {
+                        return Err(io::Error::other("Name the brief before saving."));
+                    }
+                    if id == RETIRE {
+                        if changed.id == 0 {
+                            return Err(io::Error::other("Save the brief first."));
+                        }
+                        changed.retired = !changed.retired;
+                    }
+                    let selected = self.selected(STATS);
+                    if let Some(index) = selected {
+                        let (required, roll) = self.stat_settings()?;
+                        changed.update_stat(index, required, roll);
+                    }
+                    self.prefs.save(self.path.as_deref(), &mut changed)?;
+                    self.draft = changed;
+                    self.dirty = false;
+                    self.render_saved();
+                    self.render_stats(selected);
+                    if self.path.is_none() {
+                        "Saved for this preview session."
+                    } else if self.draft.retired {
+                        "Brief retired. Reopen it to restore it."
+                    } else {
+                        "Saved trade search brief."
+                    }
+                }
+                APPLY => {
+                    let index = self
+                        .selected(STATS)
+                        .ok_or_else(|| io::Error::other("Select a stat first."))?;
+                    let (required, roll) = self.stat_settings()?;
+                    self.draft.update_stat(index, required, roll);
+                    self.dirty = true;
+                    self.render_stats(Some(index));
+                    "Updated one stat. Undo change restores its previous setting."
+                }
+                UNDO => {
+                    let index = self
+                        .draft
+                        .undo()
+                        .ok_or_else(|| io::Error::other("There is no stat change to undo."))?;
+                    self.dirty = true;
+                    self.render_stats(Some(index));
+                    "Restored the previous setting for one stat."
+                }
+                ADD_STAT => {
+                    let origin = self
+                        .selected(ORIGIN)
+                        .and_then(|index| Origin::ALL.get(index))
+                        .copied()
+                        .unwrap_or(Origin::Explicit);
+                    let index = self
+                        .draft
+                        .add_stat(origin, &self.text(STAT_ENTRY))
+                        .map_err(io::Error::other)?;
+                    self.dirty = true;
+                    self.set_text(STAT_ENTRY, "");
+                    self.render_stats(Some(index));
+                    "Added a wanted stat as required."
+                }
+                COPY_BRIEF => {
+                    let brief = self.read_fields()?;
+                    ItemClipboard::copy_unicode(self.window, &brief.directions())?;
+                    "Copied the brief and manual search instructions."
+                }
+                OPEN_TRADE if !self.is_ssf() => {
+                    let raw = self.text(URL);
+                    let url = trade_search::official_url(&raw).map_err(io::Error::other)?;
+                    let opened = unsafe {
+                        ShellExecuteW(
+                            self.window,
+                            w!("open"),
+                            wide(url).as_ptr(),
+                            null(),
+                            null(),
+                            SW_SHOWNORMAL,
+                        )
+                    };
+                    if opened as usize <= 32 {
+                        return Err(io::Error::other(
+                            "Windows could not open the default browser. Use Copy brief for the manual search.",
+                        ));
+                    }
+                    "Review the league, base, and required stats in your browser."
+                }
+                PASTE_LISTING if !self.is_ssf() => {
+                    let copy = self.read_copy()?;
+                    let item = ItemFacts::from_snapshot(&copy).map_err(io::Error::other)?;
+                    self.set_text(OBS_ITEM, &item.title());
+                    self.listing = Some(item);
+                    if self.text(OBS_LEAGUE).is_empty() {
+                        self.set_text(OBS_LEAGUE, &self.text(LEAGUE));
+                    }
+                    "Enter the observed asking price, league, date and source."
+                }
+                ADD_LISTING if !self.is_ssf() => {
+                    let item = self
+                        .listing
+                        .clone()
+                        .ok_or_else(|| io::Error::other("Paste the comparable item first."))?;
+                    let observation = Listing::new(
+                        item,
+                        &self.text(OBS_PRICE),
+                        &self.text(OBS_LEAGUE),
+                        &self.text(OBS_DATE),
+                        &self.text(OBS_SOURCE),
+                    )
+                    .map_err(io::Error::other)?;
+                    let mut draft = self.read_fields()?;
+                    draft.add_listing(observation).map_err(io::Error::other)?;
+                    self.draft = draft;
+                    self.dirty = true;
+                    self.listing = None;
+                    self.set_text(OBS_ITEM, "No comparable item pasted");
+                    self.set_text(OBS_PRICE, "");
+                    self.set_text(OBS_SOURCE, "");
+                    "Added the manually recorded listing. Save brief to keep it."
+                }
+                _ => return Err(io::Error::other("This action is unavailable.")),
+            })
+        })();
+        self.button(id)?;
+        Some(result.map(str::to_owned).map_err(|error| error.to_string()))
+    }
+
+    fn reset_draft(&mut self) {
+        self.dirty = false;
+        self.listing = None;
+        self.source = None;
+        self.render_fields();
+    }
+
+    fn confirm_replace(&self) -> bool {
+        self.confirm_discard(w!(
+            "Open a different brief and discard your unsaved changes?"
+        ))
+    }
+
+    fn confirm_discard(&self, prompt: *const u16) -> bool {
+        !self.dirty
+            || unsafe {
+                MessageBoxW(
+                    self.window,
+                    prompt,
+                    w!("Unsaved trade search"),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                ) == IDYES
+            }
+    }
+
+    fn read_copy(&self) -> io::Result<Arc<ItemSnapshot>> {
+        let mut inspector = Inspection::default();
+        inspector
+            .inspect_once(|| ItemClipboard::open(self.window)?.unicode_text())
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        inspector
+            .current()
+            .ok_or_else(|| io::Error::other("Copy a rare item first."))
+    }
+
+    fn read_fields(&self) -> io::Result<Brief> {
+        let mut brief = self.draft.clone();
+        for (id, field) in [
+            (NAME, &mut brief.name),
+            (CLASS, &mut brief.class),
+            (BASE, &mut brief.base),
+            (LEAGUE, &mut brief.league),
+        ] {
+            *field = trade_search::bounded(&self.text(id), FACT_LIMIT)
+                .map_err(io::Error::other)?
+                .into();
+        }
+        brief.ssf = self.is_ssf();
+        if !brief.ssf {
+            let budget = self.text(BUDGET);
+            brief.budget = (!budget.trim().is_empty())
+                .then(|| Price::parse(&budget))
+                .transpose()
+                .map_err(io::Error::other)?;
+            let url = self.text(URL);
+            trade_search::official_url(&url).map_err(io::Error::other)?;
+            brief.url = url.trim().into();
+        }
+        Ok(brief)
+    }
+
+    fn stat_settings(&self) -> io::Result<(bool, Option<(usize, Range)>)> {
+        let roll = self
+            .selected(ROLL)
+            .map(|axis| Range::parse(&self.text(MIN), &self.text(MAX)).map(|range| (axis, range)))
+            .transpose()
+            .map_err(io::Error::other)?;
+        Ok((self.checked(REQUIRED), roll))
+    }
+
+    fn is_ssf(&self) -> bool {
+        self.checked(SSF)
+            || self
+                .text(LEAGUE)
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|part| part.eq_ignore_ascii_case("SSF"))
+    }
+
+    fn reload_book(&mut self) -> io::Result<()> {
+        if let Some(path) = self.path.as_deref() {
+            self.prefs = Book::load(Some(path))?;
+        }
+        Ok(())
+    }
+
+    fn render_saved(&self) {
+        let combo = self.field(SAVED);
+        unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
+        for brief in &self.prefs.briefs {
+            let title = if brief.retired {
+                format!("Retired · {}", brief.name)
+            } else {
+                brief.name.clone()
+            };
+            combo_add(combo, &title);
+        }
+        self.set_index(
+            SAVED,
+            self.prefs
+                .briefs
+                .iter()
+                .position(|brief| brief.id == self.draft.id)
+                .unwrap_or(0),
+        );
+        self.set_text(
+            RETIRE,
+            if self.draft.retired {
+                "Restore brief"
+            } else {
+                "Retire brief"
+            },
+        );
+    }
+
+    fn render_fields(&mut self) {
+        let draft = &self.draft;
+        for (id, value) in [
+            (NAME, &draft.name),
+            (CLASS, &draft.class),
+            (BASE, &draft.base),
+            (LEAGUE, &draft.league),
+            (URL, &draft.url),
+        ] {
+            self.set_text(id, value);
+        }
+        self.set_text(
+            BUDGET,
+            &draft
+                .budget
+                .as_ref()
+                .map_or_else(String::new, Price::display),
+        );
+        self.set_text(OBS_ITEM, "No comparable item pasted");
+        for id in [OBS_PRICE, OBS_LEAGUE, OBS_DATE, OBS_SOURCE, STAT_ENTRY] {
+            self.set_text(id, "");
+        }
+        self.check(SSF, draft.ssf);
+        self.render_saved();
+        self.render_stats(Some(0));
+        self.render_report();
+    }
+
+    fn render_stats(&self, index: Option<usize>) {
+        let list = self.field(STATS);
+        unsafe { SendMessageW(list, LB_RESETCONTENT, 0, 0) };
+        for stat in &self.draft.stats {
+            let label = format!(
+                "{} · {}",
+                if stat.required {
+                    "Required"
+                } else {
+                    "Optional"
+                },
+                stat.details()
+            );
+            unsafe { SendMessageW(list, LB_ADDSTRING, 0, wide(&label).as_ptr() as LPARAM) };
+        }
+        if let Some(index) = index {
+            unsafe { SendMessageW(list, LB_SETCURSEL, index, 0) };
+        }
+        self.render_stat();
+    }
+
+    fn render_stat(&self) {
+        let selected = self
+            .selected(STATS)
+            .and_then(|index| self.draft.stats.get(index));
+        let combo = self.field(ROLL);
+        unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
+        if let Some(stat) = selected {
+            self.set_text(STAT_TEXT, &stat.details());
+            self.check(REQUIRED, stat.required);
+            for (index, amount) in stat.fact.values().into_iter().enumerate() {
+                let value =
+                    amount.map_or_else(|| "unspecified".into(), |amount| amount.to_string());
+                combo_add(combo, &format!("Value {} · {value}", index + 1));
+            }
+            self.set_index(ROLL, 0);
+        } else {
+            self.set_text(STAT_TEXT, "Select a stat to set requirements and bounds.");
+            self.check(REQUIRED, false);
+        }
+        for id in [APPLY, REQUIRED] {
+            self.enable(id, selected.is_some());
+        }
+        self.render_range();
+    }
+
+    fn render_range(&self) {
+        let range = self
+            .selected(STATS)
+            .and_then(|index| self.draft.stats.get(index))
+            .and_then(|stat| stat.ranges.get(self.selected(ROLL)?));
+        for (id, amount) in [
+            (MIN, range.and_then(|range| range.min)),
+            (MAX, range.and_then(|range| range.max)),
+        ] {
+            self.set_text(
+                id,
+                &amount.map_or_else(String::new, |amount| amount.to_string()),
+            );
+            self.enable(id, range.is_some());
+        }
+    }
+
+    fn render_report(&self) {
+        let report = self
+            .read_fields()
+            .map_or_else(|error| error.to_string(), |brief| brief.report());
+        self.set_text(REPORT, &report.replace('\n', "\r\n"));
+        unsafe {
+            SetWindowPos(
+                self.field(REPORT),
+                null_mut(),
+                if self.is_ssf() { 222 } else { 468 },
+                227,
+                if self.is_ssf() { 595 } else { 349 },
+                351,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    fn field(&self, id: u16) -> HWND {
+        unsafe { GetDlgItem(self.window, i32::from(id)) }
+    }
+    fn text(&self, id: u16) -> String {
+        window_text(self.field(id))
+    }
+    fn set_text(&self, id: u16, value: &str) {
+        label(self.field(id), value);
+    }
+    fn enable(&self, id: u16, enabled: bool) {
+        unsafe { EnableWindow(self.field(id), i32::from(enabled)) };
+    }
+    fn checked(&self, id: u16) -> bool {
+        unsafe { SendMessageW(self.field(id), BM_GETCHECK, 0, 0) != 0 }
+    }
+    fn check(&self, id: u16, state: bool) {
+        unsafe { SendMessageW(self.field(id), BM_SETCHECK, usize::from(state), 0) };
+    }
+    fn selected(&self, id: u16) -> Option<usize> {
+        let message = if id == STATS {
+            LB_GETCURSEL
+        } else {
+            CB_GETCURSEL
+        };
+        usize::try_from(unsafe { SendMessageW(self.field(id), message, 0, 0) }).ok()
+    }
+    fn set_index(&self, id: u16, index: usize) {
+        unsafe { SendMessageW(self.field(id), CB_SETCURSEL, index, 0) };
+    }
+}
