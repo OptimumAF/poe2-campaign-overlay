@@ -28,6 +28,7 @@ pub const ACTION: u32 = WM_APP + 4;
 pub const BROWSE: usize = 201;
 pub const EXIT: usize = 202;
 pub const EDITION: usize = 203;
+pub const INSPECT: usize = 204;
 const STEAM_LOG: &str = r"steamapps\common\Path of Exile 2\logs\Client.txt";
 const STANDALONE_LOG: &str = r"Grinding Gear Games\Path of Exile 2\logs\Client.txt";
 
@@ -174,7 +175,7 @@ impl StatusWindow {
                 WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                462,
+                546,
                 218,
                 owner,
                 null_mut(),
@@ -184,8 +185,8 @@ impl StatusWindow {
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let heading = control(handle, w!("STATIC"), w!(""), (20, 16, 419, 21), 0, 0);
-            let detail = control(handle, w!("STATIC"), w!(""), (20, 44, 419, 45), 0, 0);
+            let heading = control(handle, w!("STATIC"), w!(""), (20, 16, 501, 21), 0, 0);
+            let detail = control(handle, w!("STATIC"), w!(""), (20, 44, 501, 45), 0, 0);
             control(
                 handle,
                 w!("BUTTON"),
@@ -205,8 +206,16 @@ impl StatusWindow {
             control(
                 handle,
                 w!("BUTTON"),
+                w!("Inspect Item"),
+                (324, 97, 109, 31),
+                INSPECT,
+                WS_TABSTOP,
+            );
+            control(
+                handle,
+                w!("BUTTON"),
                 w!("Exit"),
-                (324, 97, 68, 31),
+                (443, 97, 68, 31),
                 EXIT,
                 WS_TABSTOP,
             );
@@ -313,7 +322,9 @@ unsafe extern "system" fn status_proc(
     lp: LPARAM,
 ) -> LRESULT {
     let id = wp & 0xffff;
-    if message == WM_CLOSE || message == WM_COMMAND && matches!(id, BROWSE | EXIT | EDITION) {
+    if message == WM_CLOSE
+        || message == WM_COMMAND && matches!(id, BROWSE | EXIT | EDITION | INSPECT)
+    {
         let command = if message == WM_CLOSE { EXIT } else { id };
         unsafe {
             PostMessageW(

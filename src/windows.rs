@@ -454,12 +454,17 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     DestroyWindow(window);
                     Some(0)
                 }
-                log_setup::ACTION if wp == log_setup::EDITION => {
+                log_setup::ACTION if matches!(wp, log_setup::EDITION | log_setup::INSPECT) => {
                     let path = app
                         .state_path
                         .as_deref()
                         .map(|path| paired_file(path, "rewards"));
-                    if let Err(error) = rewards_window::show_edition(path, app.log.path.clone()) {
+                    let show = if wp == log_setup::EDITION {
+                        rewards_window::show_edition
+                    } else {
+                        rewards_window::show_inspect
+                    };
+                    if let Err(error) = show(path, app.log.path.clone()) {
                         show_rewards_error(&error);
                     }
                     Some(0)

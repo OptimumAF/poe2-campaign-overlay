@@ -11,6 +11,9 @@ mod craft_window;
 mod guide;
 mod guide_progress;
 #[cfg(windows)]
+mod item_clipboard;
+mod item_inspection;
+#[cfg(windows)]
 mod log_setup;
 #[cfg(windows)]
 mod open_pob;

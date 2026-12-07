@@ -3,9 +3,8 @@ use std::{io, path::Path};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::storage;
+use crate::{item_inspection::ItemSnapshot, storage};
 
-pub const MAX_ITEM_UNITS: usize = 16 * 1024;
 pub const SAMPLE: &str = "Item Class: Bows\nRarity: Rare\nStorm String\nExpert Dualstring Bow\n--------\nItem Level: 74\n--------\nAdds 8 to 22 Lightning Damage\n+21 to Dexterity\n26% increased Attack Speed";
 pub const FAILED: &str = "Couldn’t verify this roll";
 
@@ -66,27 +65,20 @@ pub enum ResultText {
 
 impl Target {
     pub fn inspect(&self, text: &str) -> Option<ResultText> {
-        if text.len() > MAX_ITEM_UNITS * 3 || text.contains('\0') {
-            return None;
-        }
-        let text = text.replace("\r\n", "\n");
-        let mut lines = text.lines();
-        let class = lines.next()?.strip_prefix("Item Class: ")?;
-        let rarity = lines.next()?.strip_prefix("Rarity: ")?;
-        if class.trim().is_empty()
-            || !matches!(rarity, "Normal" | "Magic" | "Rare" | "Unique")
-            || lines
-                .next()
-                .is_none_or(|line| line.trim().is_empty() || line == "--------")
-            || !lines.any(|line| line == "--------")
-        {
-            return None;
-        }
+        let item = ItemSnapshot::parse(text).ok()?;
+        Some(self.inspect_item(&item))
+    }
+
+    pub fn inspect_item(&self, item: &ItemSnapshot) -> ResultText {
         // Ignore zero-length hits. They provide no copied text to highlight.
-        let Some(found) = self.regex.find_iter(&text).find(|found| !found.is_empty()) else {
-            return Some(ResultText::Miss);
+        let Some(found) = self
+            .regex
+            .find_iter(item.raw())
+            .find(|found| !found.is_empty())
+        else {
+            return ResultText::Miss;
         };
-        Some(ResultText::Match(found.as_str().to_owned()))
+        ResultText::Match(found.as_str().to_owned())
     }
 }
 

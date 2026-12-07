@@ -17,11 +17,10 @@ use windows_sys::{
         },
         System::{
             DataExchange::{
-                AddClipboardFormatListener, CloseClipboard, GetClipboardData, GetClipboardOwner,
-                GetClipboardSequenceNumber, OpenClipboard, RemoveClipboardFormatListener,
+                AddClipboardFormatListener, GetClipboardOwner, GetClipboardSequenceNumber,
+                RemoveClipboardFormatListener,
             },
             LibraryLoader::GetModuleHandleW,
-            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
             SystemInformation::GetTickCount,
         },
         UI::{
@@ -35,9 +34,9 @@ use windows_sys::{
 
 use crate::{
     craft_check::{
-        Check, Clipboard, CopyRequest, FAILED, Game, Gate, MAX_ITEM_UNITS, Press, ResultText,
-        Settings, Target,
+        Check, Clipboard, CopyRequest, FAILED, Game, Gate, Press, ResultText, Settings, Target,
     },
+    item_clipboard::Clipboard as ItemClipboard,
     windows::{Font, box_at, draw_text, fill, game_bounds, game_window, rgb},
 };
 
@@ -51,7 +50,6 @@ const COPY_MS: u32 = 1400;
 const CONFETTI_DURATION: Duration = Duration::from_millis(720);
 const WIDTH: i32 = 530;
 const HEIGHT: i32 = 172;
-const UNICODE_TEXT: u32 = 13;
 const KEY_L: VIRTUAL_KEY = b'L' as VIRTUAL_KEY;
 const KEY_K: VIRTUAL_KEY = b'K' as VIRTUAL_KEY;
 const KEY_C: VIRTUAL_KEY = b'C' as VIRTUAL_KEY;
@@ -823,43 +821,17 @@ fn cursor_over_game(game: Game) -> bool {
 }
 
 fn clipboard_text(window: HWND, expected: u32, process: u32) -> Option<(String, u32)> {
-    if unsafe { OpenClipboard(window) } == 0 {
-        return None;
-    }
-    struct OpenClipboardGuard;
-    impl Drop for OpenClipboardGuard {
-        fn drop(&mut self) {
-            unsafe { CloseClipboard() };
-        }
-    }
-    let _clipboard = OpenClipboardGuard;
+    let clipboard = ItemClipboard::open(window)?;
     unsafe {
         if GetClipboardSequenceNumber() != expected
             || process_of(GetClipboardOwner()) != Some(process)
         {
             return None;
         }
-        let buffer = GetClipboardData(UNICODE_TEXT);
-        if buffer.is_null() {
-            return None;
-        }
-        let len = GlobalSize(buffer) / size_of::<u16>();
-        if len == 0 || len > MAX_ITEM_UNITS {
-            return None;
-        }
-        let ptr = GlobalLock(buffer).cast::<u16>();
-        if ptr.is_null() {
-            return None;
-        }
-        let units = std::slice::from_raw_parts(ptr, len);
-        let text = units
-            .iter()
-            .position(|&unit| unit == 0)
-            .and_then(|end| String::from_utf16(&units[..end]).ok());
-        GlobalUnlock(buffer);
+        let text = clipboard.unicode_text()?;
         let sequence = GetClipboardSequenceNumber();
         (sequence != 0 && process_of(GetClipboardOwner()) == Some(process))
-            .then_some((text?, sequence))
+            .then_some((text, sequence))
     }
 }
 
