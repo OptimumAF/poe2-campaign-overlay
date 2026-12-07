@@ -2,6 +2,7 @@
   "family": "poe2",
   "edition": "early-access",
   "version": "0.5.5 route • Acts 1–4",
+  "coverage_notice": "Early Access 0.5.5 · 1.0 playtest pending",
   "pages": [
     {
       "id": "riverbank",
@@ -99,7 +100,7 @@
         },
         {
           "id": "report-to-renly",
-          "text": "Head back to Clearfell and report to Renly when his quest is ready."
+          "text": "Go back through Clearfell and report the Devourer's defeat to Renly in town."
         }
       ]
     },
@@ -140,7 +141,7 @@
       "steps": [
         {
           "id": "red-vale-runes",
-          "text": "Activate all three obelisks and collect the runes from their encounters."
+          "text": "Activate all three obelisks, defeat the Rust King, and collect the runes."
         },
         {
           "id": "portal-to-renly",
@@ -350,7 +351,7 @@
       "steps": [
         {
           "id": "count-geonor",
-          "text": "Find Count Geonor on the third floor and defeat him."
+          "text": "Descend through the manor and defeat Count Geonor."
         },
         {
           "id": "depart-for-vastiri",
@@ -359,7 +360,7 @@
       ],
       "reward": {
         "id": "ogham-manor-optional-reward",
-        "text": "Defeat Candlemass on the first floor and use its essence for +20 maximum life."
+        "text": "Find Candlemass in the manor and use its essence for +20 maximum life."
       }
     },
     {
@@ -492,7 +493,7 @@
       "steps": [
         {
           "id": "enter-bone-pits",
-          "text": "Look for the Lightless Passage that leads to the Bone Pits.",
+          "text": "Take the Bone Pits entrance from the Mastodon Badlands.",
           "enter": "bone-pits"
         }
       ]
@@ -508,7 +509,7 @@
       "steps": [
         {
           "id": "mastodon-tusks",
-          "text": "Defeat Ekbab's encounter for the Mastodon Tusks."
+          "text": "Defeat Iktab and Ekbab, collect the Mastodon Tusks, and give them to Zarka."
         },
         {
           "id": "sun-clan-relic",
@@ -573,7 +574,7 @@
         },
         {
           "id": "free-halani",
-          "text": "Free the goddess Halani, collect the cinder, and report to Zarka."
+          "text": "Free Halani, use the cinders on the Essence of Water, and report to Zarka."
         }
       ]
     },
@@ -591,7 +592,7 @@
         },
         {
           "id": "enter-titan-grotto",
-          "text": "Follow the canyons to the Titan Grotto.",
+          "text": "Activate the three Ancient Seals by the Titan heads, then enter the Titan Grotto.",
           "enter": "titan-grotto"
         }
       ],
@@ -615,7 +616,7 @@
         },
         {
           "id": "sound-horn",
-          "text": "With the completed horn, return to Traitor's Passage and sound it at the quest marker."
+          "text": "Once Zarka gives you the Horn of the Vastiri, use the Desert Map to reach the sandstorm and sound it."
         }
       ]
     },
@@ -664,7 +665,7 @@
         "g2_9_2"
       ],
       "title": "Spires of Deshar",
-      "next": "dreadnought",
+      "next": "ardura-caravan",
       "steps": [
         {
           "id": "sisters-of-garukhan",
@@ -672,7 +673,7 @@
         },
         {
           "id": "depart-for-dreadnought",
-          "text": "Give the Final Letter to Shambrin, then use the desert map to reach the Dreadnought."
+          "text": "Return to the caravan after Tor Gul. Speak to Asala, then select the Dreadnought on the Desert Map."
         }
       ],
       "reward": {
@@ -694,11 +695,15 @@
       "steps": [
         {
           "id": "cross-dreadnought",
-          "text": "Cross the Dreadnought toward the Vanguard and defeat Jamanra."
+          "text": "Fight across the connected war carts to Jamanra's throne and defeat him aboard the Dreadnought."
         },
         {
           "id": "depart-for-act-three",
-          "text": "Return to the caravan, speak to the Hooded One, then travel with Asala into Act 3."
+          "text": "Speak to Asala after the fight. Back at the caravan, visit the Hooded One at the northwest shrine."
+        },
+        {
+          "id": "asala-travel-to-sandswept-marsh",
+          "text": "Ask Asala to take you to the Sandswept Marsh to start Act 3."
         }
       ]
     },
@@ -760,40 +765,33 @@
       ]
     },
     {
-      "id": "infested-barrens",
-      "act": 3,
-      "areas": [
-        "g3_2_1"
-      ],
-      "title": "Infested Barrens",
-      "steps": [
-        {
-          "id": "find-stone-altar",
-          "text": "Find the stone altar. Return with the large Soul Core from Jiquani's Sanctum."
-        },
-        {
-          "id": "enter-matlan-waterways",
-          "text": "Power the altar and enter the Matlan Waterways.",
-          "enter": "matlan-waterways"
-        }
-      ]
-    },
-    {
       "id": "jungle-ruins",
       "act": 3,
       "areas": [
         "g3_3"
       ],
       "title": "Jungle Ruins",
-      "next": "venom-crypts",
+      "next": "infested-barrens",
       "steps": [
         {
           "id": "enter-venom-crypts",
-          "text": "Follow the waterways for the waypoint, then follow snakes toward the Venom Crypts."
+          "text": "Find the waypoint. Take the Venom Crypts detour for Servi's reward or continue to the Infested Barrens.",
+          "hide_after": "zicoatls-soul-core"
         },
         {
           "id": "find-silverfist",
-          "text": "Look for Mighty Silverfist near the middle of the zone for the passive-point book."
+          "text": "Look for Mighty Silverfist in the Jungle Ruins for the passive-point book."
+        },
+        {
+          "id": "find-stone-altar",
+          "text": "Use the Large Soul Core at the stone altar in the Jungle Ruins.",
+          "after": "zicoatls-soul-core"
+        },
+        {
+          "id": "enter-matlan-waterways",
+          "text": "Enter the Matlan Waterways after activating the altar.",
+          "enter": "matlan-waterways",
+          "after": "zicoatls-soul-core"
         }
       ],
       "reward": {
@@ -823,6 +821,21 @@
         "id": "venom-crypts-optional-reward",
         "text": "Bring the venom to Servi to choose one permanent bonus."
       }
+    },
+    {
+      "id": "infested-barrens",
+      "act": 3,
+      "areas": [
+        "g3_2_1"
+      ],
+      "title": "Infested Barrens",
+      "steps": [
+        {
+          "id": "alva-infested-barrens",
+          "text": "Enter the Chimeral Wetlands. The Infested Barrens waypoint is near Alva.",
+          "enter": "chimeral-wetlands"
+        }
+      ]
     },
     {
       "id": "chimeral-wetlands",
@@ -877,7 +890,7 @@
         "g3_6_2"
       ],
       "title": "Jiquani's Sanctum",
-      "next": "infested-barrens",
+      "next": "jungle-ruins",
       "steps": [
         {
           "id": "power-sanctum-generators",
@@ -885,7 +898,13 @@
         },
         {
           "id": "zicoatls-soul-core",
-          "text": "Defeat Zicoatl and take the core back to the stone altar in the Infested Barrens."
+          "text": "Defeat Zicoatl and collect the Large Soul Core. Check this step to show the altar route."
+        },
+        {
+          "id": "return-to-jungle-with-core",
+          "text": "Return to the Jungle Ruins with the core.",
+          "enter": "jungle-ruins",
+          "after": "zicoatls-soul-core"
         }
       ]
     },
@@ -896,15 +915,19 @@
         "g3_2_2"
       ],
       "title": "Matlan Waterways",
-      "next": "drowned-city",
+      "next": "ziggurat-encampment",
       "steps": [
         {
           "id": "drain-city",
-          "text": "Reach and activate the mechanism at the far end to drain the city."
+          "text": "Walk over the canal pressure pads to drain the channels. The last stretch is already dry."
         },
         {
           "id": "branch-to-azak-bog",
           "text": "Take the Azak Bog branch if you want Ignagduk's Spirit reward."
+        },
+        {
+          "id": "alva-drowned-city",
+          "text": "Return to town and talk to Alva at the foot of the Ziggurat stairs to enter the Drowned City."
         }
       ]
     },
@@ -971,10 +994,10 @@
       "steps": [
         {
           "id": "queen-of-filth-idol",
-          "text": "Defeat the Queen of Filth and take her idol to the Ziggurat Encampment.",
-          "enter": "ziggurat-encampment"
+          "text": "Defeat the Queen of Filth and bring the Temple Door Idol to Alva in town to open the Temple of Kopec."
         }
-      ]
+      ],
+      "next": "ziggurat-encampment"
     },
     {
       "id": "temple-of-kopec",
@@ -983,15 +1006,15 @@
         "g3_12"
       ],
       "title": "Temple of Kopec",
-      "next": "ziggurat-encampment",
+      "next": "utzaal",
       "steps": [
         {
           "id": "ketzuli-and-alva",
-          "text": "Defeat Ketzuli. Speak to Alva and return to the Ziggurat Encampment."
+          "text": "Defeat Ketzuli, then speak to Alva to open the time portal."
         },
         {
           "id": "enter-utzaal",
-          "text": "Use the gateway and follow the stairs into Utzaal."
+          "text": "Take the time portal and continue into Utzaal."
         }
       ]
     },
@@ -1024,7 +1047,7 @@
       "steps": [
         {
           "id": "sacrifice-heart",
-          "text": "Use the Sacrificial Heart at the blood altar for passive points."
+          "text": "Place the Sacrificial Heart on the blood altar, then use the dagger to claim the passive points."
         },
         {
           "id": "enter-black-chambers",
@@ -1045,8 +1068,7 @@
       "steps": [
         {
           "id": "defeat-doryani",
-          "text": "Find and defeat Doryani, then return to the Ziggurat Encampment.",
-          "enter": "ziggurat-encampment"
+          "text": "Defeat Doryani, then return to the Ziggurat Encampment."
         }
       ]
     },
@@ -1078,17 +1100,22 @@
       "steps": [
         {
           "id": "makorus-boat-charter",
-          "text": "Get the boat charter from Doryani or Alva and give it to Makoru."
+          "text": "Give Makoru the charter from Doryani or Alva."
         },
         {
           "id": "sail-for-third-edict",
-          "text": "Sail to the marked islands for the Third Edict. Start at the Isle of Kin if following this route."
+          "text": "Follow the marked islands for three weapon pieces."
         },
         {
           "id": "hand-in-island-objectives",
-          "text": "Return to turn in island objectives before sailing to the next marked destination."
+          "text": "Turn in your quests before sailing onward."
+        },
+        {
+          "id": "unlock-plunders-point",
+          "text": "Optional: turn in four map pieces for Plunder's Point."
         }
-      ]
+      ],
+      "review_notice": "Weapon-piece and Matiki locations vary by league."
     },
     {
       "id": "isle-of-kin",
@@ -1110,8 +1137,9 @@
       ],
       "reward": {
         "id": "isle-of-kin-optional-reward",
-        "text": "Defeat the Blind Beast and finish its quest for the +10% lightning resistance potion."
-      }
+        "text": "Optional: look for the Blind Beast at the Primal Arena."
+      },
+      "review_notice": "Recheck the Blind Beast reward on the live client."
     },
     {
       "id": "volcanic-warrens",
@@ -1128,7 +1156,7 @@
         },
         {
           "id": "sail-to-kedge-bay",
-          "text": "Return to Makoru and sail to Kedge Bay."
+          "text": "Return to Makoru and choose the next marked island."
         }
       ]
     },
@@ -1142,7 +1170,7 @@
       "steps": [
         {
           "id": "kedge-bay-map-piece",
-          "text": "Search the stash for a Torn Map Piece."
+          "text": "Find the Torn Map Piece in the Dead Man's Chest."
         },
         {
           "id": "enter-journeys-end",
@@ -1166,7 +1194,7 @@
         },
         {
           "id": "finish-dark-mists",
-          "text": "Return through the portal and finish Dark Mists for Tujen's passive-point reward."
+          "text": "Use the spikes at the totems by Freya, defeat Omniphobia, and turn in Dark Mists to Tujen."
         }
       ]
     },
@@ -1218,7 +1246,7 @@
       "steps": [
         {
           "id": "find-silent-hall",
-          "text": "Complete the island tests and look for the Silent Hall near a checkpoint."
+          "text": "Rescue Matiki before sailing here. Take the tests and look for the Silent Hall."
         },
         {
           "id": "pay-respects",
@@ -1295,7 +1323,7 @@
         },
         {
           "id": "sail-to-shrike-island",
-          "text": "Return to Makoru to sail to Shrike Island."
+          "text": "Return to Makoru and choose the next marked island."
         }
       ]
     },
@@ -1309,7 +1337,7 @@
       "steps": [
         {
           "id": "shrike-island-map-piece",
-          "text": "Search the nest for a Torn Map Piece, then complete the marked island objective."
+          "text": "Take the map piece from the Corpse Nest, then defeat the Scourge of the Skies."
         },
         {
           "id": "return-from-shrike-island",
@@ -1389,9 +1417,10 @@
       "steps": [
         {
           "id": "defeat-tavakai",
-          "text": "Find and defeat Tavakai, then talk to him or return to Kingsmarch for the quest turn-in."
+          "text": "Defeat Tavakai and follow the story dialogue. In Early Access, the Hooded One opens the Interludes."
         }
-      ]
+      ],
+      "review_notice": "Act 5 handoff awaits a 1.0 playtest."
     },
     {
       "id": "plunders-point",
@@ -1403,7 +1432,7 @@
       "steps": [
         {
           "id": "complete-plunders-point",
-          "text": "Use the completed map to follow the Plunder's Point expedition objective."
+          "text": "Complete Dannig's Expedition, then head into the Deserted Post."
         }
       ]
     }

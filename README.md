@@ -2,7 +2,7 @@
 
 **[Download for Windows x64](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.1.0/PoE2-Campaign-Overlay-v0.1.0-Windows-x64-Setup.exe)** · [Releases, checksums, and portable ZIP](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
 
-A local-first Windows companion for the Path of Exile 2 campaign. The bundled route covers Early Access 0.5.5 Acts 1–4. The permanent rewards checklist also covers the Early Access Interludes. Acts 5–6 and the 1.0 route are outside this release.
+A local-first Windows companion for the Path of Exile 2 campaign. The bundled route covers Early Access 0.5.5 Acts 1–4. The permanent rewards checklist also covers the Early Access Interludes. The [campaign coverage notes](docs/campaign-coverage.md) list the playable paths and the checks pending on the 1.0 client.
 
 ## Install and play
 

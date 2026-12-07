@@ -26,6 +26,7 @@ pub struct Page {
     pub title: String,
     pub steps: Vec<Step>,
     pub reward: Option<Step>,
+    pub review_notice: Option<String>,
     #[serde(default)]
     act_exit: bool,
     next: Option<String>,
@@ -114,11 +115,13 @@ struct RouteFile {
     family: Option<String>,
     edition: Option<String>,
     version: String,
+    coverage_notice: Option<String>,
     pages: Vec<Page>,
 }
 
 pub struct Guide {
     pub pages: Vec<Page>,
+    pub coverage_notice: Option<String>,
     route: RouteIdentity,
     index: HashMap<String, usize>,
     page_ids: HashMap<String, usize>,
@@ -150,6 +153,9 @@ impl Guide {
                 "Route requires a version and at least one page",
             ));
         }
+        if route.coverage_notice.as_deref().is_some_and(invalid_notice) {
+            return Err(io::Error::other("Invalid route coverage notice"));
+        }
         let legacy = route.family.is_none() && route.edition.is_none();
         let route_identity = match (route.family, route.edition) {
             (None, None) => legacy_identity(source)?,
@@ -166,6 +172,7 @@ impl Guide {
         };
         let mut guide = Self {
             pages: route.pages,
+            coverage_notice: route.coverage_notice,
             route: route_identity,
             index: HashMap::new(),
             page_ids: HashMap::new(),
@@ -191,6 +198,7 @@ impl Guide {
                         || !legacy && reward.text().trim().is_empty()
                 })
                 || page.title.chars().count() > 38
+                || page.review_notice.as_deref().is_some_and(invalid_notice)
             {
                 return Err(io::Error::other(format!(
                     "Invalid route page {}",
@@ -325,6 +333,10 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+}
+
+fn invalid_notice(notice: &str) -> bool {
+    notice.trim().is_empty() || notice.chars().count() > 72 || notice.contains(['\n', '\r'])
 }
 
 fn legacy_identity(source: &str) -> io::Result<RouteIdentity> {
@@ -1065,6 +1077,229 @@ mod tests {
             (page.objective(objective.index)?.id() == id)
                 .then(|| (objective.text.to_owned(), objective.checked))
         })
+    }
+
+    #[test]
+    fn replays_act_entrances_town_returns_and_boss_exits_through_client_log() -> io::Result<()> {
+        use std::{
+            io::Write,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("campaign-route-replay-{stamp}.txt"));
+        let mut log_file = fs::File::options()
+            .create_new(true)
+            .append(true)
+            .open(&path)?;
+        let mut log = crate::client_log::ClientLog::new(path.clone());
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.select_profile(Some("Test_Wayfarer".into()));
+        let mut visited = BTreeSet::new();
+        let mut enter = |area: &str, page: &str, review: Option<u8>| -> io::Result<()> {
+            writeln!(
+                log_file,
+                "2026/12/05 19:31:05 123 567 [DEBUG Client 42] Generating level 5 area \"{area}\""
+            )?;
+            tracker.apply_log(log.poll()?);
+            assert_eq!(tracker.zone.as_deref(), Some(area));
+            assert_eq!(tracker.guide.pages[tracker.page].id, page, "{area}");
+            assert_eq!(tracker.review_act, review, "{area}");
+            visited.insert(page.to_owned());
+            Ok(())
+        };
+
+        // Town waypoints and optional detours are explicit so this exercises the
+        // route's log inputs without assuming that every transition proves a quest.
+        for (area, page) in [
+            ("G1_1", "riverbank"),
+            ("G1_town", "clearfell-encampment"),
+            ("G1_2", "clearfell"),
+            ("G1_3", "mud-burrow"),
+            ("G1_2", "clearfell"),
+            ("G1_town", "clearfell-encampment"),
+            ("G1_4", "grelwood"),
+            ("G1_5", "red-vale"),
+            ("G1_town", "clearfell-encampment"),
+            ("G1_4", "grelwood"),
+            ("G1_6", "grim-tangle"),
+            ("G1_7", "cemetery-of-the-eternals"),
+            ("G1_8", "mausoleum-of-the-praetor"),
+            ("G1_7", "cemetery-of-the-eternals"),
+            ("G1_9", "tomb-of-the-consort"),
+            ("G1_7", "cemetery-of-the-eternals"),
+            ("G1_town", "clearfell-encampment"),
+            ("G1_11", "hunting-grounds"),
+            ("G1_12", "freythorn"),
+            ("G1_11", "hunting-grounds"),
+            ("G1_13_1", "ogham-farmlands"),
+            ("G1_town", "clearfell-encampment"),
+            ("G1_13_2", "ogham-village"),
+            ("G1_14", "manor-ramparts"),
+        ] {
+            enter(area, page, None)?;
+        }
+        enter("G1_15", "ogham-manor", Some(1))?;
+        enter("G1_town", "clearfell-encampment", Some(1))?;
+        enter("G2_1", "vastiri-outskirts", Some(1))?;
+        for (area, page) in [
+            ("G2_town", "ardura-caravan"),
+            ("G2_10_1", "mawdun-quarry"),
+            ("G2_10_2", "mawdun-mine"),
+            ("G2_town", "ardura-caravan"),
+            ("G2_2", "traitors-passage"),
+            ("G2_3", "halani-gates"),
+            ("G2_town", "ardura-caravan"),
+            ("G2_5_1", "mastodon-badlands"),
+            ("G2_5_2", "bone-pits"),
+            ("G2_town", "ardura-caravan"),
+            ("G2_4_1", "keth"),
+            ("G2_4_2", "lost-city"),
+            ("G2_4_3", "buried-shrines"),
+            ("G2_town", "ardura-caravan"),
+            ("G2_6", "valley-of-the-titans"),
+            ("G2_7", "titan-grotto"),
+            ("G2_town", "ardura-caravan"),
+            ("G2_3a", "halani-gates"),
+            ("G2_town", "ardura-caravan"),
+            ("G2_8", "deshar"),
+            ("G2_9_1", "path-of-mourning"),
+            ("G2_9_2", "spires-of-deshar"),
+            ("G2_town", "ardura-caravan"),
+            ("G2_13", "trial-of-the-sekhemas"),
+            ("G2_town", "ardura-caravan"),
+        ] {
+            enter(area, page, None)?;
+        }
+        for alias in ["G2_12", "G2_12_1", "G2_12_2"] {
+            enter(alias, "dreadnought", Some(2))?;
+        }
+        enter("G2_town", "ardura-caravan", Some(2))?;
+        enter("G3_1", "sandswept-marsh", Some(2))?;
+        for (area, page) in [
+            ("G3_town", "ziggurat-encampment"),
+            ("G3_3", "jungle-ruins"),
+            ("G3_4", "venom-crypts"),
+            ("G3_town", "ziggurat-encampment"),
+            ("G3_3", "jungle-ruins"),
+            ("G3_2_1", "infested-barrens"),
+            ("G3_5", "chimeral-wetlands"),
+            ("G3_10_airlock", "temple-of-chaos"),
+            ("G3_5", "chimeral-wetlands"),
+            ("G3_6_1", "jiquanis-machinarium"),
+            ("G3_6_2", "jiquanis-sanctum"),
+            ("G3_3", "jungle-ruins"),
+            ("G3_2_2", "matlan-waterways"),
+            ("G3_7", "azak-bog"),
+            ("G3_town", "ziggurat-encampment"),
+            ("G3_8", "drowned-city"),
+            ("G3_9", "molten-vault"),
+            ("G3_town", "ziggurat-encampment"),
+            ("G3_8", "drowned-city"),
+            ("G3_11", "apex-of-filth"),
+            ("G3_town", "ziggurat-encampment"),
+            ("G3_12", "temple-of-kopec"),
+            ("G3_14", "utzaal"),
+            ("G3_16", "aggorat"),
+        ] {
+            enter(area, page, None)?;
+        }
+        enter("G3_17", "black-chambers", Some(3))?;
+        enter("G3_town", "ziggurat-encampment", Some(3))?;
+        enter("G4_town", "kingsmarch", Some(3))?;
+        for (area, page) in [
+            ("G4_1_1", "isle-of-kin"),
+            ("G4_1_2", "volcanic-warrens"),
+            ("G4_town", "kingsmarch"),
+            ("G4_2_1", "kedge-bay"),
+            ("G4_2_2", "journeys-end"),
+            ("G4_town", "kingsmarch"),
+            ("G4_2_2", "journeys-end"),
+            ("G4_town", "kingsmarch"),
+            ("G4_3_1", "whakapanu-island"),
+            ("G4_3_2", "singing-caverns"),
+            ("G4_town", "kingsmarch"),
+            ("G4_4_1", "eye-of-hinekora"),
+            ("G4_4_2", "halls-of-the-dead"),
+            ("G4_4_3", "trial-of-the-ancestors"),
+            ("G4_town", "kingsmarch"),
+            ("G4_5_1", "abandoned-prison"),
+            ("G4_5_2", "solitary-confinement"),
+            ("G4_town", "kingsmarch"),
+            ("G4_7", "shrike-island"),
+            ("G4_town", "kingsmarch"),
+            ("G4_13", "plunders-point"),
+            ("G4_town", "kingsmarch"),
+            ("G4_8A", "arastas"),
+            ("G4_8B", "arastas"),
+            ("G4_10", "excavation"),
+            ("G4_town", "kingsmarch"),
+            ("G4_11_1A", "ngakanu"),
+            ("G4_11_1B", "ngakanu"),
+        ] {
+            enter(area, page, None)?;
+        }
+        enter("G4_11_2", "heart-of-the-tribe", Some(4))?;
+        enter("G4_town", "kingsmarch", Some(4))?;
+        enter("P1_Town", "kingsmarch", Some(4))?;
+        assert_eq!(visited.len(), tracker.guide.pages.len());
+        assert!(!tracker.completed_key("cross-dreadnought"));
+        assert!(!tracker.completed_key("queen-of-filth-idol"));
+        assert!(!tracker.completed_key("defeat-doryani"));
+        drop(log_file);
+        fs::remove_file(path)
+    }
+
+    #[test]
+    fn jungle_altar_steps_follow_core_collection_and_preserve_migrated_checkmarks() {
+        let old = json!({
+            "area": "g2_12_2",
+            "follow": true,
+            "completed": {"": [
+                "g2_12:Cross the Dreadnought toward the Vanguard and defeat Jamanra.",
+                "g3_2_1:Power the altar and enter the Matlan Waterways."
+            ]}
+        });
+        let mut tracker = Tracker::new(
+            Guide::load(None).unwrap(),
+            serde_json::from_value(old).unwrap(),
+        );
+        let (hint, checked) = active_objective(&tracker, "cross-dreadnought").unwrap();
+        assert!(hint.contains("Jamanra's throne") && checked);
+        assert!(!hint.contains("Vanguard"));
+        tracker.on_zone(Some("G3_3".into()));
+        assert!(active_objective(&tracker, "enter-matlan-waterways").is_none());
+
+        tracker.select_profile(Some("Test_Ranger".into()));
+        tracker.on_zone(Some("G3_6_2".into()));
+        assert!(
+            tracker.toggle_objective(1),
+            "manually confirm the Large Soul Core"
+        );
+        assert!(tracker.on_zone(Some("G3_3".into())));
+        assert!(active_objective(&tracker, "enter-venom-crypts").is_none());
+        assert!(!active_objective(&tracker, "find-stone-altar").unwrap().1);
+        assert!(
+            !active_objective(&tracker, "enter-matlan-waterways")
+                .unwrap()
+                .1
+        );
+        assert!(tracker.on_zone(Some("G3_2_2".into())));
+        assert!(tracker.completed_key("enter-matlan-waterways"));
+        assert!(!tracker.completed_key("find-stone-altar"));
+        assert!(
+            active_objective(&tracker, "drain-city")
+                .unwrap()
+                .0
+                .contains("pressure pads")
+        );
+
+        tracker.select_profile(None);
+        assert!(tracker.completed_key("enter-matlan-waterways"));
+        assert!(!tracker.progress_review().contains("Power the altar"));
     }
 
     #[test]

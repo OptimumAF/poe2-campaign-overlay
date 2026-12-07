@@ -1116,6 +1116,19 @@ impl Overlay {
             y = start + 29 + measure(dc, text, WIDTH - 52).min(120);
             (box_at(8, start, WIDTH - 8, y), text)
         });
+        let coverage = self
+            .tracker
+            .guide
+            .coverage_notice
+            .as_deref()
+            .into_iter()
+            .chain(page.review_notice.as_deref())
+            .map(|notice| {
+                let bounds = box_at(16, y + 5, WIDTH - 16, y + 21);
+                y += 16;
+                (bounds, notice)
+            })
+            .collect::<Vec<_>>();
         self.height = y + 6;
         debug_assert!(self.height <= MAX_HEIGHT);
         fill(dc, box_at(0, 0, WIDTH, self.height), MASK);
@@ -1208,6 +1221,9 @@ impl Overlay {
                 Font::Body,
                 line | DT_RIGHT,
             );
+        }
+        for (bounds, notice) in coverage {
+            draw_label(dc, bounds, notice, MUTED, 12, Font::Body, line);
         }
         if let (Some(rect), Some(notice)) = (self.details.resume_rect, &self.details.resume) {
             fill(dc, rect, rgb(26, 30, 36));
@@ -2222,6 +2238,12 @@ mod tests {
         };
         let [settings, follow] = app.header_settings_and_follow();
         assert_eq!(pixel(&surface, 0, 0)[3], 110);
+        let after_tasks = app.rows.last().unwrap().1.bottom;
+        assert!(
+            (after_tasks..app.height)
+                .any(|y| (16..WIDTH - 16).any(|x| pixel(&surface, x, y)[3] == 255)),
+            "the route's coverage notice must be visible below the rows"
+        );
         assert_eq!(settings.left, FOLLOW.left);
         assert_eq!(follow.left, INFO.left);
         assert!(
