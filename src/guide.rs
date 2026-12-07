@@ -10,7 +10,8 @@ use crate::{
     campaign_edition::{Edition, Start},
     client_log::{Event, RewardSession, Update},
     guide_progress::{
-        Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry, SessionProgress, Unresolved,
+        Detour, Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry, SessionProgress,
+        Unresolved,
     },
     reward_log::{BEIRA_EFFECT, Observations},
 };
@@ -426,6 +427,7 @@ pub struct Tracker {
     selected_for_session: bool,
     resume: Option<Resume>,
     review_act: Option<u8>,
+    detour: Option<Detour>,
 }
 
 impl Tracker {
@@ -453,6 +455,15 @@ impl Tracker {
                 recent_index: None,
             });
         }
+        let detour = state.detour.and_then(|mut pin| {
+            let page = guide
+                .page_ids
+                .get(pin.area())
+                .copied()
+                .or_else(|| guide.find(pin.area()))?;
+            pin.move_to(guide.pages[page].id.clone());
+            Some(pin)
+        });
         Self {
             guide,
             page: page.unwrap_or(0),
@@ -475,6 +486,7 @@ impl Tracker {
             selected_for_session: false,
             resume: None,
             review_act: None,
+            detour,
         }
     }
 
@@ -670,10 +682,19 @@ impl Tracker {
             self.zone = zone;
             return false;
         }
-        let mut changed = false;
         let previous = self.zone.as_deref().and_then(|area| self.guide.find(area));
         let next = zone.as_deref().and_then(|area| self.guide.find(area));
-        if previous != next || next.is_none() && self.zone != zone {
+        let on_detour = self.detour.is_some();
+        let rejoined = match &self.detour {
+            Some(Detour::Returning { area }) => self.guide.page_ids.get(area).copied() == next,
+            _ => false,
+        };
+        let mut changed = rejoined;
+        if rejoined {
+            self.detour = None;
+            self.follow = true;
+        }
+        if !on_detour && (previous != next || next.is_none() && self.zone != zone) {
             self.review_act = match (previous, next) {
                 (Some(from), Some(to))
                     if self.guide.pages[from].act.checked_add(1)
@@ -710,7 +731,7 @@ impl Tracker {
             .zone
             .as_deref()
             .zip(zone.as_deref())
-            .filter(|_| self.transition_ready)
+            .filter(|_| self.transition_ready && !on_detour)
             && let Some(page) = self.guide.find(previous)
         {
             let page = &self.guide.pages[page];
@@ -794,7 +815,7 @@ impl Tracker {
         {
             self.page = *page;
         }
-        self.resume = if self.atlas() || self.campaign_notice().is_some() {
+        self.resume = if self.atlas() || self.campaign_notice().is_some() || self.detour.is_some() {
             None
         } else {
             self.resume_for(&name)
@@ -807,7 +828,7 @@ impl Tracker {
     }
 
     fn remember_zone(&mut self) -> bool {
-        if self.atlas() {
+        if self.atlas() || self.detour.is_some() {
             return false;
         }
         let Some((name, area)) = self.session_character().zip(self.zone.as_deref()) else {
@@ -1046,14 +1067,59 @@ impl Tracker {
         if new_page != self.page {
             self.page = new_page;
             self.follow = false;
+            if matches!(self.detour, Some(Detour::Returning { .. })) {
+                self.detour = None;
+            }
         }
     }
 
     pub fn toggle_follow(&mut self) {
+        if matches!(self.detour, Some(Detour::Returning { .. })) {
+            self.detour = None;
+        }
         self.follow = !self.follow;
         if self.follow {
             self.sync_zone();
         }
+    }
+
+    pub fn detour_status(&self) -> Option<(&str, bool)> {
+        let detour = self.detour.as_ref()?;
+        let page = &self.guide.pages[*self.guide.page_ids.get(detour.area())?];
+        Some((&page.title, matches!(detour, Detour::Returning { .. })))
+    }
+
+    pub fn pin_step(&mut self) {
+        if self.atlas() {
+            return;
+        }
+        self.detour = Some(Detour::Pinned {
+            area: self.guide.pages[self.page].id.clone(),
+            follow: self.follow || matches!(self.detour, Some(Detour::Returning { .. })),
+        });
+        self.review_act = None;
+        self.resume = None;
+    }
+
+    pub fn resume_route(&mut self) -> bool {
+        let Some(Detour::Pinned { area, follow }) = self
+            .detour
+            .take_if(|detour| matches!(detour, Detour::Pinned { .. }))
+        else {
+            return false;
+        };
+        let Some(&page) = self.guide.page_ids.get(&area) else {
+            return false;
+        };
+        self.page = page;
+        let in_pinned_zone =
+            self.zone.as_deref().and_then(|zone| self.guide.find(zone)) == Some(page);
+        self.follow = follow && in_pinned_zone;
+        if follow && !in_pinned_zone {
+            self.detour = Some(Detour::Returning { area });
+        }
+        self.transition_ready = in_pinned_zone;
+        true
     }
 
     fn sync_zone(&mut self) {
@@ -1079,6 +1145,7 @@ impl Tracker {
                 completed: self.completed.clone(),
                 sessions: self.sessions.clone(),
                 starts: self.starts.clone(),
+                detour: self.detour.clone(),
             },
         });
         progress
@@ -1630,6 +1697,58 @@ mod tests {
         page["areas"] = json!(["OTHER_AREA"]);
         duplicate["pages"].as_array_mut().unwrap().push(page);
         assert!(Guide::parse(&duplicate.to_string()).is_err());
+    }
+
+    #[test]
+    fn pinned_detour_restores_the_exact_step_and_waits_for_the_saved_zone() {
+        let guide = Guide::load(None).unwrap();
+        let mut tracker = Tracker::new(guide, None);
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        tracker.on_zone(Some("G1_2".into()));
+        let pinned = tracker.page;
+        tracker.pin_step();
+        tracker.on_zone(Some("G1_4".into()));
+        tracker.on_zone(Some("G1_15".into()));
+        assert_ne!(tracker.page, pinned);
+        assert_eq!(tracker.review_act(), None);
+        assert_eq!(tracker.detour_status(), Some(("Clearfell", false)));
+
+        let stored = serde_json::to_vec(&tracker.progress()).unwrap();
+        let mut tracker = Tracker::new(
+            Guide::load(None).unwrap(),
+            serde_json::from_slice(&stored).unwrap(),
+        );
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        tracker.on_zone(Some("G2_town".into()));
+        assert!(tracker.resume_route());
+        assert_eq!(tracker.page, pinned);
+        assert_eq!(tracker.detour_status(), Some(("Clearfell", true)));
+        assert!(
+            !tracker.checked(0),
+            "detour travel must not complete the campaign objective"
+        );
+        tracker.on_zone(Some("G1_town".into()));
+        assert_eq!(tracker.page, pinned);
+        tracker.on_zone(Some("G1_2".into()));
+        assert!(tracker.follow);
+        assert!(tracker.detour_status().is_none());
+        tracker.on_zone(Some("G1_4".into()));
+        assert_eq!(tracker.guide.find("g1_4"), Some(tracker.page));
+    }
+
+    #[test]
+    fn returning_to_a_manually_pinned_step_preserves_manual_browsing() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.on_zone(Some("G1_2".into()));
+        tracker.manual(2);
+        let pinned = tracker.page;
+        tracker.pin_step();
+        tracker.manual(3);
+        tracker.on_zone(Some("G4_town".into()));
+        assert!(tracker.resume_route());
+        assert_eq!(tracker.page, pinned);
+        assert!(!tracker.follow);
+        assert!(tracker.detour_status().is_none());
     }
 
     #[test]

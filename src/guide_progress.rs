@@ -64,6 +64,8 @@ pub struct RouteState {
     pub sessions: BTreeMap<String, SessionProgress>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub starts: BTreeMap<String, Start>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<Detour>,
 }
 
 impl Default for RouteState {
@@ -74,6 +76,28 @@ impl Default for RouteState {
             completed: BTreeMap::new(),
             sessions: BTreeMap::new(),
             starts: BTreeMap::new(),
+            detour: None,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Detour {
+    Pinned { area: String, follow: bool },
+    Returning { area: String },
+}
+
+impl Detour {
+    pub fn area(&self) -> &str {
+        match self {
+            Self::Pinned { area, .. } | Self::Returning { area } => area,
+        }
+    }
+
+    pub fn move_to(&mut self, page: String) {
+        match self {
+            Self::Pinned { area, .. } | Self::Returning { area } => *area = page,
         }
     }
 }
@@ -186,6 +210,7 @@ impl Progress {
         let mut state = RouteState {
             area: resolve(None, SavedEntry::GuidePage, legacy.area, None).unwrap_or_default(),
             follow: legacy.follow,
+            detour: legacy.detour,
             ..RouteState::default()
         };
         for (character, checked) in legacy.completed {

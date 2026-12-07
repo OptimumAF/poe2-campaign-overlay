@@ -11,6 +11,7 @@ campaign-edition.lock
 craft-check.json
 overlay-settings.json
 build-link.json
+quest-choices.json
 log-settings.json
 Client.txt
 *.log

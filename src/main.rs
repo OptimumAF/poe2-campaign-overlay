@@ -23,6 +23,8 @@ mod open_pob;
 mod passive;
 #[cfg(windows)]
 mod preferences;
+#[cfg(windows)]
+mod quest_choices;
 mod reward_log;
 #[cfg(windows)]
 mod rewards;
@@ -95,11 +97,15 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse()?;
     let log = options.log.or_else(|| {
-        log_setup::configured(options.state.as_deref())
-            .ok()
+        (!options.preview)
+            .then(|| {
+                log_setup::configured(options.state.as_deref())
+                    .ok()
+                    .flatten()
+                    .filter(|path| path.is_file())
+                    .or_else(log_setup::detect)
+            })
             .flatten()
-            .filter(|path| path.is_file())
-            .or_else(log_setup::detect)
     });
     if !options.rewards && windows::focus_existing(options.preview) {
         return Ok(());
@@ -119,6 +125,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     };
     let profile = selection.clone().unwrap_or_default();
+    if options.preview
+        && let Ok(exe) = std::env::current_exe()
+        && let Ok(preferences) =
+            preferences::Preferences::load(Some(&exe.with_file_name("overlay-settings.json")))
+    {
+        preferences.save(None)?;
+    }
     if options.rewards {
         let root = root.ok_or("Could not find the application folder.")?;
         return Ok(rewards_window::run(
