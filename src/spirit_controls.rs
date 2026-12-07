@@ -9,18 +9,29 @@ pub(super) const PREVIEW_CHANGE: u16 = 262;
 pub(super) const CALCULATE: u16 = 263;
 pub(super) const NOTES: u16 = 264;
 pub(super) const BREAKDOWN: u16 = 265;
+pub(super) const INPUT_MODE: u16 = 266;
+pub(super) const BASIC: [(u16, &str, &str); 5] = [
+    (360, "Skill", "Skill name"),
+    (361, "Total Spirit", "Total Spirit"),
+    (362, "Reserved Spirit", "Reserved by other skills"),
+    (363, "Base cost", "Skill base cost"),
+    (364, "In-game cost", "Displayed in-game cost (optional)"),
+];
 
 pub(super) struct SpiritControls {
     set: HWND,
     character: HWND,
     preview: HWND,
     calculate: HWND,
+    input_mode: HWND,
+    guided: [(HWND, HWND); BASIC.len()],
     notes: HWND,
     breakdown: HWND,
     headings: [HWND; 4],
     pub(super) status: String,
     drafts: [SetDraft; 2],
     active_set: usize,
+    advanced: bool,
 }
 
 impl SpiritControls {
@@ -30,7 +41,7 @@ impl SpiritControls {
         let headings = [
             heading("Weapon set", 222, 150, 117)?,
             heading("Character name", 347, 150, 207)?,
-            heading("Enter the values you know", 222, 225, 276)?,
+            heading("Skill and Spirit", 222, 225, 150)?,
             heading("Spirit and activation breakdown", 516, 225, 301)?,
         ];
         let set = control(
@@ -66,6 +77,32 @@ impl SpiritControls {
         };
         let preview = button(PREVIEW_CHANGE, "Try a change", 563, 141)?;
         let calculate = button(CALCULATE, "Calculate", 713, 104)?;
+        let input_mode = control(
+            window,
+            w!("BUTTON"),
+            "Advanced inputs",
+            (366, 216, 138, 27),
+            INPUT_MODE,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let mut guided = [(null_mut(), null_mut()); BASIC.len()];
+        for (index, ((id, _, title), (label_control, field))) in
+            BASIC.into_iter().zip(&mut guided).enumerate()
+        {
+            let y = 249 + index as i32 * 60;
+            *label_control = heading(title, 222, y, 282)?;
+            *field = control(
+                window,
+                w!("EDIT"),
+                "",
+                (222, y + 20, 282, 27),
+                id,
+                WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+            )?;
+            unsafe {
+                SendMessageW(*field, EM_SETLIMITTEXT, if index == 0 { 80 } else { 16 }, 0);
+            }
+        }
         let pane = |id, x, width, mode| {
             control(
                 window,
@@ -84,12 +121,15 @@ impl SpiritControls {
             character,
             preview,
             calculate,
+            input_mode,
+            guided,
             notes,
             breakdown,
             headings,
             status: String::new(),
             drafts: Default::default(),
             active_set: 0,
+            advanced: false,
         };
         controls.load_draft();
         Ok(controls)
@@ -120,10 +160,15 @@ impl SpiritControls {
             self.character,
             self.preview,
             self.calculate,
-            self.notes,
+            self.input_mode,
             self.breakdown,
         ]) {
             set_visible(handle, visible);
+        }
+        set_visible(self.notes, visible && self.advanced);
+        for (label, input) in self.guided {
+            set_visible(label, visible && !self.advanced);
+            set_visible(input, visible && !self.advanced);
         }
     }
 
@@ -135,6 +180,11 @@ impl SpiritControls {
                 "Try a change"
             }),
             CALCULATE => Some("Calculate"),
+            INPUT_MODE => Some(if self.advanced {
+                "Basic inputs"
+            } else {
+                "Advanced inputs"
+            }),
             _ => None,
         }
     }
@@ -158,20 +208,39 @@ impl SpiritControls {
                 self.save_current();
                 self.render();
             }
-            (NOTES | CHARACTER_NAME, EN_CHANGE) => {
-                label(
-                    self.breakdown,
-                    "Inputs changed. Select Calculate to refresh the result.",
-                );
-                self.status = "Check the values for the selected weapon set.".into();
+            (INPUT_MODE, BN_CLICKED) => {
+                self.save_current();
+                self.advanced = !self.advanced;
+                self.load_draft();
+                label(self.input_mode, self.button_title(INPUT_MODE).unwrap());
+            }
+            (NOTES | CHARACTER_NAME, EN_CHANGE) => self.mark_changed(),
+            (id, EN_CHANGE) if BASIC.iter().any(|(field, _, _)| *field == id) => {
+                self.mark_changed()
             }
             _ => return None,
         }
         Some(())
     }
 
+    fn mark_changed(&mut self) {
+        label(
+            self.breakdown,
+            "Inputs changed. Select Calculate to refresh the result.",
+        );
+        self.status = "Check the values for the selected weapon set.".into();
+    }
+
     fn save_current(&mut self) {
-        self.drafts[self.active_set].save(window_text(self.notes));
+        let draft = window_text(self.notes);
+        let text = if self.advanced {
+            draft
+        } else {
+            let values = self.guided.map(|(_, input)| window_text(input));
+            merge_basic_inputs(&draft, &values)
+        };
+        label(self.notes, &text);
+        self.drafts[self.active_set].save(text);
     }
 
     fn load_draft(&mut self) {
@@ -180,6 +249,18 @@ impl SpiritControls {
             .replace("\r\n", "\n")
             .replace('\n', "\r\n");
         label(self.notes, &text);
+        for ((_, field), (_, key, _)) in self.guided.into_iter().zip(BASIC) {
+            let value = text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case(key)
+                        .then_some(value.trim())
+                })
+                .unwrap_or_default();
+            label(field, value);
+        }
         label(
             self.preview,
             self.button_title(PREVIEW_CHANGE).unwrap_or("Try a change"),
@@ -195,9 +276,22 @@ impl SpiritControls {
                 self.status = if preview {
                     "What-if changes stay in this set's preview.".into()
                 } else {
-                    "Enter reservations for other active skills in this set.".into()
+                    "Enter 0 if other skills reserve no Spirit. Use Advanced inputs for modifiers and requirements.".into()
                 };
-                inputs.report(&window_text(self.character), self.active_set, preview)
+                let full = inputs.report(&window_text(self.character), self.active_set, preview);
+                if !self.advanced
+                    && self
+                        .guided
+                        .iter()
+                        .all(|&(_, field)| window_text(field).trim().is_empty())
+                {
+                    format!(
+                        "{}\n\nEnter your skill, total Spirit and the amount your other skills reserve. Enter the base cost or the cost shown in game, then select Calculate.",
+                        full.lines().next().unwrap_or_default()
+                    )
+                } else {
+                    full
+                }
             }
             Err(error) => {
                 self.status = "Correct the marked input and select Calculate.".into();
@@ -206,4 +300,22 @@ impl SpiritControls {
         };
         label(self.breakdown, &report.replace('\n', "\r\n"));
     }
+}
+
+fn merge_basic_inputs(draft: &str, values: &[String; BASIC.len()]) -> String {
+    let mut lines = draft
+        .lines()
+        .filter(|line| {
+            line.split_once(':').is_none_or(|(name, _)| {
+                !BASIC
+                    .iter()
+                    .any(|(_, key, _)| name.trim().eq_ignore_ascii_case(key))
+            })
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for ((_, key, _), value) in BASIC.into_iter().zip(values) {
+        lines.push(format!("{key}: {value}"));
+    }
+    lines.join("\r\n")
 }

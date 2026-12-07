@@ -201,7 +201,9 @@ impl Build {
                 "Open the link in PoB2 and paste its export code, or choose its saved XML.",
             ))
         } else if source.ends_with(".xml") || source.ends_with(".build") {
-            Err(invalid("That build file could not be found."))
+            Err(invalid(
+                "Build file not found. Select Browse to choose a saved PoB2 build.",
+            ))
         } else {
             Self::xml(&decode(source)?, None, pob, &catalog)
         }
@@ -453,7 +455,7 @@ fn decode(code: &str) -> io::Result<String> {
     let binary = general_purpose::URL_SAFE_NO_PAD
         .decode(code)
         .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(code))
-        .map_err(|_| invalid("This is not a valid PoB2 export code."))?;
+        .map_err(|_| invalid("Invalid PoB2 export code. Paste a new export from PoB2 or select Browse for a saved build."))?;
     let mut xml = String::new();
     ZlibDecoder::new(binary.as_slice())
         .take(LIMIT + 1)

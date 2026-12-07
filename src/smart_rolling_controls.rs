@@ -25,6 +25,7 @@ pub(super) const BUDGET: u16 = 415;
 const CATALOG_SOURCE: u16 = 416;
 const CUSTOM_FIELD: u16 = 417;
 const GAME_DESTINATION: u16 = 418;
+pub(super) const ADVANCED_RESULT: u16 = 419;
 const CUSTOM_FIELDS: [(&str, Field); 5] = [
     ("Tooltip line", Field::Tooltip),
     ("Unique name", Field::Unique),
@@ -35,7 +36,9 @@ const CUSTOM_FIELDS: [(&str, Field); 5] = [
 
 pub(super) struct CraftControls {
     pub(super) name: HWND,
-    pub(super) review: HWND,
+    review: HWND,
+    advanced_result: HWND,
+    advanced_result_title: HWND,
     advanced: bool,
     pattern: HWND,
     enabled: HWND,
@@ -133,16 +136,28 @@ impl CraftControls {
         let search = edit(FIND_ENTRY, (276, 236, 196, 26))?;
         let custom = edit(CUSTOM_LINE, (368, 446, 285, 26))?;
         let minimum = edit(MINIMUM_ROLL, (728, 412, 89, 26))?;
-        let review = control(
+        let report = |id, bounds| {
+            control(
+                window,
+                w!("EDIT"),
+                "",
+                bounds,
+                id,
+                WS_TABSTOP
+                    | WS_BORDER
+                    | WS_VSCROLL
+                    | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+            )
+        };
+        let review = report(CRAFT_REVIEW, (222, 541, 595, 58))?;
+        let advanced_result = report(ADVANCED_RESULT, (222, 333, 595, 138))?;
+        let advanced_result_title = control(
             window,
-            w!("EDIT"),
-            "",
-            (222, 541, 595, 58),
-            CRAFT_REVIEW,
-            WS_TABSTOP
-                | WS_BORDER
-                | WS_VSCROLL
-                | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+            w!("STATIC"),
+            "Preview result",
+            (222, 311, 595, 20),
+            0,
+            0,
         )?;
         for (field, limit) in [
             (name, 48),
@@ -162,6 +177,8 @@ impl CraftControls {
             custom,
             minimum,
             review,
+            advanced_result,
+            advanced_result_title,
             advanced: false,
             builder_tab: button(BUILD_REGEX, "Build regex", (222, 114, 141, 32))?,
             advanced_tab: button(ADVANCED_REGEX, "Advanced regex", (372, 114, 158, 32))?,
@@ -246,7 +263,6 @@ impl CraftControls {
             self.sample,
             self.paste,
             self.save,
-            self.review,
             self.builder_tab,
             self.advanced_tab,
             self.budget,
@@ -254,6 +270,9 @@ impl CraftControls {
             set_visible(handle, visible);
         }
         set_visible(self.pattern, visible && self.advanced);
+        set_visible(self.advanced_result, visible && self.advanced);
+        set_visible(self.advanced_result_title, visible && self.advanced);
+        set_visible(self.review, visible && !self.advanced);
         for handle in [
             self.search,
             self.category,
@@ -321,7 +340,7 @@ impl CraftControls {
         self.render_list(None, Some(0));
         self.update_output();
         if let Some(error) = error {
-            label(self.review, &error);
+            self.show_review(&error);
         }
     }
 
@@ -384,7 +403,7 @@ impl CraftControls {
                 let index = self.catalog_index()?;
                 let entry = self.catalog.as_ref().ok()?.entries.get(index)?.clone();
                 if let Err(error) = self.selection.toggle(entry.clone()) {
-                    label(self.review, &error.to_string());
+                    self.show_review(&error.to_string());
                     return Some(());
                 }
                 let selected = self
@@ -418,12 +437,12 @@ impl CraftControls {
                 let entry = match Entry::custom(field, &window_text(self.custom)) {
                     Ok(entry) => entry,
                     Err(error) => {
-                        label(self.review, &error.to_string());
+                        self.show_review(&error.to_string());
                         return Some(());
                     }
                 };
                 if let Err(error) = self.selection.add(entry.clone()) {
-                    label(self.review, &error.to_string());
+                    self.show_review(&error.to_string());
                     return Some(());
                 }
                 label(self.custom, "");
@@ -441,10 +460,7 @@ impl CraftControls {
                     ItemClipboard::open(window).and_then(|clipboard| clipboard.unicode_text())
                 };
                 let Some(text) = text else {
-                    label(
-                        self.review,
-                        "Copy one item in the English PoE 2 client, then try again.",
-                    );
+                    self.show_review("Copy one item in the English PoE 2 client, then try again.");
                     return Some(());
                 };
                 match ItemSnapshot::parse(&text) {
@@ -459,7 +475,7 @@ impl CraftControls {
                         ))
                     }
                     Err(error) => {
-                        label(self.review, &error.to_string());
+                        self.show_review(&error.to_string());
                         return Some(());
                     }
                 }
@@ -469,15 +485,12 @@ impl CraftControls {
                     && smart_rolling::game_size(&search) <= self.game_limit()
                 {
                     let result = ItemClipboard::copy_unicode(window, &search);
-                    label(
-                        self.review,
-                        &match result {
-                            Ok(()) => format!(
-                                "Copied. Paste into the selected PoE 2 search box.\r\n{search}"
-                            ),
-                            Err(error) => format!("Could not copy the game search. {error}"),
-                        },
-                    );
+                    self.show_review(&match result {
+                        Ok(()) => {
+                            format!("Copied. Paste into the selected PoE 2 search box.\r\n{search}")
+                        }
+                        Err(error) => format!("Could not copy the game search. {error}"),
+                    });
                 }
                 return Some(());
             }
@@ -495,7 +508,7 @@ impl CraftControls {
                     }
                     Err(error) => format!("Could not save the target. {error}"),
                 };
-                label(self.review, &status);
+                self.show_review(&status);
                 return Some(());
             }
             _ => return None,
@@ -511,7 +524,14 @@ impl CraftControls {
 
     pub(super) fn clear_preview(&mut self) {
         self.preview = None;
-        label(self.review, "");
+        self.show_review("");
+    }
+
+    fn show_review(&self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        for control in [self.review, self.advanced_result] {
+            label(control, &text);
+        }
     }
 
     fn render_list(&mut self, catalog_index: Option<usize>, selected: Option<usize>) {
@@ -678,20 +698,14 @@ impl CraftControls {
                     CraftResult::Match(text) => format!("Match — {}", text.replace('\n', "\r\n")),
                 },
             );
-            label(
-                self.review,
-                &format!(
-                    "{source} — {status}\r\n{output}\r\n\r\n{}",
-                    item.raw().replace('\n', "\r\n")
-                ),
-            );
+            self.show_review(&format!(
+                "{source} — {status}\r\n{output}\r\n\r\n{}",
+                item.raw().replace('\n', "\r\n")
+            ));
         } else if self.advanced {
-            label(
-                self.review,
-                "Preview a sample or a copied item to see the exact match.",
-            );
+            self.show_review("Preview a sample or a copied item to see the exact match.");
         } else {
-            label(self.review, &output);
+            self.show_review(&output);
         }
     }
 }

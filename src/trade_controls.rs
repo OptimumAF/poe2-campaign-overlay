@@ -42,6 +42,7 @@ const OBS_DATE: u16 = 313;
 const OBS_SOURCE: u16 = 314;
 const ADD_LISTING: u16 = 315;
 pub(super) const REPORT: u16 = 316;
+const SSF_REPORT: u16 = 317;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -50,6 +51,7 @@ enum View {
     Trade,
     Listings,
     Prices,
+    SsfReport,
 }
 
 pub(super) struct TradeControls {
@@ -90,11 +92,11 @@ impl TradeControls {
             ),
             (SAVE, "Save brief", 608, 185, 98, View::Common),
             (RETIRE, "Retire brief", 713, 185, 104, View::Common),
-            (OPEN_TRADE, "Open trade", 705, 324, 112, View::Trade),
-            (APPLY, "Apply stat", 548, 471, 132, View::Brief),
-            (UNDO, "Undo change", 687, 471, 130, View::Brief),
-            (ADD_STAT, "Add stat", 734, 510, 83, View::Brief),
-            (COPY_BRIEF, "Copy brief", 222, 550, 112, View::Brief),
+            (OPEN_TRADE, "Open trade site", 705, 333, 112, View::Trade),
+            (APPLY, "Apply stat", 548, 484, 132, View::Brief),
+            (UNDO, "Undo change", 687, 484, 130, View::Brief),
+            (ADD_STAT, "Add stat", 734, 528, 83, View::Brief),
+            (COPY_BRIEF, "Copy brief", 222, 561, 112, View::Brief),
             (
                 PASTE_LISTING,
                 "Paste comparable",
@@ -123,18 +125,18 @@ impl TradeControls {
             (
                 URL,
                 222,
-                325,
+                333,
                 476,
                 View::Trade,
                 "Saved official search URL (optional)",
                 512,
             ),
-            (MIN, 548, 439, 131, View::Brief, "Minimum", 20),
-            (MAX, 686, 439, 131, View::Brief, "Maximum", 20),
+            (MIN, 548, 456, 131, View::Brief, "Minimum", 20),
+            (MAX, 686, 456, 131, View::Brief, "Maximum", 20),
             (
                 STAT_ENTRY,
                 369,
-                511,
+                529,
                 358,
                 View::Brief,
                 "Wanted stat (use # for a roll)",
@@ -176,7 +178,7 @@ impl TradeControls {
         }
         for (id, title, bounds, view) in [
             (SSF, "Solo Self-Found", (650, 287, 167, 28), View::Brief),
-            (REQUIRED, "Required", (548, 405, 106, 27), View::Brief),
+            (REQUIRED, "Required", (548, 414, 106, 24), View::Brief),
         ] {
             create(
                 w!("BUTTON"),
@@ -189,8 +191,8 @@ impl TradeControls {
         }
         for (id, bounds, view) in [
             (SAVED, (463, 150, 277, 220), View::Common),
-            (ROLL, (657, 407, 160, 160), View::Brief),
-            (ORIGIN, (222, 511, 140, 162), View::Brief),
+            (ROLL, (695, 415, 122, 160), View::Brief),
+            (ORIGIN, (222, 529, 140, 162), View::Brief),
         ] {
             create(
                 w!("COMBOBOX"),
@@ -204,14 +206,15 @@ impl TradeControls {
         create(
             w!("LISTBOX"),
             "",
-            (222, 362, 315, 143),
+            (222, 378, 315, 130),
             STATS,
             WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
             View::Brief,
         )?;
         for (id, bounds, view) in [
-            (STAT_TEXT, (548, 362, 269, 40), View::Brief),
+            (STAT_TEXT, (548, 378, 269, 34), View::Brief),
             (REPORT, (468, 227, 349, 351), View::Listings),
+            (SSF_REPORT, (222, 227, 595, 351), View::SsfReport),
         ] {
             create(
                 w!("EDIT"),
@@ -227,6 +230,22 @@ impl TradeControls {
             ("Class", (435, 225, 158, 19), View::Brief),
             ("Base", (605, 225, 210, 19), View::Brief),
             ("League", (222, 272, 205, 18), View::Brief),
+            (
+                "Official PoE 2 search URL · optional",
+                (222, 316, 360, 17),
+                View::Trade,
+            ),
+            ("Wanted stats", (222, 360, 300, 17), View::Brief),
+            ("Selected stat", (548, 360, 269, 17), View::Brief),
+            ("Roll", (660, 417, 35, 17), View::Brief),
+            ("Minimum roll", (548, 438, 131, 17), View::Brief),
+            ("Maximum roll", (686, 438, 131, 17), View::Brief),
+            ("Stat source", (222, 512, 140, 17), View::Brief),
+            (
+                "New wanted stat · use # for a roll",
+                (369, 512, 360, 17),
+                View::Brief,
+            ),
             (
                 "Budget · amount and currency",
                 (440, 272, 205, 18),
@@ -266,14 +285,69 @@ impl TradeControls {
             listing: None,
             controls,
             view: View::Brief,
-            status: "Paste a rare item or enter the class, base and wanted stats.".into(),
+            status: "Paste a rare item or enter a class, base and wanted stats.".into(),
         };
         for origin in Origin::ALL {
             combo_add(result.field(ORIGIN), origin.label());
         }
         result.set_index(ORIGIN, 0);
         result.render_fields();
+        result.order_fields();
         Ok(result)
+    }
+
+    fn order_fields(&self) {
+        for id in [
+            BRIEF_VIEW,
+            LISTING_VIEW,
+            SAVED,
+            OPEN,
+            NEW,
+            PASTE,
+            USE_INSPECTED,
+            SAVE,
+            RETIRE,
+            NAME,
+            CLASS,
+            BASE,
+            LEAGUE,
+            BUDGET,
+            SSF,
+            URL,
+            OPEN_TRADE,
+            STATS,
+            STAT_TEXT,
+            REQUIRED,
+            ROLL,
+            MIN,
+            MAX,
+            APPLY,
+            UNDO,
+            ORIGIN,
+            STAT_ENTRY,
+            ADD_STAT,
+            COPY_BRIEF,
+            PASTE_LISTING,
+            OBS_PRICE,
+            OBS_LEAGUE,
+            OBS_DATE,
+            OBS_SOURCE,
+            ADD_LISTING,
+            REPORT,
+            SSF_REPORT,
+        ] {
+            unsafe {
+                SetWindowPos(
+                    self.field(id),
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+                );
+            }
+        }
     }
 
     pub(super) fn enter(&mut self) {
@@ -300,7 +374,7 @@ impl TradeControls {
     pub(super) fn first(&self) -> HWND {
         self.field(match self.view {
             View::Brief => NAME,
-            _ if self.is_ssf() => REPORT,
+            _ if self.is_ssf() => SSF_REPORT,
             _ => PASTE_LISTING,
         })
     }
@@ -335,14 +409,18 @@ impl TradeControls {
                     View::Common => true,
                     View::Brief => self.view == View::Brief,
                     View::Trade => self.view == View::Brief && trade,
-                    View::Listings => self.view == View::Listings,
-                    View::Prices => self.view == View::Listings && trade,
+                    View::Listings | View::Prices => self.view == View::Listings && trade,
+                    View::SsfReport => self.view == View::Listings && !trade,
                 };
             set_visible(hwnd, show);
         }
         self.enable(USE_INSPECTED, inspected);
         self.enable(RETIRE, self.draft.id != 0);
         self.enable(OPEN, !self.prefs.briefs.is_empty());
+        self.enable(
+            OPEN_TRADE,
+            trade_search::official_url(&self.text(URL)).is_ok(),
+        );
         self.enable(UNDO, self.draft.can_undo());
         self.enable(ADD_LISTING, self.listing.is_some());
     }
@@ -358,7 +436,8 @@ impl TradeControls {
             SAVE => "Save brief",
             RETIRE if self.draft.retired => "Restore brief",
             RETIRE => "Retire brief",
-            OPEN_TRADE => "Open trade",
+            OPEN_TRADE if self.text(URL).trim().is_empty() => "Open trade site",
+            OPEN_TRADE => "Open search",
             APPLY => "Apply stat",
             UNDO => "Undo change",
             ADD_STAT => "Add stat",
@@ -379,8 +458,18 @@ impl TradeControls {
         match (id, notification) {
             (STATS, LBN_SELCHANGE) => self.render_stat(),
             (ROLL, CBN_SELCHANGE) => self.render_range(),
-            (NAME | CLASS | BASE | BUDGET | URL | MIN | MAX, EN_CHANGE)
-            | (REQUIRED, BN_CLICKED) => {
+            (URL, EN_CHANGE) => {
+                self.dirty = true;
+                let url = self.text(URL);
+                self.status = if url.trim().is_empty() {
+                    "Open trade site opens the official search page. A saved URL opens that search directly.".into()
+                } else if trade_search::official_url(&url).is_err() {
+                    "Use a saved search URL from pathofexile.com/trade2.".into()
+                } else {
+                    "Open trade launches this saved search in your browser.".into()
+                };
+            }
+            (NAME | CLASS | BASE | BUDGET | MIN | MAX, EN_CHANGE) | (REQUIRED, BN_CLICKED) => {
                 self.dirty = true;
             }
             (LEAGUE, EN_CHANGE) | (SSF, BN_CLICKED) => {
@@ -783,7 +872,7 @@ impl TradeControls {
             }
             self.set_index(ROLL, 0);
         } else {
-            self.set_text(STAT_TEXT, "Select a stat to set requirements and bounds.");
+            self.set_text(STAT_TEXT, "Select a wanted stat to edit its bounds.");
             self.check(REQUIRED, false);
         }
         for id in [APPLY, REQUIRED] {
@@ -813,17 +902,9 @@ impl TradeControls {
         let report = self
             .read_fields()
             .map_or_else(|error| error.to_string(), |brief| brief.report());
-        self.set_text(REPORT, &report.replace('\n', "\r\n"));
-        unsafe {
-            SetWindowPos(
-                self.field(REPORT),
-                null_mut(),
-                if self.is_ssf() { 222 } else { 468 },
-                227,
-                if self.is_ssf() { 595 } else { 349 },
-                351,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+        let report = report.replace('\n', "\r\n");
+        for id in [REPORT, SSF_REPORT] {
+            self.set_text(id, &report);
         }
     }
 

@@ -488,15 +488,13 @@ impl Tool {
         self.burst = None;
         unsafe {
             KillTimer(self.window, CONFETTI_TIMER);
-            if celebrate
-                && self.settings.confetti
-                && motion_allowed()
+            if shows_celebration(celebrate, self.settings.confetti, motion_allowed())
                 && SetTimer(self.window, CONFETTI_TIMER, 32, None) != 0
             {
                 self.burst = Some(Instant::now());
             }
             let left = bounds.left + (bounds.right - bounds.left - WIDTH) / 2;
-            let top = bounds.top + (bounds.bottom - bounds.top - HEIGHT) / 2;
+            let top = (bounds.bottom - HEIGHT - 118).max(bounds.top);
             SetWindowPos(
                 self.window,
                 HWND_TOPMOST,
@@ -522,29 +520,34 @@ impl Tool {
             Notice::Checking => (
                 "Checking item…",
                 "Waiting for the game's clipboard update.",
-                "Ctrl+Shift+L",
+                "Roll unavailable while checking · Release to dismiss",
                 false,
             ),
-            Notice::Failed(detail) => (FAILED, *detail, "Roll unavailable", false),
+            Notice::Failed(detail) => (
+                FAILED,
+                *detail,
+                "Roll unavailable · Release to dismiss",
+                false,
+            ),
             Notice::Result(ResultText::Miss, ready) => (
                 "No match",
                 self.target
                     .as_ref()
                     .map_or("", |target| target.name.as_str()),
                 if *ready {
-                    "Ctrl+Shift+K  ·  Roll once"
+                    "Roll ready · Ctrl+Shift+K once · Release to dismiss"
                 } else {
-                    "Press L for another check"
+                    "Fresh check required · Ctrl+Shift+L"
                 },
                 false,
             ),
             Notice::Result(ResultText::Match(text), ready) => (
-                "Congrats",
+                "Target matched",
                 text.as_str(),
                 if *ready {
-                    "Target matched  ·  Ctrl+Shift+K remains available once"
+                    "Roll ready · Ctrl+Shift+K once · Release to dismiss"
                 } else {
-                    "Press L for another check"
+                    "Fresh check required · Ctrl+Shift+L"
                 },
                 true,
             ),
@@ -558,7 +561,7 @@ impl Tool {
             box_at(24, 14, WIDTH - 24, 63),
             heading,
             amber,
-            if matched { 37 } else { 25 },
+            25,
             Font::Label,
             DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
         );
@@ -603,6 +606,10 @@ fn motion_allowed() -> bool {
         ) != 0
             && allowed != 0
     }
+}
+
+fn shows_celebration(matched: bool, enabled: bool, system_motion: bool) -> bool {
+    matched && enabled && system_motion
 }
 
 fn draw_confetti(dc: windows_sys::Win32::Graphics::Gdi::HDC, elapsed: Duration) {
@@ -936,6 +943,14 @@ mod tests {
         assert_eq!(down.dwFlags, MOUSEEVENTF_LEFTDOWN);
         assert_eq!(up.dwFlags, MOUSEEVENTF_LEFTUP);
         assert_eq!((down.dx, down.dy, up.dx, up.dy), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn reduced_motion_keeps_matches_static() {
+        assert!(!shows_celebration(true, true, false));
+        assert!(!shows_celebration(true, false, true));
+        assert!(!shows_celebration(false, true, true));
+        assert!(shows_celebration(true, true, true));
     }
 
     #[test]

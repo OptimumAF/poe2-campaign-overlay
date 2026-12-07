@@ -409,7 +409,9 @@ impl Items {
             add_lines(&mut lines, item, name);
         }
         if self.waystone.is_none() {
-            list.push_str("Paste a Waystone to finish the check.\n");
+            list.push_str(
+                "Hover a Waystone in PoE 2 and copy it with Ctrl+C. Then select Paste Waystone.\n",
+            );
         }
 
         let mut evidence = String::new();
@@ -459,6 +461,7 @@ impl Items {
         let verdict = match (effects, needs_review) {
             ([true, _, _], _) => "Avoid",
             ([_, true, _], _) => "Caution",
+            (_, _) if self.waystone.is_none() => "Waiting for a Waystone",
             (_, true) => "Review required",
             ([_, _, true], false) => "Desirable rule matched",
             _ => "No rule triggered",
@@ -593,7 +596,11 @@ pub(crate) mod tests {
     fn unidentified_items_and_new_modifier_text_require_review() {
         let rules = Rules::parse(TOLERANT_RULES).unwrap();
         let mut items = Items::default();
-        assert!(items.report("Test", &rules).starts_with("Review required"));
+        assert!(
+            items
+                .report("Test", &rules)
+                .starts_with("Waiting for a Waystone")
+        );
         let unidentified = "Item Class: Waystones\nRarity: Rare\nWaystone (Tier 5)\n--------\nItem Level: 70\n--------\nUnidentified";
         items
             .paste(ItemKind::Waystone, || Some(unidentified.into()))

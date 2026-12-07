@@ -1,0 +1,22 @@
+# Native UI guide
+
+The campaign HUD is for quick reading during play. Put the destination and next action before details, use explicit labels for optional rewards and notices, and keep longer evidence in Settings. Keep passive feedback nonactivating. HUD controls belong in the header and the locked objective body passes clicks through. Use text as well as color for a match, warning, completion, or selection.
+
+Settings and tools share the dark canvas, grouped navigation, owner-drawn buttons, and bottom status area in [rewards_window.rs](../src/rewards_window.rs). Build controls with its `control` helper. Leave room for a distinct keyboard focus outline and keep the logical tab order aligned with reading order. Use [native_layout.rs](../src/native_layout.rs) for DPI, work-area fitting, and accessible names for fields whose labels are drawn by the parent. Keep context and recovery instructions visible even when a control is disabled.
+
+## Settings example · Overlay & Tracking
+
+- **Entry and task** · Choose Overlay & Tracking in Settings or launch Overlay Settings from Start. The page separates appearance from the current log and checklist.
+- **Immediate changes** · Changing the background, opacity or compact mode updates the sample on the page and applies to the HUD. The status explains that these changes save automatically. Disable the opacity slider unless Dimmed is selected.
+- **Recovery** · Reset HUD position restores top-center placement. Preview overlay opens a safe preview. Missing-log setup offers the Client.txt picker. A save error appears beside the settings.
+- **Implementation** · `Dialog::apply_appearance`, `Dialog::update_tracking` and `Preferences::update` own these interactions. Change one persisted preference at a time so a HUD action and a Settings action can retain one another’s values.
+
+## Tool example · Waystone Check
+
+- **Input** · Paste a copied Waystone or hand it off from Inspect Item. Show which rules profile is active and keep tablets distinct from the Waystone.
+- **Result** · Show the item, verdict, modifier text and any relevant threshold together. The player can pin a concise result with the source item named.
+- **Empty** · State how to copy an item in PoE 2 and which button accepts it.
+- **Stale or invalid** · An edited rule clears the prior result and disables pinning and copying the previous search. Point to Check. Explain parse errors in the result panel and keep the draft available for correction.
+- **Implementation** · [waystone_controls.rs](../src/waystone_controls.rs) owns input and display state. [waystone_check.rs](../src/waystone_check.rs) evaluates the rules. The shared footer in `Dialog::refresh_status` carries the character and league without occupying the tool's input area.
+
+Use the [UI acceptance checklist](ui-acceptance.md) when adding or changing a surface.

@@ -1,4 +1,4 @@
-use std::{cell::Cell, io, path::Path};
+use std::{cell::Cell, fs::OpenOptions, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,8 @@ pub struct Preferences {
     pub pin: bool,
     pub transparency: u8,
     pub screen_guidance_beta: bool,
+    pub compact: bool,
+    pub position_offset: (i32, i32),
 }
 
 impl Default for Preferences {
@@ -37,6 +39,8 @@ impl Default for Preferences {
             pin: true,
             transparency: 38,
             screen_guidance_beta: false,
+            compact: false,
+            position_offset: (0, 0),
         }
     }
 }
@@ -59,6 +63,26 @@ impl Preferences {
             Some(path) => Ok(storage::read(path)?.unwrap_or_default()),
             None => Ok(PREVIEW.get()),
         }
+    }
+
+    pub fn update(path: Option<&Path>, edit: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        // The detached settings window and HUD can both edit the same file.
+        let _locked = if let Some(path) = path {
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path.with_extension("lock"))?;
+            lock.lock()?;
+            Some(lock)
+        } else {
+            None
+        };
+        let mut settings = Self::load(path)?;
+        edit(&mut settings);
+        settings.save(path)?;
+        Ok(settings)
     }
 
     pub fn save(self, path: Option<&Path>) -> io::Result<()> {
@@ -127,9 +151,35 @@ mod tests {
             pin: false,
             transparency: 76,
             screen_guidance_beta: true,
+            compact: true,
+            position_offset: (48, 19),
         };
         selected.save(Some(&path))?;
         assert!(Preferences::load(Some(&path))? == selected);
+        fs::remove_file(path)
+    }
+
+    #[test]
+    fn concurrent_hud_and_settings_edits_preserve_both_preferences() -> io::Result<()> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("campaign-concurrent-{stamp}.json"));
+        std::thread::scope(|scope| -> io::Result<()> {
+            let hud = scope.spawn(|| {
+                Preferences::update(Some(&path), |prefs| {
+                    prefs.position_offset = (82, 47);
+                })
+            });
+            Preferences::update(Some(&path), |prefs| prefs.compact = true)?;
+            hud.join().unwrap()?;
+            Ok(())
+        })?;
+        let result = Preferences::load(Some(&path))?;
+        assert_eq!(result.position_offset, (82, 47));
+        assert!(result.compact);
+        fs::remove_file(path.with_extension("lock"))?;
         fs::remove_file(path)
     }
 }

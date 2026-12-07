@@ -382,7 +382,7 @@ impl Comparison {
             );
         }
         let (Some(baseline), Some(candidate)) = (baseline.as_deref(), candidate.as_deref()) else {
-            out.push_str("\nCopy one item and paste it into each role to start.");
+            out.push_str("\nCopy your baseline in PoE 2 with Ctrl+C and select Paste baseline. Repeat with the proposed upgrade and Paste candidate.");
             return out;
         };
         let before = Item::new(baseline);

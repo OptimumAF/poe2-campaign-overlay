@@ -168,12 +168,13 @@ struct Overlay {
     save_failed: bool,
     prefs: Preferences,
     keys: BracketKeys,
-    anchor: Option<(i32, i32, i32, i32)>,
-    shift: (i32, i32),
+    anchor: Option<(i32, i32)>,
+    moving: bool,
     hover: bool,
     cursor: Option<usize>,
     rows: Vec<(usize, RECT)>,
     details: OverlayDetails,
+    header_height: i32,
     action_end: i32,
     height: i32,
     dirty: bool,
@@ -274,6 +275,13 @@ pub fn focus_existing(preview: bool) -> bool {
     true
 }
 
+pub fn open_preview() -> io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?)
+        .arg("--preview")
+        .spawn()?;
+    Ok(())
+}
+
 pub fn run(
     preview: bool,
     state_path: Option<PathBuf>,
@@ -331,11 +339,12 @@ pub fn run(
             prefs,
             keys: BracketKeys::default(),
             anchor: None,
-            shift: (0, 0),
+            moving: false,
             hover: false,
             cursor: None,
             rows: Vec::new(),
             details: OverlayDetails::default(),
+            header_height: HEADER_HEIGHT,
             action_end: HEADER_HEIGHT,
             height: HEADER_HEIGHT,
             dirty: true,
@@ -496,9 +505,17 @@ fn preview_position() -> (i32, i32) {
         };
         if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
             let bounds = info.rcWork;
+            let live = FindWindowW(w!("CampaignOverlay"), null());
+            let overlaps = !live.is_null()
+                && IsWindowVisible(live) != 0
+                && MonitorFromWindow(live, MONITOR_DEFAULTTONEAREST) == monitor;
             (
                 bounds.left + ((bounds.right - bounds.left - WIDTH) / 2).max(0),
-                bounds.top,
+                if overlaps {
+                    bounds.top + (bounds.bottom - bounds.top).min(750) / 3
+                } else {
+                    bounds.top
+                },
             )
         } else {
             (96, 120)
@@ -570,6 +587,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     app.show_settings();
                     Some(0)
                 }
+                log_setup::ACTION if wp == log_setup::PREVIEW => {
+                    if let Err(error) = open_preview() {
+                        show_error(&format!("Could not open the preview. {error}"));
+                    }
+                    Some(0)
+                }
                 log_setup::TRACKING_REQUEST if !app.preview => {
                     let path = app
                         .state_path
@@ -612,18 +635,26 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                 WM_NCHITTEST => {
                     let mut point = coord(lp);
                     ScreenToClient(window, &mut point);
-                    let drag = (0..HEADER_HEIGHT).contains(&point.y) && !app.header_control(point);
+                    let drag =
+                        (0..app.header_height).contains(&point.y) && !app.header_control(point);
                     Some(if drag { HTCAPTION } else { HTCLIENT } as LRESULT)
                 }
                 WM_WINDOWPOSCHANGED => {
                     app.position_tasks(window, false);
                     None
                 }
+                WM_ENTERSIZEMOVE => {
+                    app.moving = true;
+                    Some(0)
+                }
                 WM_EXITSIZEMOVE => {
-                    if let Some((x, y, _, _)) = app.anchor {
+                    app.moving = false;
+                    if let Some((x, y)) = app.anchor {
                         let mut rect = RECT::default();
                         if GetWindowRect(window, &mut rect) != 0 {
-                            app.shift = (rect.left - x, rect.top - y);
+                            app.set_appearance(|prefs| {
+                                prefs.position_offset = (rect.left - x, rect.top - y);
+                            });
                         }
                     }
                     Some(0)
@@ -637,10 +668,22 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     }
                     Some(0)
                 }
-                WM_KEYDOWN if app.preview && wp == 0x1b => {
-                    DestroyWindow(window);
-                    Some(0)
-                }
+                WM_KEYDOWN if app.preview => match wp as u16 {
+                    VK_ESCAPE => {
+                        DestroyWindow(window);
+                        Some(0)
+                    }
+                    key @ (VK_OEM_4 | VK_OEM_6)
+                        if lp & (1 << 30) == 0
+                            && !key_down(VK_CONTROL)
+                            && !key_down(VK_MENU)
+                            && !key_down(VK_SHIFT) =>
+                    {
+                        app.move_page(if key == VK_OEM_4 { -1 } else { 1 });
+                        Some(0)
+                    }
+                    _ => None,
+                },
                 _ => None,
             }
         }
@@ -752,16 +795,41 @@ impl Overlay {
     }
 
     fn header_control(&self, point: POINT) -> bool {
-        [PREVIOUS, NEXT, LOCK, CLOSE, self.pin_control()]
-            .into_iter()
-            .chain(self.header_settings_and_follow())
-            .any(|rect| contains(&rect, point))
+        [
+            PREVIOUS,
+            NEXT,
+            LOCK,
+            CLOSE,
+            self.pin_control(),
+            self.fold_control(),
+        ]
+        .into_iter()
+        .chain(self.header_settings_and_follow())
+        .any(|rect| contains(&rect, point))
             || self.info_control(point)
     }
 
     fn pin_control(&self) -> RECT {
         let [settings, _] = self.header_settings_and_follow();
         box_at(settings.left - 33, 6, settings.left - 2, 31)
+    }
+
+    fn fold_control(&self) -> RECT {
+        let pin = self.pin_control();
+        box_at(pin.left - 29, 6, pin.left - 2, 31)
+    }
+
+    fn set_appearance(&mut self, change: impl FnOnce(&mut Preferences)) {
+        let path = self
+            .state_path
+            .as_ref()
+            .map(|p| p.with_file_name("overlay-settings.json"));
+        match Preferences::update(path.as_deref(), change) {
+            Ok(prefs) => self.prefs = prefs,
+            Err(_) => self.save_failed = true,
+        }
+        self.clear_hover();
+        self.dirty = true;
     }
 
     fn change_detour(&mut self) {
@@ -844,7 +912,10 @@ impl Overlay {
         }
         let [settings, follow] = self.header_settings_and_follow();
         let in_control = |rect: &RECT| contains(rect, point);
-        if in_control(&self.pin_control()) {
+        if in_control(&self.fold_control()) {
+            let compact = !self.prefs.compact;
+            self.set_appearance(|prefs| prefs.compact = compact);
+        } else if in_control(&self.pin_control()) {
             self.change_detour();
         } else if in_control(&settings) {
             self.show_settings();
@@ -919,13 +990,11 @@ impl Overlay {
             if let Some(status) = &mut self.status_window {
                 status.update(status_value);
             }
-            self.place(window, game.filter(|_| self.readable), foreground);
+            if !self.moving {
+                self.place(window, game.filter(|_| self.readable), foreground);
+            }
         }
-        let active = if self.preview {
-            foreground == window
-        } else {
-            game == Some(foreground)
-        };
+        let active = !self.preview && game == Some(foreground);
         let keys = (active && !key_down(VK_CONTROL) && !key_down(VK_MENU) && !key_down(VK_SHIFT))
             .then(|| [key_down(VK_OEM_4), key_down(VK_OEM_6)]);
         let offset = self.keys.update(keys);
@@ -1301,7 +1370,9 @@ impl Overlay {
 
     fn place(&mut self, window: HWND, game: Option<HWND>, foreground: HWND) {
         let game = game.filter(|game| self.prefs.pin || *game == foreground);
-        let Some(game) = game.and_then(game_bounds) else {
+        let Some(game) =
+            game.and_then(|game| game_bounds(game).map(|bounds| visible_game_bounds(game, bounds)))
+        else {
             if self.anchor.take().is_some() {
                 unsafe {
                     ShowWindow(self.task_window, SW_HIDE);
@@ -1315,13 +1386,20 @@ impl Overlay {
         };
         let left = game.left + ((game.right - game.left - WIDTH) / 2).max(0);
         let top = game.top;
-        let anchor = (left, top, game.right, game.bottom);
-        if self.anchor == Some(anchor) {
+        self.anchor = Some((left, top));
+        let offset = self.prefs.position_offset;
+        let x = left
+            .saturating_add(offset.0)
+            .clamp(game.left, (game.right - WIDTH).max(game.left));
+        let y = top
+            .saturating_add(offset.1)
+            .clamp(game.top, (game.bottom - self.height).max(game.top));
+        let mut current = RECT::default();
+        if unsafe { IsWindowVisible(window) != 0 && GetWindowRect(window, &mut current) != 0 }
+            && (current.left, current.top) == (x, y)
+        {
             return;
         }
-        self.anchor = Some(anchor);
-        let x = (left + self.shift.0).clamp(game.left, (game.right - WIDTH).max(game.left));
-        let y = (top + self.shift.1).clamp(game.top, (game.bottom - self.height).max(game.top));
         unsafe {
             SetWindowPos(
                 window,
@@ -1397,8 +1475,33 @@ impl Overlay {
     fn draw(&mut self, surface: &Surface) {
         let page = &self.tracker.guide.pages[self.tracker.page];
         let dc = surface.dc;
-        let mut action_end = HEADER_HEIGHT;
+        let title = if self.tracker.atlas() {
+            "Endgame".into()
+        } else if self.preview {
+            format!("{} · Preview", page.title)
+        } else {
+            page.title.clone()
+        };
+        let title_line = measure_text(dc, "A", WIDTH, Font::Label, 17);
+        let separate_title =
+            measure_text(dc, &title, self.fold_control().left - 195, Font::Label, 17) > title_line;
+        let title_height = if separate_title {
+            measure_text(dc, &title, WIDTH - 35, Font::Label, 17).min(54)
+        } else {
+            0
+        };
+        self.header_height = HEADER_HEIGHT + title_height;
+        let compact = self.prefs.compact;
+        let primary = self
+            .tracker
+            .next_objective()
+            .map(|objective| objective.index);
+        let destination = primary.and_then(|index| self.tracker.objective_destination(index));
+        let body_limit = MAX_HEIGHT - PIN_HEIGHT - 26;
+        let mut action_end = self.header_height;
         let mut resume_lines = Vec::new();
+        let detour = self.tracker.detour_status();
+        let concise_resume = compact || (detour.is_some() && self.details.review.is_some());
         self.details.resume_rect = None;
         if let Some(notice) = &self.details.resume {
             let resume = &notice.details;
@@ -1421,21 +1524,26 @@ impl Overlay {
             ]
             .into_iter()
             .chain(resume.errand.as_deref().map(|errand| ("Town", errand)))
+            .take(if concise_resume { 0 } else { 3 })
             {
                 let text = format!("{label} · {value}");
-                let bottom = y + measure(dc, &text, WIDTH - 42) + 2;
+                let bottom = y + measure(dc, &text, WIDTH - 42).min(36) + 2;
                 resume_lines.push((box_at(17, y, WIDTH - 20, bottom), text));
                 y = bottom;
             }
-            self.details.resume_rect = Some(box_at(0, action_end, WIDTH, y + 8));
-            action_end = y + 8;
+            let end = if concise_resume {
+                action_end + 27
+            } else {
+                y + 8
+            };
+            self.details.resume_rect = Some(box_at(0, action_end, WIDTH, end));
+            action_end = end;
         }
         self.details.review_rect = self.details.review.as_ref().map(|_| {
             let top = action_end;
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
-        let detour = self.tracker.detour_status();
         self.details.detour_rect = detour.map(|_| {
             let top = action_end;
             action_end += 27;
@@ -1444,22 +1552,56 @@ impl Overlay {
         self.action_end = action_end;
         self.rows.clear();
         let mut y = self.action_end + 3;
-        if self.details.resume.is_none() {
-            for objective in self.tracker.objectives() {
-                let height = measure(dc, objective.text, WIDTH - 58) + 8;
-                self.rows
-                    .push((objective.index, box_at(10, y, WIDTH - 10, y + height)));
-                y += height;
+        let objectives: Vec<_> = self
+            .tracker
+            .objectives()
+            .filter(|objective| !compact || Some(objective.index) == primary)
+            .collect();
+        for objective in &objectives {
+            let width =
+                WIDTH - objective_text_x(objective.optional, Some(objective.index) == primary) - 18;
+            let height = measure(dc, objective.text, width).min(108) + 8;
+            if y + height > body_limit {
+                break;
             }
+            self.rows
+                .push((objective.index, box_at(10, y, WIDTH - 10, y + height)));
+            y += height;
         }
+        let next_line = if self.rows.is_empty() {
+            Some(if self.tracker.atlas() {
+                "Campaign guide paused".into()
+            } else {
+                "Page complete · ] Next page".into()
+            })
+        } else if compact {
+            destination.map(|zone| format!("Destination · {zone}"))
+        } else {
+            None
+        };
+        let next_bounds = next_line.as_ref().map(|_| {
+            let top = y;
+            y += 22;
+            box_at(16, top, WIDTH - 16, y)
+        });
         let mut choices = Vec::new();
         for reminder in &self.reminders {
             let start = y + 3;
-            y = start + 23 + measure(dc, &reminder.reason, WIDTH - 43).min(35);
+            let end = start
+                + 23
+                + if compact {
+                    0
+                } else {
+                    measure(dc, &reminder.reason, WIDTH - 43).min(35)
+                };
+            if end > body_limit {
+                break;
+            }
+            y = end;
             choices.push((box_at(9, start, WIDTH - 9, y), reminder));
         }
         let guidance_start = y + 5;
-        let hint = if self.prefs.screen_guidance_beta && self.details.resume.is_none() {
+        let hint = if self.prefs.screen_guidance_beta && guidance_start + 72 < body_limit {
             self.guidance.hint.as_ref()
         } else {
             None
@@ -1468,11 +1610,16 @@ impl Overlay {
             y = guidance_start + 8 + measure(dc, &hint.text, WIDTH - 50).min(58);
             box_at(12, guidance_start, WIDTH - 12, y + 4)
         });
-        let help = self.details.explanation.as_ref().map(|text| {
-            let start = y + 7;
-            y = start + 29 + measure(dc, text, WIDTH - 52).min(120);
-            (box_at(8, start, WIDTH - 8, y), text)
-        });
+        let help = self
+            .details
+            .explanation
+            .as_ref()
+            .filter(|_| y + 158 < body_limit)
+            .map(|text| {
+                let start = y + 7;
+                y = start + 29 + measure(dc, text, WIDTH - 52).min(120);
+                (box_at(8, start, WIDTH - 8, y), text)
+            });
         let edition_notice = if !self.edition_chosen && self.tracker.guide.coverage_notice.is_some()
         {
             Some("Early Access 0.5.5 · Choose Campaign Edition in Settings")
@@ -1486,6 +1633,7 @@ impl Overlay {
                     .campaign_notice()
                     .or(page.review_notice.as_deref()),
             )
+            .take(((body_limit - y) / 16).max(0) as usize)
             .map(|notice| {
                 let bounds = box_at(16, y + 5, WIDTH - 16, y + 21);
                 y += 16;
@@ -1507,13 +1655,6 @@ impl Overlay {
                     self.tracker.guide.pages.len()
                 ),
             )
-        };
-        let title = if self.tracker.atlas() {
-            "Endgame".into()
-        } else if self.preview {
-            format!("{} · Preview", page.title)
-        } else {
-            page.title.clone()
         };
         let line = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
         draw_label(
@@ -1537,17 +1678,18 @@ impl Overlay {
         let [settings, follow] = self.header_settings_and_follow();
         let pin = self.pin_control();
         let warning = self.save_failed || !self.readable;
-        let header_right = if self.hover { pin.left } else { WIDTH - 14 };
+        let fold = self.fold_control();
+        let header_right = if self.hover { fold.left } else { WIDTH - 14 };
         let title_right = header_right - if warning { 30 } else { 4 };
-        draw_label(
-            dc,
-            box_at(166, 4, title_right, 33),
-            &title,
-            TEXT,
-            17,
-            Font::Label,
-            line,
-        );
+        let (title_rect, title_style) = if separate_title {
+            (
+                box_at(16, 32, WIDTH - 16, self.header_height),
+                DT_WORDBREAK | DT_END_ELLIPSIS,
+            )
+        } else {
+            (box_at(166, 4, title_right, 33), line)
+        };
+        draw_label(dc, title_rect, &title, TEXT, 17, Font::Label, title_style);
         if self.hover {
             let (following, follow_color) = if self.tracker.follow {
                 ("⟳", ACCENT)
@@ -1571,6 +1713,7 @@ impl Overlay {
                 ),
                 (settings, "⚙", TEXT),
                 (follow, following, follow_color),
+                (fold, if compact { "+" } else { "−" }, TEXT),
                 (CLOSE, "×", TEXT),
             ] {
                 draw_label(dc, rect, glyph, color, 19, Font::Body, line | DT_CENTER);
@@ -1613,6 +1756,9 @@ impl Overlay {
         for (bounds, notice) in coverage {
             draw_label(dc, bounds, notice, MUTED, 12, Font::Body, line);
         }
+        if let (Some(bounds), Some(next)) = (next_bounds, next_line) {
+            draw_label(dc, bounds, &next, MUTED, 13, Font::Body, line);
+        }
         if let Some(pin) = &self.pin {
             fill(
                 dc,
@@ -1631,10 +1777,14 @@ impl Overlay {
         }
         if let (Some(rect), Some(notice)) = (self.details.resume_rect, &self.details.resume) {
             fill(dc, rect, rgb(26, 30, 36));
+            let title = match (concise_resume, &notice.details.last) {
+                (true, Some(last)) => format!("Resume {} · Last: {last}", notice.details.character),
+                _ => format!("Resume {}", notice.details.character),
+            };
             draw_label(
                 dc,
                 box_at(17, rect.top + 4, WIDTH - 45, rect.top + 25),
-                &format!("Resume {}", notice.details.character),
+                &title,
                 ACCENT,
                 15,
                 Font::Label,
@@ -1650,7 +1800,15 @@ impl Overlay {
                 line | DT_CENTER,
             );
             for (bounds, text) in resume_lines {
-                draw_label(dc, bounds, &text, TEXT, 14, Font::Body, DT_WORDBREAK);
+                draw_label(
+                    dc,
+                    bounds,
+                    &text,
+                    TEXT,
+                    14,
+                    Font::Body,
+                    DT_WORDBREAK | DT_END_ELLIPSIS,
+                );
             }
         }
         if let (Some(rect), Some(review)) = (self.details.review_rect, &self.details.review) {
@@ -1697,8 +1855,10 @@ impl Overlay {
                 line,
             );
         }
-        for ((index, rect), objective) in self.rows.iter().zip(self.tracker.objectives()) {
+        for ((index, rect), objective) in self.rows.iter().zip(objectives) {
             let done = objective.checked;
+            let is_next = Some(*index) == primary;
+            let text_x = objective_text_x(objective.optional, is_next);
             let color = if done {
                 DONE
             } else if self.cursor == Some(*index) {
@@ -1706,25 +1866,50 @@ impl Overlay {
             } else {
                 TEXT
             };
-            let mark = if done { "✓" } else { "•" };
-            let font = if done { Font::Completed } else { Font::Body };
+            let mark = if done {
+                "✓"
+            } else if objective.optional {
+                "Optional"
+            } else if is_next {
+                "Next"
+            } else {
+                "•"
+            };
+            let font = if done {
+                Font::Completed
+            } else if is_next {
+                Font::Label
+            } else {
+                Font::Body
+            };
+            if is_next && self.prefs.background_alpha() != 0 {
+                fill(
+                    dc,
+                    box_at(rect.left, rect.top, rect.left + 2, rect.bottom),
+                    ACCENT,
+                );
+            }
             draw_label(
                 dc,
-                box_at(15, rect.top + 4, 30, rect.bottom),
+                box_at(16, rect.top + 5, text_x - 2, rect.bottom),
                 mark,
                 if done { DONE } else { ACCENT },
-                15,
-                Font::Body,
+                if is_next || objective.optional {
+                    13
+                } else {
+                    15
+                },
+                Font::Label,
                 DT_SINGLELINE,
             );
             draw_label(
                 dc,
-                box_at(34, rect.top + 4, WIDTH - 24, rect.bottom),
+                box_at(text_x, rect.top + 4, WIDTH - 18, rect.bottom),
                 objective.text,
                 color,
                 15,
                 font,
-                DT_WORDBREAK,
+                DT_WORDBREAK | DT_END_ELLIPSIS,
             );
         }
         for (rect, reminder) in choices {
@@ -1743,15 +1928,17 @@ impl Overlay {
                 Font::Label,
                 line,
             );
-            draw_label(
-                dc,
-                box_at(17, rect.top + 23, WIDTH - 20, rect.bottom),
-                &reminder.reason,
-                TEXT,
-                14,
-                Font::Body,
-                DT_WORDBREAK,
-            );
+            if !compact {
+                draw_label(
+                    dc,
+                    box_at(17, rect.top + 23, WIDTH - 20, rect.bottom),
+                    &reminder.reason,
+                    TEXT,
+                    14,
+                    Font::Body,
+                    DT_WORDBREAK | DT_END_ELLIPSIS,
+                );
+            }
         }
         if let Some(hint) = hint {
             fill(
@@ -2459,6 +2646,24 @@ pub(crate) fn game_bounds(window: HWND) -> Option<RECT> {
     ))
 }
 
+fn visible_game_bounds(window: HWND, rect: RECT) -> RECT {
+    unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            let work = info.rcWork;
+            let mut visible = RECT::default();
+            if IntersectRect(&mut visible, &rect, &work) != 0 {
+                return visible;
+            }
+        }
+    }
+    rect
+}
+
 fn key_down(key: u16) -> bool {
     unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
 }
@@ -2487,7 +2692,7 @@ pub(crate) enum Font {
     Completed,
 }
 
-fn font_handle(font: Font, pixels: i32) -> HFONT {
+pub(crate) fn font_handle(font: Font, pixels: i32) -> HFONT {
     let face = match font {
         Font::Title => w!("Georgia"),
         _ => w!("Segoe UI"),
@@ -2518,8 +2723,20 @@ fn font_handle(font: Font, pixels: i32) -> HFONT {
 }
 
 fn measure(dc: HDC, text: &str, width: i32) -> i32 {
+    measure_text(dc, text, width, Font::Body, 15)
+}
+
+fn objective_text_x(optional: bool, primary: bool) -> i32 {
+    match (optional, primary) {
+        (true, _) => 76,
+        (_, true) => 58,
+        _ => 34,
+    }
+}
+
+fn measure_text(dc: HDC, text: &str, width: i32, face: Font, pixels: i32) -> i32 {
     let mut rect = box_at(0, 0, width, 0);
-    let font = font_handle(Font::Body, 15);
+    let font = font_handle(face, pixels);
     let mut text = wide(text);
     unsafe {
         let old = SelectObject(dc, font);
@@ -2672,11 +2889,12 @@ mod tests {
             prefs: Preferences::default(),
             keys: BracketKeys::default(),
             anchor: None,
-            shift: (0, 0),
+            moving: false,
             hover: false,
             cursor: None,
             rows: Vec::new(),
             details: OverlayDetails::default(),
+            header_height: HEADER_HEIGHT,
             action_end: HEADER_HEIGHT,
             height: 0,
             dirty: true,
@@ -2685,11 +2903,27 @@ mod tests {
         for index in 0..app.tracker.guide.pages.len() {
             app.tracker.page = index;
             app.draw(&surface);
-            assert!(app.height < 220, "unexpected height on page {index}");
+            assert!(
+                app.height <= 240,
+                "page {index} needs {} px in full mode",
+                app.height
+            );
             assert_eq!(app.rows.len(), app.tracker.objectives().count());
+            app.prefs.compact = true;
+            app.draw(&surface);
+            assert!(app.height <= 210, "compact page {index} is too tall");
+            assert_eq!(
+                app.rows.first().map(|row| row.0),
+                app.tracker
+                    .next_objective()
+                    .map(|objective| objective.index)
+            );
+            assert!(app.rows.len() <= 1);
+            app.prefs.compact = false;
         }
         app.tracker.page = 0;
         app.draw(&surface);
+        assert_eq!(app.header_height, HEADER_HEIGHT);
         surface.apply_alpha(app.height, 110);
         let pixel = |surface: &Surface, x: i32, y: i32| unsafe {
             *(surface
@@ -2815,7 +3049,7 @@ mod tests {
         app.update_notices();
         app.draw(&surface);
         assert_eq!(app.details.review.as_ref().unwrap().count, 5);
-        assert_eq!(app.action_end, HEADER_HEIGHT + 27);
+        assert_eq!(app.action_end, app.header_height + 27);
         assert!(app.rows[0].1.top > app.action_end);
 
         app.tracker.tasks_locked = true;
@@ -2829,7 +3063,7 @@ mod tests {
             expires: None,
         });
         app.draw(&surface);
-        assert!(app.rows.is_empty());
+        assert!(!app.rows.is_empty());
         let rect = app.details.resume_rect.unwrap();
         app.click_header(POINT {
             x: rect.right - 22,
@@ -2838,7 +3072,41 @@ mod tests {
         assert!(app.details.resume.is_none());
         app.draw(&surface);
         assert!(!app.rows.is_empty());
-        assert_eq!(app.action_end, HEADER_HEIGHT + 27);
+        assert_eq!(app.action_end, app.header_height + 27);
+
+        app.tracker.guide.pages[app.tracker.page].title =
+            "Tiefenlabyrinth der überfluteten Zitadelle am Ende der verlorenen Kaiserstraße".into();
+        app.tracker.pin_step();
+        app.details.resume = Some(ResumeNotice {
+            details: Resume {
+                character: "Example_Ranger".into(),
+                last: Some("Collected the runes".into()),
+                next: Some("Clearfell Encampment".into()),
+                errand: Some("Bring the runes to Renly".into()),
+            },
+            expires: None,
+        });
+        app.reminders.push(Reminder {
+            title: "Quest choice · Example reward".into(),
+            reason: "Keep the build-specific choice visible while the reward can be selected."
+                .into(),
+        });
+        app.prefs.compact = true;
+        app.draw(&surface);
+        assert!(app.header_height > HEADER_HEIGHT);
+        assert_eq!(
+            app.details.resume_rect.unwrap().bottom - app.header_height,
+            27
+        );
+        assert!(app.details.detour_rect.is_some());
+        assert!(app.details.review_rect.is_some());
+        assert_eq!(
+            app.rows.first().map(|row| row.0),
+            app.tracker
+                .next_objective()
+                .map(|objective| objective.index)
+        );
+        assert!(app.height < 250);
         Ok(())
     }
 

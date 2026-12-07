@@ -10,6 +10,7 @@ campaign-edition.json
 campaign-edition.lock
 craft-check.json
 overlay-settings.json
+overlay-settings.lock
 build-link.json
 character-review.json
 quest-choices.json

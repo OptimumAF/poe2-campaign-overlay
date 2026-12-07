@@ -403,6 +403,7 @@ pub struct VisibleObjective<'a> {
     pub index: usize,
     pub text: &'a str,
     pub checked: bool,
+    pub optional: bool,
 }
 
 pub struct Tracker {
@@ -978,7 +979,21 @@ impl Tracker {
                 index,
                 text: step.text(),
                 checked: self.completed_key(step.id()),
+                optional: index >= page.steps.len(),
             })
+    }
+
+    pub fn next_objective(&self) -> Option<VisibleObjective<'_>> {
+        self.objectives()
+            .filter(|objective| !objective.checked)
+            .min_by_key(|objective| objective.optional)
+    }
+
+    pub fn objective_destination(&self, index: usize) -> Option<&str> {
+        let rules = self.guide.pages[self.page].objective(index)?.rules()?;
+        let reference = rules.destination.as_deref().or(rules.enter.as_deref())?;
+        let page = self.guide.find_reference(reference)?;
+        Some(&self.guide.pages[page].title)
     }
 
     pub fn objective_explanation(&self, index: usize) -> Option<String> {

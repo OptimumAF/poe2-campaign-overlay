@@ -8,23 +8,36 @@ use std::{
 use serde::{Deserialize, Serialize};
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        Graphics::Gdi::{COLOR_WINDOW, DEFAULT_GUI_FONT, GetStockObject, HBRUSH},
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::{
+            Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
+            Gdi::{
+                BeginPaint, DC_BRUSH, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER,
+                DeleteObject, DrawFocusRect, EndPaint, GetStockObject, HDC, HFONT, PAINTSTRUCT,
+                SetBkColor, SetDCBrushColor, SetTextColor,
+            },
+        },
         System::{
             DataExchange::COPYDATASTRUCT,
             LibraryLoader::GetModuleHandleW,
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
         },
         UI::{
-            Controls::Dialogs::{
-                CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-                OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            Controls::{
+                DRAWITEMSTRUCT,
+                Dialogs::{
+                    CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+                    OFN_PATHMUSTEXIST, OPENFILENAMEW,
+                },
+                ODS_FOCUS, ODS_SELECTED,
             },
             WindowsAndMessaging::*,
         },
     },
     w,
 };
+
+use crate::windows::{Font, box_at, draw_text, fill, font_handle, rgb};
 
 pub const ACTION: u32 = WM_APP + 4;
 pub const TRACKING_REQUEST: u32 = WM_APP + 5;
@@ -34,6 +47,8 @@ pub const EXIT: usize = 202;
 pub const EDITION: usize = 203;
 pub const INSPECT: usize = 204;
 pub const SETTINGS: usize = 205;
+pub const PREVIEW: usize = 206;
+const SURFACE: u32 = rgb(22, 25, 31);
 const STEAM_LOG: &str = r"steamapps\common\Path of Exile 2\logs\Client.txt";
 const STANDALONE_LOG: &str = r"Grinding Gear Games\Path of Exile 2\logs\Client.txt";
 
@@ -191,6 +206,8 @@ pub struct StatusWindow {
     heading: HWND,
     detail: HWND,
     status: Status,
+    body_font: HFONT,
+    heading_font: HFONT,
 }
 
 impl StatusWindow {
@@ -202,7 +219,6 @@ impl StatusWindow {
                 lpfnWndProc: Some(status_proc),
                 hInstance: instance,
                 hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                hbrBackground: (COLOR_WINDOW + 1) as usize as HBRUSH,
                 lpszClassName: class,
                 ..Default::default()
             };
@@ -217,7 +233,7 @@ impl StatusWindow {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 612,
-                218,
+                230,
                 owner,
                 null_mut(),
                 instance,
@@ -226,37 +242,52 @@ impl StatusWindow {
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let heading = control(handle, w!("STATIC"), w!(""), (20, 16, 501, 21), 0, 0);
-            let detail = control(handle, w!("STATIC"), w!(""), (20, 44, 501, 45), 0, 0);
+            let dark: i32 = 1;
+            DwmSetWindowAttribute(
+                handle,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&dark as *const i32).cast(),
+                4,
+            );
+            control(
+                handle,
+                w!("STATIC"),
+                w!("CAMPAIGN TRACKING"),
+                (22, 15, 550, 19),
+                0,
+                0,
+            );
+            let heading = control(handle, w!("STATIC"), w!(""), (22, 37, 548, 30), 0, 0);
+            let detail = control(handle, w!("STATIC"), w!(""), (22, 73, 550, 42), 0, 0);
             control(
                 handle,
                 w!("BUTTON"),
                 w!("Find Client.txt…"),
-                (20, 97, 138, 31),
+                (22, 122, 138, 31),
                 BROWSE,
                 WS_TABSTOP,
             );
             control(
                 handle,
                 w!("BUTTON"),
+                w!("Preview overlay"),
+                (168, 122, 132, 31),
+                PREVIEW,
+                WS_TABSTOP,
+            );
+            control(
+                handle,
+                w!("BUTTON"),
                 w!("Settings"),
-                (166, 97, 95, 31),
+                (308, 122, 90, 31),
                 SETTINGS,
                 WS_TABSTOP,
             );
             control(
                 handle,
                 w!("BUTTON"),
-                w!("Campaign Edition…"),
-                (269, 97, 140, 31),
-                EDITION,
-                WS_TABSTOP,
-            );
-            control(
-                handle,
-                w!("BUTTON"),
                 w!("Item Tools"),
-                (417, 97, 94, 31),
+                (406, 122, 94, 31),
                 INSPECT,
                 WS_TABSTOP,
             );
@@ -264,28 +295,50 @@ impl StatusWindow {
                 handle,
                 w!("BUTTON"),
                 w!("Exit"),
-                (519, 97, 58, 31),
+                (508, 122, 65, 31),
                 EXIT,
                 WS_TABSTOP,
             );
             control(
                 handle,
                 w!("STATIC"),
-                w!("Independent community project. No Grinding Gear Games endorsement."),
-                (20, 140, 419, 27),
+                w!("Choose the guide for your character's campaign."),
+                (22, 168, 340, 22),
                 0,
                 0,
+            );
+            control(
+                handle,
+                w!("BUTTON"),
+                w!("Campaign Edition…"),
+                (406, 161, 167, 27),
+                EDITION,
+                WS_TABSTOP,
             );
             if heading.is_null() || detail.is_null() {
                 let error = io::Error::last_os_error();
                 DestroyWindow(handle);
                 return Err(error);
             }
+            let heading_font = font_handle(Font::Label, 24);
+            let body_font = font_handle(Font::Body, 14);
+            let mut child = GetWindow(handle, GW_CHILD);
+            while !child.is_null() {
+                let font = if child == heading {
+                    heading_font
+                } else {
+                    body_font
+                };
+                SendMessageW(child, WM_SETFONT, font as WPARAM, 0);
+                child = GetWindow(child, GW_HWNDNEXT);
+            }
             Ok(Self {
                 handle,
                 heading,
                 detail,
                 status: Status::Attached,
+                body_font,
+                heading_font,
             })
         }
     }
@@ -329,6 +382,18 @@ impl StatusWindow {
     }
 }
 
+impl Drop for StatusWindow {
+    fn drop(&mut self) {
+        unsafe {
+            if IsWindow(self.handle) != 0 {
+                DestroyWindow(self.handle);
+            }
+            DeleteObject(self.body_font);
+            DeleteObject(self.heading_font);
+        }
+    }
+}
+
 fn control(
     owner: HWND,
     class: *const u16,
@@ -338,11 +403,11 @@ fn control(
     style: u32,
 ) -> HWND {
     unsafe {
-        let window = CreateWindowExW(
+        CreateWindowExW(
             0,
             class,
             text,
-            WS_CHILD | WS_VISIBLE | style,
+            WS_CHILD | WS_VISIBLE | style | if id != 0 { BS_OWNERDRAW as u32 } else { 0 },
             bounds.0,
             bounds.1,
             bounds.2,
@@ -351,16 +416,7 @@ fn control(
             id as HMENU,
             GetModuleHandleW(null()),
             null(),
-        );
-        if !window.is_null() {
-            SendMessageW(
-                window,
-                WM_SETFONT,
-                GetStockObject(DEFAULT_GUI_FONT) as WPARAM,
-                1,
-            );
-        }
-        window
+        )
     }
 }
 
@@ -372,7 +428,8 @@ unsafe extern "system" fn status_proc(
 ) -> LRESULT {
     let id = wp & 0xffff;
     if message == WM_CLOSE
-        || message == WM_COMMAND && matches!(id, BROWSE | EXIT | EDITION | INSPECT | SETTINGS)
+        || message == WM_COMMAND
+            && matches!(id, BROWSE | EXIT | EDITION | INSPECT | SETTINGS | PREVIEW)
     {
         let command = if message == WM_CLOSE { EXIT } else { id };
         unsafe {
@@ -384,6 +441,65 @@ unsafe extern "system" fn status_proc(
             )
         };
         return 0;
+    }
+    match message {
+        WM_ERASEBKGND => return 1,
+        WM_DRAWITEM if lp != 0 => {
+            let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
+            let title = match item.CtlID as usize {
+                BROWSE => "Find Client.txt…",
+                PREVIEW => "Preview overlay",
+                SETTINGS => "Settings",
+                INSPECT => "Item Tools",
+                EDITION => "Campaign Edition…",
+                EXIT => "Exit",
+                _ => return unsafe { DefWindowProcW(window, message, wp, lp) },
+            };
+            let background = if item.itemState & ODS_SELECTED != 0 {
+                rgb(60, 67, 81)
+            } else if item.CtlID as usize == BROWSE {
+                rgb(49, 67, 90)
+            } else {
+                rgb(41, 47, 58)
+            };
+            fill(item.hDC, item.rcItem, background);
+            draw_text(
+                item.hDC,
+                item.rcItem,
+                title,
+                rgb(240, 241, 245),
+                14,
+                Font::Label,
+                DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER,
+            );
+            if item.itemState & ODS_FOCUS != 0 {
+                let rect = item.rcItem;
+                unsafe {
+                    DrawFocusRect(
+                        item.hDC,
+                        &box_at(rect.left + 3, rect.top + 3, rect.right - 3, rect.bottom - 3),
+                    );
+                }
+            }
+            return 1;
+        }
+        WM_PAINT => unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(window, &mut paint);
+            let mut bounds = RECT::default();
+            GetClientRect(window, &mut bounds);
+            fill(dc, bounds, SURFACE);
+            fill(dc, box_at(0, 0, bounds.right, 2), rgb(240, 186, 106));
+            EndPaint(window, &paint);
+            return 0;
+        },
+        WM_CTLCOLORSTATIC => unsafe {
+            SetBkColor(wp as HDC, SURFACE);
+            SetTextColor(wp as HDC, rgb(234, 237, 242));
+            SetDCBrushColor(wp as HDC, SURFACE);
+            return GetStockObject(DC_BRUSH) as LRESULT;
+        },
+        _ => {}
     }
     unsafe { DefWindowProcW(window, message, wp, lp) }
 }

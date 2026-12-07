@@ -12,8 +12,8 @@ use windows_sys::{
         Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
         Graphics::Gdi::{
             BeginPaint, DC_BRUSH, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-            DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, EndPaint, GetStockObject, HDC, InvalidateRect,
-            PAINTSTRUCT, SetBkColor, SetDCBrushColor, SetTextColor, UpdateWindow,
+            DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DrawFocusRect, EndPaint, GetStockObject, HDC,
+            InvalidateRect, PAINTSTRUCT, SetBkColor, SetDCBrushColor, SetTextColor, UpdateWindow,
         },
         System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
@@ -23,7 +23,7 @@ use windows_sys::{
                     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
                     OPENFILENAMEW,
                 },
-                EM_SETCUEBANNER, EM_SETLIMITTEXT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
+                EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETSEL, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
                 InitCommonControlsEx, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, SetWindowTheme,
                 TBM_SETPOS, TBM_SETRANGEMAX, TBS_NOTICKS,
             },
@@ -48,6 +48,7 @@ use crate::{
     item_clipboard::Clipboard as ItemClipboard,
     item_inspection::{Inspection, ItemKind, ItemSnapshot},
     log_setup::{Status, TRACKING_REQUEST, TRACKING_RESPONSE, TrackingStatus},
+    native_layout::{AccessibleNames, NativeLayout, PerMonitorDpi},
     open_pob,
     preferences::{Backdrop, Preferences},
     quest_choices::{self, QUESTS, QuestPlans, REASON_LIMIT},
@@ -160,6 +161,20 @@ const MUTED: u32 = rgb(166, 172, 181);
 const SOFT: u32 = rgb(173, 181, 193);
 const AMBER: u32 = rgb(240, 185, 107);
 const RULE: u32 = rgb(49, 54, 63);
+const COMPACT_HUD: u16 = 217;
+const RESET_HUD_POSITION: u16 = 218;
+const SETTINGS_CANVAS: (i32, i32) = (850, 650);
+const NAVIGATION: [(u16, &str, i32); 9] = [
+    (REWARDS_NAV, "Permanent Rewards", 116),
+    (QUEST_NAV, "Quest Choices", 150),
+    (EDITION_NAV, "Campaign Edition", 184),
+    (PROGRESS_NAV, "Saved Progress", 218),
+    (BUILD_NAV, "Build Guidance", 282),
+    (REVIEW_NAV, "Character Review", 316),
+    (INSPECT_NAV, "Item Tools", 380),
+    (CRAFT_NAV, "Smart Rolling", 414),
+    (SETTINGS_NAV, "Overlay & Tracking", 478),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -198,7 +213,7 @@ impl Section {
     }
 
     fn has_tool_context(self) -> bool {
-        matches!(self, Self::Tools | Self::Compare | Self::Waystone)
+        self.item_tool()
     }
 }
 
@@ -231,7 +246,7 @@ struct Dialog {
     progress_path: Option<PathBuf>,
     preferences: Preferences,
     reward_fields: [HWND; 3],
-    settings_fields: [HWND; 4],
+    settings_fields: [HWND; 6],
     tracking_fields: [HWND; 5],
     build_fields: [HWND; 9],
     progress_report: HWND,
@@ -260,6 +275,8 @@ struct Dialog {
     selector: HWND,
     header: HWND,
     status: HWND,
+    layout: NativeLayout,
+    _accessible_names: AccessibleNames,
     rows: [HWND; ROWS],
 }
 
@@ -523,6 +540,10 @@ pub fn run_tools(path: PathBuf, log_path: PathBuf) -> io::Result<()> {
     run_page(path, log_path, Section::Tools)
 }
 
+pub fn run_settings(path: PathBuf, log_path: PathBuf) -> io::Result<()> {
+    run_page(path, log_path, Section::Overlay)
+}
+
 fn run_page(path: PathBuf, log_path: PathBuf, page: Section) -> io::Result<()> {
     if open(Some(path), true, 0, true, page, log_path, None)?.is_none() {
         return Ok(());
@@ -557,6 +578,25 @@ pub fn route_message(message: &MSG) -> bool {
     let Some((window, section, tool_list, rolling_action)) = dialog else {
         return false;
     };
+    if message.message == WM_KEYDOWN
+        && message.wParam == usize::from(b'A')
+        && unsafe {
+            GetForegroundWindow() == window
+                && IsChild(window, message.hwnd) != 0
+                && GetKeyState(i32::from(VK_CONTROL)) < 0
+                && GetKeyState(i32::from(VK_MENU)) >= 0
+                && GetKeyState(i32::from(VK_SHIFT)) >= 0
+        }
+    {
+        let mut class = [0_u16; 16];
+        let length = unsafe { GetClassNameW(message.hwnd, class.as_mut_ptr(), class.len() as i32) };
+        if length > 0
+            && String::from_utf16_lossy(&class[..length as usize]).eq_ignore_ascii_case("Edit")
+        {
+            unsafe { SendMessageW(message.hwnd, EM_SETSEL, 0, -1) };
+            return true;
+        }
+    }
     if section == Section::Tools
         && tool_list
         && message.message == WM_KEYDOWN
@@ -742,6 +782,7 @@ fn open(
         } else {
             w!("Campaign Overlay Settings")
         };
+        let _dpi = PerMonitorDpi::enter();
         let window = CreateWindowExW(
             WS_EX_APPWINDOW | WS_EX_CONTROLPARENT,
             class,
@@ -784,6 +825,7 @@ fn open(
             progress_path,
         )
         .and_then(|mut dialog| {
+            dialog.layout.fit(window, None, None);
             if let Some((character, observed)) = filter {
                 if preview {
                     dialog.checklist.sync_observed(observed.clone(), "");
@@ -838,38 +880,16 @@ impl Dialog {
         };
         let group = entry.0.min(group_limit - 1);
         let preferences = Preferences::load(prefs_path.as_deref()).unwrap_or_default();
-        control(
-            window,
-            w!("BUTTON"),
-            "Permanent Rewards",
-            (16, 110, 158, 38),
-            REWARDS_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-        )?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Overlay Settings",
-            (16, 154, 158, 38),
-            SETTINGS_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-        )?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Build Guidance",
-            (16, 198, 158, 38),
-            BUILD_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-        )?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Saved Progress",
-            (16, 242, 158, 38),
-            PROGRESS_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-        )?;
+        for (id, title, top) in NAVIGATION {
+            control(
+                window,
+                w!("BUTTON"),
+                title,
+                (16, top, 158, 31),
+                id,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            )?;
+        }
         let progress_report = control(
             window,
             w!("EDIT"),
@@ -881,45 +901,13 @@ impl Dialog {
                 | WS_VSCROLL
                 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
         )?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Campaign Edition",
-            (16, 286, 158, 38),
-            EDITION_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-        )?;
         let edition = EditionControls::new(window)?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Smart Rolling",
-            (16, 330, 158, 38),
-            CRAFT_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-        )?;
         let craft = CraftControls::new(window)?;
         let review = ReviewControls::new(
             window,
             prefs_path
                 .as_ref()
                 .map(|path| path.with_file_name(crate::character_review::FILE)),
-        )?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Character Review",
-            (16, 462, 158, 38),
-            REVIEW_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-        )?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Item Tools",
-            (16, 374, 158, 38),
-            INSPECT_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
         let tool_tab = |id, title, x| {
             control(
@@ -933,7 +921,7 @@ impl Dialog {
         };
         let tool_tabs = [
             tool_tab(TOOL_INSPECT_TAB, "Inspect item", 222)?,
-            tool_tab(TOOL_COMPARE_TAB, "Compare gear", 322)?,
+            tool_tab(TOOL_COMPARE_TAB, "Compare", 322)?,
             tool_tab(TOOL_WAYSTONE_TAB, "Waystones", 422)?,
             tool_tab(TOOL_FILTER_TAB, "Filter trace", 522)?,
             tool_tab(TOOL_SPIRIT_TAB, "Spirit check", 622)?,
@@ -960,14 +948,6 @@ impl Dialog {
             prefs_path
                 .as_ref()
                 .map(|path| path.with_file_name("waystone-profiles.json")),
-        )?;
-        control(
-            window,
-            w!("BUTTON"),
-            "Quest Choices",
-            (16, 418, 158, 38),
-            QUEST_NAV,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
         let quest = control(
             window,
@@ -1166,6 +1146,22 @@ impl Dialog {
             PIN,
             WS_TABSTOP | BS_CHECKBOX as u32,
         )?;
+        let compact = control(
+            window,
+            w!("BUTTON"),
+            "Compact HUD · show the next objective",
+            (222, 304, 390, 27),
+            COMPACT_HUD,
+            WS_TABSTOP | BS_CHECKBOX as u32,
+        )?;
+        let reset_position = control(
+            window,
+            w!("BUTTON"),
+            "Reset HUD position",
+            (640, 335, 177, 30),
+            RESET_HUD_POSITION,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         let slider = control(
             window,
             w!("msctls_trackbar32"),
@@ -1194,7 +1190,7 @@ impl Dialog {
             PREVIEW_OVERLAY,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
-        let status = control(window, w!("STATIC"), "", (222, 606, 595, 32), 0, 0)?;
+        let status = control(window, w!("STATIC"), "", (222, 601, 595, 44), 0, 0)?;
         unsafe { SendMessageW(slider, TBM_SETRANGEMAX, 1, 100) };
         let mut dialog = Self {
             window,
@@ -1209,7 +1205,7 @@ impl Dialog {
             selector,
             page: entry.1,
             reward_fields: [selector, use_character, section],
-            settings_fields: [backdrop, pin, slider, percentage],
+            settings_fields: [backdrop, pin, slider, percentage, compact, reset_position],
             tracking_fields: [
                 tracking_state,
                 tracking_log,
@@ -1253,6 +1249,82 @@ impl Dialog {
             build_status,
             header,
             status,
+            layout: NativeLayout::capture(window, SETTINGS_CANVAS),
+            _accessible_names: AccessibleNames::attach(
+                window,
+                &[
+                    (CHARACTER, "Character"),
+                    (SECTION, "Campaign section"),
+                    (BACKDROP, "Guide background"),
+                    (OPACITY, "Dimmed background transparency"),
+                    (TRACKING_LOG, "Watched game log"),
+                    (BUILD_SOURCE, "PoB2 build file or export code"),
+                    (BUILD_CHARACTER, "Character for Build Planner"),
+                    (BUILD_LEVEL, "Character level"),
+                    (CAMPAIGN_EDITION, "Game edition"),
+                    (EDITION_CHARACTER, "Character name"),
+                    (EDITION_START, "Starting point"),
+                    (EDITION_REVIEW, "Campaign selection preview"),
+                    (PROGRESS_REPORT, "Saved progress report"),
+                    (QUEST_PICK, "Quest"),
+                    (REWARD_PICK, "Reward choice"),
+                    (CHOICE_REASON, "Reason for the choice"),
+                    (hub_controls::FIND_TOOL, "Find an item tool"),
+                    (hub_controls::TOOL_LIST, "Item tools"),
+                    (review_controls::NAME, "Character to review"),
+                    (review_controls::REPORT, "Character Review report"),
+                    (gear_controls::COMPARE_SET, "Weapon set"),
+                    (gear_controls::COMPARE_SLOT, "Equipment slot"),
+                    (gear_controls::COMPARE_SKILL, "Skill to compare"),
+                    (waystone_controls::SELECT_PROFILE, "Waystone rules profile"),
+                    (waystone_controls::PROFILE_NAME, "New rules profile name"),
+                    (waystone_controls::EDIT_RULES, "Modifier thresholds"),
+                    (waystone_controls::REVIEW, "Waystone and Tablet results"),
+                    (
+                        waystone_controls::CHOOSE_SEARCH_RULE,
+                        "Rule for stash search",
+                    ),
+                    (waystone_controls::SEARCH_PREVIEW, "Stash search preview"),
+                    (filter_controls::PATH, "Loaded loot filter path"),
+                    (filter_controls::FACTS, "Copied item facts"),
+                    (filter_controls::REPORT, "Loot filter trace report"),
+                    (spirit_controls::WEAPON_SET, "Weapon set to calculate"),
+                    (
+                        spirit_controls::CHARACTER_NAME,
+                        "Character for Spirit Check",
+                    ),
+                    (spirit_controls::BREAKDOWN, "Spirit calculation breakdown"),
+                    (spirit_controls::NOTES, "Advanced Spirit inputs"),
+                    (spirit_controls::BASIC[0].0, spirit_controls::BASIC[0].2),
+                    (spirit_controls::BASIC[1].0, spirit_controls::BASIC[1].2),
+                    (spirit_controls::BASIC[2].0, spirit_controls::BASIC[2].2),
+                    (spirit_controls::BASIC[3].0, spirit_controls::BASIC[3].2),
+                    (spirit_controls::BASIC[4].0, spirit_controls::BASIC[4].2),
+                    (trade_controls::SAVED, "Saved search briefs"),
+                    (trade_controls::LEAGUE, "Trade league"),
+                    (trade_controls::URL, "Official PoE 2 search URL"),
+                    (trade_controls::STATS, "Wanted stats"),
+                    (trade_controls::STAT_TEXT, "Selected stat details"),
+                    (trade_controls::REPORT, "Comparable item report"),
+                    (smart_rolling_controls::FIND_ENTRY, "Find a catalog entry"),
+                    (
+                        smart_rolling_controls::CATALOG_LIST,
+                        "Smart Rolling catalog results",
+                    ),
+                    (
+                        smart_rolling_controls::SELECTED_LIST,
+                        "Selected crafting targets",
+                    ),
+                    (smart_rolling_controls::MINIMUM_ROLL, "Minimum roll"),
+                    (CRAFT_NAME, "Crafting target name"),
+                    (CRAFT_REGEX, "Advanced regular expression"),
+                    (CRAFT_REVIEW, "Builder output and item preview"),
+                    (
+                        smart_rolling_controls::ADVANCED_RESULT,
+                        "Advanced regex preview result",
+                    ),
+                ],
+            ),
             rows,
         };
         dialog.read_observed();
@@ -1307,6 +1379,7 @@ impl Dialog {
         if page == Section::Rewards {
             self.update_observed();
         } else if page == Section::Overlay {
+            self.reload_appearance();
             self.request_tracking();
         } else if page == Section::Choices {
             self.reload_quest_choices();
@@ -1708,11 +1781,11 @@ impl Dialog {
             return Some(());
         }
         if id == SCREEN_GUIDANCE_BETA {
-            let mut next = self.preferences;
-            next.screen_guidance_beta = !next.screen_guidance_beta;
-            let result = next.save(self.prefs_path.as_deref());
+            let result = Preferences::update(self.prefs_path.as_deref(), |prefs| {
+                prefs.screen_guidance_beta = !prefs.screen_guidance_beta;
+            });
             self.build_status = Some(match result {
-                Ok(()) => {
+                Ok(next) => {
                     self.preferences = next;
                     if next.screen_guidance_beta {
                         "Screen guidance beta enabled.".into()
@@ -1755,8 +1828,10 @@ impl Dialog {
         })();
         self.build_status = Some(match result {
             Ok(()) if id == CLEAR_BUILD => "Build disconnected.".into(),
-            Ok(()) if id == OPEN_POB => "Connected the open PoB2 build from its saved file.".into(),
-            Ok(()) => "Build connected. Open a game panel and click i on the overlay.".into(),
+            Ok(()) if self.preferences.screen_guidance_beta => {
+                "Build connected. Open a supported game panel and select the info button on the HUD.".into()
+            }
+            Ok(()) => "Build connected. Use Add to Build Planner to export it. Screen guidance is off.".into(),
             Err(error) => error.to_string(),
         });
         self.refresh(None);
@@ -1765,22 +1840,40 @@ impl Dialog {
     }
 
     fn update_setting(&mut self, id: u16, notification: u32) -> Option<()> {
-        let mut next = self.preferences;
-        match (id, notification) {
+        let change: fn(&mut Preferences) = match (id, notification) {
             (BACKDROP, CBN_SELCHANGE) => {
                 let index =
                     unsafe { SendMessageW(self.settings_fields[0], CB_GETCURSEL, 0, 0) } as usize;
-                next.backdrop = Backdrop::CHOICES.get(index)?.0;
+                let backdrop = Backdrop::CHOICES.get(index)?.0;
+                self.apply_appearance(|next| next.backdrop = backdrop);
+                return Some(());
             }
-            (PIN, BN_CLICKED) => next.pin = !next.pin,
+            (PIN, BN_CLICKED) => |next| next.pin = !next.pin,
+            (COMPACT_HUD, BN_CLICKED) => |next| next.compact = !next.compact,
+            (RESET_HUD_POSITION, BN_CLICKED) => |next| next.position_offset = (0, 0),
             _ => return None,
-        }
-        let report = next.save(self.prefs_path.as_deref());
-        if report.is_ok() {
-            self.preferences = next;
+        };
+        self.apply_appearance(change);
+        Some(())
+    }
+
+    fn apply_appearance(&mut self, change: impl FnOnce(&mut Preferences)) {
+        let report = Preferences::update(self.prefs_path.as_deref(), change);
+        if let Ok(next) = report.as_ref() {
+            self.preferences = *next;
         }
         self.refresh(report.as_ref().err());
-        Some(())
+        unsafe { InvalidateRect(self.window, null(), 0) };
+    }
+
+    fn reload_appearance(&mut self) {
+        if let Ok(current) = Preferences::load(self.prefs_path.as_deref())
+            && current != self.preferences
+        {
+            self.preferences = current;
+            self.refresh(None);
+            unsafe { InvalidateRect(self.window, null(), 0) };
+        }
     }
 
     fn slide(&mut self, source: HWND) -> bool {
@@ -1791,28 +1884,21 @@ impl Dialog {
             return false;
         }
         let transparency = unsafe { SendMessageW(source, TBM_GETPOS, 0, 0) }.clamp(0, 100) as u8;
-        let mut next = self.preferences;
-        next.transparency = transparency;
-        if next != self.preferences {
-            let result = next.save(self.prefs_path.as_deref());
-            if result.is_ok() {
-                self.preferences = next;
-            }
-            self.refresh(result.as_ref().err());
+        if transparency != self.preferences.transparency {
+            self.apply_appearance(|next| next.transparency = transparency);
         }
         true
     }
 
     fn paint(&self, dc: HDC) {
-        let mut bounds = RECT::default();
-        unsafe { GetClientRect(self.window, &mut bounds) };
+        let bounds = self.layout.map(dc);
         fill(dc, bounds, CONTENT);
         fill(dc, box_at(0, 0, 190, bounds.bottom), SIDE);
         fill(dc, box_at(190, 0, 191, bounds.bottom), RULE);
-        fill(dc, box_at(23, 28, 51, 30), AMBER);
+        fill(dc, box_at(23, 21, 51, 23), AMBER);
         draw_text(
             dc,
-            box_at(22, 39, 177, 93),
+            box_at(22, 32, 177, 86),
             "Campaign\nOverlay",
             rgb(250, 249, 246),
             20,
@@ -1828,6 +1914,22 @@ impl Dialog {
             Font::Label,
             DT_SINGLELINE,
         );
+        for (text, top) in [
+            ("CAMPAIGN", 92),
+            ("BUILDS", 259),
+            ("ITEMS", 357),
+            ("APP", 455),
+        ] {
+            draw_text(
+                dc,
+                box_at(28, top, 175, top + 17),
+                text,
+                MUTED,
+                11,
+                Font::Label,
+                DT_SINGLELINE,
+            );
+        }
         let (title, description) = match self.page {
             Section::Rewards => (
                 "Permanent Rewards",
@@ -1912,26 +2014,6 @@ impl Dialog {
         );
         fill(dc, box_at(222, 101, 817, 102), RULE);
         fill(dc, box_at(222, 592, 817, 593), RULE);
-        if self.page.has_tool_context() {
-            draw_text(
-                dc,
-                box_at(
-                    222,
-                    if self.page == Section::Tools {
-                        559
-                    } else {
-                        575
-                    },
-                    817,
-                    591,
-                ),
-                &self.tool_context,
-                MUTED,
-                12,
-                Font::Body,
-                DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-        }
         if self.page == Section::Rewards {
             draw_text(
                 dc,
@@ -2145,7 +2227,37 @@ impl Dialog {
                 Font::Body,
                 DT_SINGLELINE,
             );
-            fill(dc, box_at(222, 309, 817, 310), RULE);
+            let preview_panel = rgb(63, 70, 79);
+            fill(dc, box_at(557, 120, 817, 203), preview_panel);
+            let opacity = u32::from(self.preferences.background_alpha());
+            let tint = |sample: u32, dark: u32| (sample * (255 - opacity) + dark * opacity) / 255;
+            fill(
+                dc,
+                box_at(565, 129, 809, 195),
+                rgb(tint(63, 20), tint(70, 23), tint(79, 28)),
+            );
+            draw_text(
+                dc,
+                box_at(577, 135, 799, 152),
+                "HUD preview",
+                AMBER,
+                12,
+                Font::Label,
+                DT_SINGLELINE,
+            );
+            draw_text(
+                dc,
+                box_at(577, 154, 799, 193),
+                if self.preferences.compact {
+                    "Next  ·  Take the exit to Clearfell"
+                } else {
+                    "Clearfell Encampment\r\nTake the exit to Clearfell"
+                },
+                BODY,
+                14,
+                Font::Body,
+                DT_WORDBREAK,
+            );
             draw_text(
                 dc,
                 box_at(222, 372, 817, 396),
@@ -2192,7 +2304,7 @@ impl Dialog {
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
         let (title, selected) = match item.CtlID as u16 {
             REWARDS_NAV => ("Permanent Rewards", self.page == Section::Rewards),
-            SETTINGS_NAV => ("Overlay Settings", self.page == Section::Overlay),
+            SETTINGS_NAV => ("Overlay & Tracking", self.page == Section::Overlay),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
             EDITION_NAV => ("Campaign Edition", self.page == Section::Edition),
@@ -2201,7 +2313,7 @@ impl Dialog {
             CRAFT_SAVE => ("Save target", false),
             INSPECT_NAV => ("Item Tools", self.page.item_tool()),
             TOOL_INSPECT_TAB => ("Inspect item", self.page == Section::Inspect),
-            TOOL_COMPARE_TAB => ("Compare gear", self.page == Section::Compare),
+            TOOL_COMPARE_TAB => ("Compare", self.page == Section::Compare),
             TOOL_WAYSTONE_TAB => ("Waystones", self.page == Section::Waystone),
             TOOL_FILTER_TAB => ("Filter trace", self.page == Section::Filter),
             TOOL_SPIRIT_TAB => ("Spirit check", self.page == Section::Spirit),
@@ -2222,6 +2334,7 @@ impl Dialog {
             CLEAR_BUILD => ("Disconnect build", false),
             SAVE_CHOICE => ("Save choice", false),
             PREVIEW_OVERLAY => ("Preview overlay", false),
+            RESET_HUD_POSITION => ("Reset HUD position", false),
             id => match self
                 .review
                 .button(id)
@@ -2262,6 +2375,7 @@ impl Dialog {
             TOOL_TRADE_TAB,
             SAVE_CHOICE,
             PREVIEW_OVERLAY,
+            RESET_HUD_POSITION,
         ]
         .contains(&(item.CtlID as u16))
             || gear_controls::button_title(item.CtlID as u16).is_some()
@@ -2275,19 +2389,32 @@ impl Dialog {
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
+        let primary = matches!(
+            item.CtlID as u16,
+            USE_CHARACTER
+                | LINK_BUILD
+                | CRAFT_SAVE
+                | INSPECT_PASTE
+                | EDITION_PREVIEW
+                | SAVE_CHOICE
+                | PREVIEW_OVERLAY
+                | OPEN_TOOL
+        );
         let background = if selected || pressed || focused {
             SELECTED
+        } else if primary && !disabled {
+            rgb(45, 50, 60)
         } else {
             SIDE
         };
         fill(item.hDC, item.rcItem, background);
-        if selected || focused {
+        if selected {
             fill(
                 item.hDC,
                 box_at(
                     item.rcItem.left,
                     item.rcItem.top,
-                    item.rcItem.left + 3,
+                    item.rcItem.left + self.layout.px(3),
                     item.rcItem.bottom,
                 ),
                 AMBER,
@@ -2295,7 +2422,7 @@ impl Dialog {
         }
         let mut bounds = item.rcItem;
         if !action {
-            bounds.left += 12;
+            bounds.left += self.layout.px(12);
         }
         let align = if action { DT_CENTER } else { DT_LEFT };
         let color = if disabled {
@@ -2310,10 +2437,21 @@ impl Dialog {
             bounds,
             title,
             color,
-            13,
+            self.layout.px(13).max(1),
             Font::Label,
-            DT_VCENTER | DT_SINGLELINE | align,
+            DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | align,
         );
+        if focused && !disabled {
+            let inset = self.layout.px(3).max(1);
+            let mut focus = item.rcItem;
+            unsafe {
+                focus.left += inset;
+                focus.top += inset;
+                focus.right -= inset;
+                focus.bottom -= inset;
+                DrawFocusRect(item.hDC, &focus);
+            }
+        }
         true
     }
 
@@ -2418,9 +2556,7 @@ impl Dialog {
                 return self.configure_build(id);
             }
             if self.page == Section::Overlay && id == PREVIEW_OVERLAY {
-                let result = std::env::current_exe()
-                    .and_then(|path| std::process::Command::new(path).arg("--preview").spawn());
-                if let Err(error) = result {
+                if let Err(error) = crate::windows::open_preview() {
                     label(self.status, &format!("Could not open the preview. {error}"));
                 }
                 return Some(());
@@ -2656,6 +2792,10 @@ impl Dialog {
         }
         unsafe {
             EnableWindow(
+                GetDlgItem(self.window, i32::from(CLEAR_BUILD)),
+                i32::from(self.linked.build.is_some()),
+            );
+            EnableWindow(
                 self.export_control,
                 i32::from(!self.preview && self.linked.build.is_some()),
             );
@@ -2676,6 +2816,12 @@ impl Dialog {
                 self.settings_fields[1],
                 BM_SETCHECK,
                 self.preferences.pin as usize,
+                0,
+            );
+            SendMessageW(
+                self.settings_fields[4],
+                BM_SETCHECK,
+                usize::from(self.preferences.compact),
                 0,
             );
             let slider = self.settings_fields[2];
@@ -2735,6 +2881,10 @@ impl Dialog {
                 unsafe { ShowWindow(row, SW_HIDE) };
             }
         }
+        self.refresh_status(error);
+    }
+
+    fn refresh_status(&self, error: Option<&io::Error>) {
         let text = if let Some(notice) = &self.tool_notice {
             notice.clone()
         } else if self.page == Section::Tools {
@@ -2766,7 +2916,9 @@ impl Dialog {
                 .clone()
                 .unwrap_or_else(|| "Choose a reward and save it for this build.".into())
         } else if let Some(error) = error {
-            if error.kind() == io::ErrorKind::InvalidInput {
+            if self.page == Section::Overlay {
+                format!("Appearance settings could not be saved. {error}")
+            } else if error.kind() == io::ErrorKind::InvalidInput {
                 error.to_string()
             } else {
                 format!("Save failed. Last saved checklist retained. {error}")
@@ -2775,7 +2927,7 @@ impl Dialog {
             if self.preview {
                 "Changes apply to this preview only."
             } else {
-                "Overlay settings save as you change them."
+                "Appearance saves as you change it. Reset position returns the HUD to the top center."
             }
             .to_owned()
         } else if self.page == Section::Progress {
@@ -2792,7 +2944,11 @@ impl Dialog {
             "Recognized rewards are checked from the game log. You can check the rest by hand."
                 .to_owned()
         };
-        label(self.status, &text);
+        if self.page.has_tool_context() {
+            label(self.status, &format!("{text}\r\n{}", self.tool_context));
+        } else {
+            label(self.status, &text);
+        }
     }
 }
 
@@ -2836,6 +2992,21 @@ unsafe extern "system" fn window_proc(
             return 0;
         }
         WM_ERASEBKGND => return 1,
+        WM_DPICHANGED | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE => {
+            let _dpi = PerMonitorDpi::enter();
+            let suggested =
+                (message == WM_DPICHANGED && lp != 0).then(|| unsafe { *(lp as *const RECT) });
+            let dpi = (message == WM_DPICHANGED).then_some((wp & 0xffff) as u32);
+            DIALOG.with(|slot| {
+                if let Ok(mut slot) = slot.try_borrow_mut()
+                    && let Some(dialog) = slot.as_mut()
+                {
+                    dialog.layout.fit(window, suggested, dpi);
+                }
+            });
+            unsafe { InvalidateRect(window, null(), 0) };
+            return 0;
+        }
         WM_TIMER if wp == REWARD_TIMER => {
             DIALOG.with(|slot| {
                 if let Ok(mut slot) = slot.try_borrow_mut()
@@ -2844,6 +3015,7 @@ unsafe extern "system" fn window_proc(
                     match dialog.page {
                         Section::Rewards => dialog.update_observed(),
                         Section::Overlay => {
+                            dialog.reload_appearance();
                             dialog.update_observed();
                             dialog.request_tracking();
                         }
@@ -2967,7 +3139,7 @@ unsafe extern "system" fn window_proc(
                             }
                         } else if dialog.page.has_tool_context() {
                             dialog.refresh_tool_context(tracking.character.as_deref());
-                            unsafe { InvalidateRect(window, null(), 0) };
+                            dialog.refresh_status(None);
                         } else {
                             return 0;
                         }
@@ -3040,7 +3212,7 @@ unsafe extern "system" fn window_proc(
             let id = wp as u16;
             let notification = ((wp >> 16) as u16) as u32;
             if id == IDCANCEL as u16 {
-                unsafe { DestroyWindow(window) };
+                unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
                 return 0;
             }
             let handled = DIALOG.with(|slot| {
@@ -3169,7 +3341,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rewards-window-{stamp}"));
         fs::create_dir(&dir)?;
         let path = dir.join("rewards.json");
-        for phase in ["first", "restore", "confirm"] {
+        for phase in ["first", "restore", "confirm", "layout"] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
                 .env(PATH_ENV, &path)
@@ -3185,6 +3357,7 @@ mod tests {
         }
         fs::remove_file(path.with_extension("lock"))?;
         fs::remove_file(path.with_file_name("overlay-settings.json"))?;
+        fs::remove_file(path.with_file_name("overlay-settings.lock"))?;
         fs::remove_file(path.with_file_name("progress.json"))?;
         fs::remove_file(path.with_file_name("campaign-edition.json"))?;
         fs::remove_file(path.with_file_name("campaign-edition.lock"))?;
@@ -3251,7 +3424,11 @@ mod tests {
             "first" => {
                 window.click(SETTINGS_NAV);
                 window.click(PIN);
+                window.click(COMPACT_HUD);
+                Preferences::update(Some(&prefs), |settings| settings.position_offset = (91, 17))?;
+                window.click(RESET_HUD_POSITION);
                 assert!(!Preferences::load(Some(&prefs))?.pin);
+                assert_eq!(Preferences::load(Some(&prefs))?.position_offset, (0, 0));
                 unsafe {
                     let dropdown = window.item(BACKDROP);
                     SendMessageW(dropdown, CB_SETCURSEL, 1, 0);
@@ -3313,6 +3490,8 @@ mod tests {
             }
             "restore" => {
                 assert!(!Preferences::load(Some(&prefs))?.pin);
+                assert!(Preferences::load(Some(&prefs))?.compact);
+                assert_eq!(Preferences::load(Some(&prefs))?.position_offset, (0, 0));
                 assert!(Preferences::load(Some(&prefs))?.backdrop == Backdrop::Dim);
                 assert_eq!(Preferences::load(Some(&prefs))?.transparency, 69);
                 window.click(QUEST_NAV);
@@ -3715,16 +3894,30 @@ mod tests {
 
                 use crate::spirit_check::tests::CASE_055;
                 use spirit_controls::{
-                    BREAKDOWN, CALCULATE, CHARACTER_NAME, NOTES, PREVIEW_CHANGE, WEAPON_SET,
+                    BASIC, BREAKDOWN, CALCULATE, CHARACTER_NAME, INPUT_MODE, NOTES, PREVIEW_CHANGE,
+                    WEAPON_SET,
                 };
                 window.click(TOOL_SPIRIT_TAB);
                 label(window.item(CHARACTER_NAME), "Test Ranger");
+                for ((id, _, _), value) in
+                    BASIC.into_iter().zip(["Test Aura", "40", "10", "25", ""])
+                {
+                    label(window.item(id), value);
+                }
+                window.click(CALCULATE);
+                let spirit = window.item(BREAKDOWN);
+                assert!(window_text(spirit).contains("Headroom after this skill · 5"));
+                label(window.item(BASIC[3].0), "invalid");
+                window.click(CALCULATE);
+                assert!(!window_text(spirit).contains("Headroom"));
+                label(window.item(BASIC[3].0), "25");
+                window.click(INPUT_MODE);
+                assert!(window_text(window.item(NOTES)).contains("Base cost: 25"));
                 label(
                     window.item(NOTES),
                     &format!("{CASE_055}\nIn-game cost: 36").replace('\n', "\r\n"),
                 );
                 window.click(CALCULATE);
-                let spirit = window.item(BREAKDOWN);
                 assert!(
                     window_text(spirit).starts_with("Test Ranger · Weapon set I · Entered setup")
                 );
@@ -3950,6 +4143,80 @@ mod tests {
                 assert_eq!(preview_unconfirmed(&observed, "Preview_Ranger", 0), Some(4));
                 preview.click(FIRST_ROW + 1);
                 assert_eq!(preview_unconfirmed(&observed, "Preview_Ranger", 0), Some(3));
+            }
+            "layout" => {
+                let _dpi = PerMonitorDpi::enter();
+                for (dpi, left) in [(96, 0), (144, 0), (192, -1080)] {
+                    let suggested = box_at(left, 40, left + 852, 720);
+                    unsafe {
+                        SendMessageW(
+                            window.0,
+                            WM_DPICHANGED,
+                            dpi,
+                            &suggested as *const RECT as LPARAM,
+                        );
+                    }
+                    for section in [
+                        Section::Rewards,
+                        Section::Overlay,
+                        Section::Build,
+                        Section::Progress,
+                        Section::Edition,
+                        Section::Craft,
+                        Section::Inspect,
+                        Section::Compare,
+                        Section::Choices,
+                        Section::Waystone,
+                        Section::Filter,
+                        Section::Spirit,
+                        Section::Tools,
+                        Section::Trade,
+                        Section::Review,
+                    ] {
+                        unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
+                        DIALOG.with(|slot| {
+                            let state = slot.borrow();
+                            let dialog = state.as_ref().unwrap();
+                            let first = dialog.focus_field();
+                            unsafe {
+                                let mut client = RECT::default();
+                                GetClientRect(window.0, &mut client);
+                                assert_ne!(
+                                    GetWindowLongW(first, GWL_STYLE) as u32 & WS_VISIBLE,
+                                    0,
+                                    "the first control on section {} must be visible at {dpi} DPI",
+                                    section as usize
+                                );
+                                assert_ne!(GetNextDlgTabItem(window.0, first, 0), first);
+                                let mut child = GetWindow(window.0, GW_CHILD);
+                                while !child.is_null() {
+                                    let style = GetWindowLongW(child, GWL_STYLE) as u32;
+                                    if style & (WS_VISIBLE | WS_TABSTOP) == WS_VISIBLE | WS_TABSTOP
+                                    {
+                                        let mut bounds = RECT::default();
+                                        GetWindowRect(child, &mut bounds);
+                                        windows_sys::Win32::Graphics::Gdi::MapWindowPoints(
+                                            null_mut(),
+                                            window.0,
+                                            (&mut bounds as *mut RECT).cast(),
+                                            2,
+                                        );
+                                        assert!(
+                                            bounds.left >= 0
+                                                && bounds.right <= client.right
+                                                && bounds.top >= 0
+                                                && bounds.bottom <= client.bottom,
+                                            "control {} on section {} is clipped at {dpi} DPI",
+                                            GetDlgCtrlID(child),
+                                            section as usize
+                                        );
+                                    }
+                                    child = GetWindow(child, GW_HWNDNEXT);
+                                }
+                            }
+                        });
+                    }
+                }
             }
             _ => panic!("unknown phase {phase}"),
         }
