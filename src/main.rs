@@ -32,6 +32,8 @@ mod reward_log;
 mod rewards;
 #[cfg(windows)]
 mod rewards_window;
+#[cfg(windows)]
+mod spirit_check;
 mod storage;
 #[cfg(windows)]
 mod waystone_check;
