@@ -12,8 +12,8 @@ use windows_sys::Win32::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
     UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsWindowVisible,
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     },
 };
 
@@ -62,6 +62,26 @@ pub fn selected_save() -> io::Result<(PathBuf, PathBuf)> {
     }
     let path = find_saved(&folders, &names)?;
     Ok((path, runtime.clone()))
+}
+
+pub fn show_pob() -> io::Result<()> {
+    if let Some(window) = pob_windows().first() {
+        unsafe {
+            if IsIconic(window.handle) != 0 {
+                ShowWindow(window.handle, SW_RESTORE);
+            }
+            SetForegroundWindow(window.handle);
+        }
+        return Ok(());
+    }
+    let exe = build::pob_root()
+        .map(|root| root.join("Path of Building-PoE2.exe"))
+        .filter(|exe| exe.is_file())
+        .ok_or_else(|| invalid("Open Path of Building 2 to import the character."))?;
+    std::process::Command::new(&exe)
+        .current_dir(exe.parent().unwrap_or(Path::new(".")))
+        .spawn()?;
+    Ok(())
 }
 
 fn pob_windows() -> Vec<PobWindow> {
@@ -142,6 +162,7 @@ fn parse_character_skills(bytes: &[u8], expected: &str) -> Option<Vec<CharacterS
 struct PobWindow {
     root: PathBuf,
     title: String,
+    handle: HWND,
 }
 
 unsafe extern "system" fn collect_window(window: HWND, arg: LPARAM) -> i32 {
@@ -179,6 +200,7 @@ unsafe extern "system" fn collect_window(window: HWND, arg: LPARAM) -> i32 {
                 (*(arg as *mut Vec<PobWindow>)).push(PobWindow {
                     root: root.to_owned(),
                     title,
+                    handle: window,
                 });
             }
         }

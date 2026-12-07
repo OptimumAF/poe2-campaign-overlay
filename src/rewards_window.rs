@@ -3025,6 +3025,9 @@ unsafe extern "system" fn window_proc(
                         Section::Review => {
                             dialog.request_tracking();
                             dialog.review.tick();
+                            if window_text(dialog.status) != dialog.review.status() {
+                                label(dialog.status, dialog.review.status());
+                            }
                         }
                         _ => {}
                     }
@@ -3511,6 +3514,7 @@ mod tests {
                         log: Some(r"W:\Fixture Steam\logs\Client.txt".into()),
                         zone: Some("The Grelwood".into()),
                         area_level: Some(8),
+                        area_is_town: false,
                         character: Some("Test_Monk".into()),
                         character_level: Some(24),
                     }));
@@ -3989,6 +3993,7 @@ mod tests {
                     log: None,
                     zone: Some("Fixture Coast".into()),
                     area_level: Some(level),
+                    area_is_town: false,
                     character: Some(name.into()),
                     character_level: Some(24),
                 };
@@ -4005,6 +4010,17 @@ mod tests {
                 assert!(read_review().contains("Fixture Bow"));
                 assert!(read_review().contains("area is 11 levels above"));
                 assert!(!read_review().contains("Cold resistance is"));
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let mut town = active("Test_Ranger", 35);
+                    town.area_is_town = true;
+                    slot.as_mut().unwrap().review.update_tracking(Some(town));
+                });
+                assert!(
+                    window_text(reopened.item(review::AREA_LABEL))
+                        .contains("Town · Logged area level 35")
+                );
+                assert!(!read_review().contains("levels above"));
                 reopened.click(review::SURVIVAL);
                 assert!(read_review().contains("Cold resistance is 12%"));
                 assert!(!read_review().contains("Compare the next usable gem level"));

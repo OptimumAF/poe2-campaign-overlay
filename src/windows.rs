@@ -997,6 +997,7 @@ impl Overlay {
                 .then(|| self.log.path.display().to_string()),
             zone,
             area_level: self.last_detected_zone.as_ref().map(|area| area.level),
+            area_is_town: self.last_detected_zone.as_ref().is_some_and(Area::is_town),
             character: self.tracker.logged_character().map(ToOwned::to_owned),
             character_level: self.tracker.logged_level(),
         }

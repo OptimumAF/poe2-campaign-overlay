@@ -9,7 +9,7 @@ use crate::{
 pub(super) const NAME: u16 = 320;
 pub(super) const USE_NAME: u16 = 321;
 const BROWSE: u16 = 322;
-const USE_OPEN: u16 = 323;
+pub(super) const CONNECT: u16 = 323;
 const REFRESH: u16 = 324;
 const OVERVIEW: u16 = 325;
 pub(super) const DAMAGE: u16 = 326;
@@ -36,6 +36,7 @@ pub(super) struct ReviewControls {
     context: HWND,
     freshness: HWND,
     notice: String,
+    connecting: bool,
 }
 
 impl ReviewControls {
@@ -60,7 +61,7 @@ impl ReviewControls {
         for (id, text, rect) in [
             (USE_NAME, "Use character", (569, 131, 105, 31)),
             (REFRESH, "Refresh now", (681, 131, 136, 31)),
-            (USE_OPEN, "Use open PoB save", (497, 215, 151, 31)),
+            (CONNECT, "Connect to PoB2", (497, 215, 151, 31)),
             (BROWSE, "Browse for XML…", (655, 215, 162, 31)),
             (DISCONNECT, "Disconnect", (704, 187, 113, 25)),
             (OVERVIEW, "Overview", (222, 289, 111, 32)),
@@ -107,6 +108,7 @@ impl ReviewControls {
             context,
             freshness,
             notice: String::new(),
+            connecting: false,
         })
     }
 
@@ -145,7 +147,7 @@ impl ReviewControls {
         Some(match id {
             USE_NAME => ("Use character", false),
             BROWSE => ("Browse for XML…", false),
-            USE_OPEN => ("Use open PoB save", false),
+            CONNECT => ("Connect to PoB2", false),
             DISCONNECT => ("Disconnect", false),
             REFRESH => ("Refresh now", false),
             OVERVIEW => ("Overview", self.focus == Focus::Overview),
@@ -159,11 +161,14 @@ impl ReviewControls {
         if notification != BN_CLICKED || self.button(id).is_none() {
             return None;
         }
+        if id == CONNECT {
+            self.notice = self.connect().unwrap_or_else(|error| error.to_string());
+            return Some(());
+        }
         let result = match id {
             USE_NAME if self.live.is_none() => self.change_name(),
             BROWSE => browse_file(self.window, "Path of Building 2 XML saves\0*.xml\0")
                 .map_or(Ok(()), |path| self.link(path)),
-            USE_OPEN => open_pob::selected_save().and_then(|(path, _)| self.link(path)),
             DISCONNECT => self.disconnect(),
             REFRESH => {
                 self.next_read = None;
@@ -198,10 +203,18 @@ impl ReviewControls {
             .filter(|tracking| tracking.state == Status::Attached)
             .and_then(|tracking| tracking.character.clone());
         let changed = self.live != live;
+        let identity_changed = !self
+            .live
+            .as_deref()
+            .unwrap_or(&self.settings.offline_character)
+            .eq_ignore_ascii_case(live.as_deref().unwrap_or(&self.settings.offline_character));
         self.live = live;
         self.tracking = tracking;
         if changed {
-            self.notice.clear();
+            if identity_changed {
+                self.connecting = false;
+                self.notice.clear();
+            }
             self.select_effective_character();
         } else {
             self.render();
@@ -218,6 +231,9 @@ impl ReviewControls {
         }
         if self.next_read.is_none_or(|next| now >= next) {
             self.next_read = Some(now + REFRESH_INTERVAL);
+            if self.connecting && self.try_connect().is_ok() {
+                self.notice = "Connected to the verified PoB2 save for this character.".into();
+            }
             if self.watch.poll(false) {
                 self.render();
             }
@@ -240,7 +256,7 @@ impl ReviewControls {
             SOURCE,
             &path.map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
         );
-        self.watch.select(path);
+        self.watch.select(path, name);
         self.watch.poll(false);
         self.next_read = Some(Instant::now() + REFRESH_INTERVAL);
         self.render();
@@ -257,11 +273,33 @@ impl ReviewControls {
         settings.offline_character = name;
         settings.save(self.path.as_deref())?;
         self.settings = settings;
+        self.connecting = false;
         self.select_effective_character();
         Ok(())
     }
 
     pub(super) fn link(&mut self, path: PathBuf) -> io::Result<()> {
+        self.link_file(path, false)
+    }
+
+    fn connect(&mut self) -> io::Result<String> {
+        if self.live.is_none() {
+            self.change_name()?;
+        }
+        if self.try_connect().is_ok() {
+            return Ok("Connected to the verified PoB2 save for this character.".into());
+        }
+        self.connecting = true;
+        open_pob::show_pob()?;
+        Ok("Import this character into a separate PoB2 build and save it. Character Review connects when that save is open.".into())
+    }
+
+    fn try_connect(&mut self) -> io::Result<()> {
+        let (path, _) = open_pob::selected_save()?;
+        self.link_file(path, true)
+    }
+
+    fn link_file(&mut self, path: PathBuf, require_import: bool) -> io::Result<()> {
         let name = self
             .live
             .clone()
@@ -272,10 +310,19 @@ impl ReviewControls {
             ));
         }
         let mut watch = WatchedSave::default();
-        watch.select(Some(&path));
+        watch.select(Some(&path), &name);
         watch.poll(true);
         if let Some(error) = watch.error.as_ref() {
             return Err(io::Error::other(error.clone()));
+        }
+        if require_import
+            && !watch
+                .snapshot()
+                .is_some_and(|(snapshot, _)| snapshot.has_import())
+        {
+            return Err(io::Error::other(
+                "The open PoB save has no recorded character import.",
+            ));
         }
         let mut settings = self.pending_settings()?;
         settings.bind(&name, path)?;
@@ -285,6 +332,7 @@ impl ReviewControls {
         settings.save(self.path.as_deref())?;
         self.settings = settings;
         self.watch = watch;
+        self.connecting = false;
         self.select_effective_character();
         Ok(())
     }
@@ -306,6 +354,7 @@ impl ReviewControls {
         );
         settings.save(self.path.as_deref())?;
         self.settings = settings;
+        self.connecting = false;
         self.select_effective_character();
         Ok(())
     }
@@ -317,16 +366,20 @@ impl ReviewControls {
             .filter(|tracking| tracking.state == Status::Attached);
         let zone = area.and_then(|tracking| tracking.zone.as_deref());
         let level = area.and_then(|tracking| tracking.area_level);
+        let town = area.is_some_and(|tracking| tracking.area_is_town);
         let context = match (zone, level) {
+            (Some(zone), Some(level)) if town => {
+                format!("{zone} · Town · Logged area level {level}")
+            }
             (Some(zone), Some(level)) => format!("{zone} · Area level {level} · Client.txt"),
             (Some(zone), None) => format!("{zone} · Area level unavailable"),
             _ => "Area level appears when the running overlay detects a zone.".into(),
         };
         set_text(self.context, &context);
         let report = self.watch.snapshot().map_or_else(
-            || "Choose the PoB2 XML save for this character. In PoB, import the character’s current equipment and skills and save to that file.".into(),
+            || "Connect to PoB2 to watch a character import. In PoB2, import the character’s gear and skills and save a separate XML. Keep that save open during connection.".into(),
             |(snapshot, _)| snapshot.describe(
-                self.focus, self.live.as_ref().and(level), area.and_then(|tracking| tracking.character_level),
+                self.focus, self.live.as_ref().filter(|_| !town).and(level), area.and_then(|tracking| tracking.character_level),
             ),
         );
         self.set(REPORT, &report.replace('\n', "\r\n"));

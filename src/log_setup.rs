@@ -156,6 +156,8 @@ pub struct TrackingStatus {
     pub log: Option<String>,
     pub zone: Option<String>,
     pub area_level: Option<u16>,
+    #[serde(default)]
+    pub area_is_town: bool,
     pub character: Option<String>,
     pub character_level: Option<u8>,
 }

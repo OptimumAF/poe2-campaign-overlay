@@ -26,6 +26,13 @@ pub struct Area {
     pub level: u16,
 }
 
+#[cfg(windows)]
+impl Area {
+    pub fn is_town(&self) -> bool {
+        self.id.to_ascii_lowercase().ends_with("_town")
+    }
+}
+
 pub struct Update {
     pub replay: bool,
     pub events: Vec<Event>,

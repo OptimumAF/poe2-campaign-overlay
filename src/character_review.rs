@@ -4,11 +4,13 @@ use std::{
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
+    ptr::null,
     time::SystemTime,
 };
 
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 
 use crate::{client_log::character_name, storage};
 
@@ -87,15 +89,17 @@ impl Stamp {
 #[derive(Default)]
 pub struct WatchedSave {
     source: Option<PathBuf>,
+    character: String,
     saved: Option<(Stamp, Snapshot)>,
     pub error: Option<String>,
 }
 
 impl WatchedSave {
-    pub fn select(&mut self, source: Option<&Path>) {
-        if self.source.as_deref() != source {
+    pub fn select(&mut self, source: Option<&Path>, character: &str) {
+        if self.source.as_deref() != source || !self.character.eq_ignore_ascii_case(character) {
             *self = Self {
                 source: source.map(Path::to_path_buf),
+                character: character.into(),
                 ..Self::default()
             };
         }
@@ -151,6 +155,11 @@ impl WatchedSave {
             ));
         }
         let snapshot = Snapshot::parse(&xml)?;
+        if snapshot.has_import() && !snapshot.import_matches(&self.character)? {
+            return Err(io::Error::other(
+                "This PoB save was imported for a different character.",
+            ));
+        }
         Ok(Some((stamp, snapshot)))
     }
 }
@@ -174,6 +183,7 @@ pub struct Snapshot {
     empty: Vec<String>,
     skills: Vec<Skill>,
     stats: BTreeMap<String, f64>,
+    character_import: Option<String>,
 }
 
 struct Equipped {
@@ -199,6 +209,28 @@ struct Support {
 }
 
 impl Snapshot {
+    pub fn has_import(&self) -> bool {
+        self.character_import.is_some()
+    }
+
+    fn import_matches(&self, character: &str) -> io::Result<bool> {
+        let Some(saved) = self.character_import.as_deref() else {
+            return Ok(false);
+        };
+        // PoB writes SHA-1 of the imported character name. This is a local
+        // identity marker rather than an account credential.
+        for name in [
+            character.to_owned(),
+            character.to_lowercase(),
+            character.to_uppercase(),
+        ] {
+            if saved.eq_ignore_ascii_case(&import_id(&name)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn parse(xml: &str) -> io::Result<Self> {
         let document = Document::parse(xml.trim_start_matches('\u{feff}'))
             .map_err(|_| io::Error::other("Could not read a complete PoB2 XML save."))?;
@@ -209,6 +241,10 @@ impl Snapshot {
         let build = child(root, "Build")
             .ok_or_else(|| io::Error::other("The PoB save has no Build section."))?;
         let mut result = Self {
+            character_import: child(root, "Import")
+                .and_then(|node| node.attribute("lastCharacterHash"))
+                .filter(|hash| !hash.is_empty())
+                .map(str::to_owned),
             level: build
                 .attribute("level")
                 .or_else(|| build.attribute("characterLevel"))
@@ -325,7 +361,7 @@ impl Snapshot {
 
     pub fn describe(&self, focus: Focus, area: Option<u16>, live_level: Option<u8>) -> String {
         let mut out = format!(
-            "Level {} · {}{}\n",
+            "PoB save · Level {} · {}{}\n",
             self.level
                 .map_or_else(|| "unknown".into(), |level| level.to_string()),
             self.class,
@@ -335,6 +371,9 @@ impl Snapshot {
                 format!(" · {}", self.ascendancy)
             }
         );
+        if !self.has_import() {
+            out.push_str("PoB saved build · no recorded character import. Review this as a build plan unless you have matched its gear and skills to the game.\n");
+        }
         let stats = [
             ("Life", "Life", ""),
             ("Energy shield", "EnergyShield", ""),
@@ -687,6 +726,33 @@ fn text_attr(node: Node<'_, '_>, name: &str) -> String {
     node.attribute(name).unwrap_or("").trim().to_owned()
 }
 
+fn import_id(character: &str) -> io::Result<String> {
+    let bytes = character.as_bytes();
+    let length = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    let mut digest = [0; 20];
+    let result = unsafe {
+        BCryptHash(
+            BCRYPT_SHA1_ALG_HANDLE,
+            null(),
+            0,
+            bytes.as_ptr(),
+            length,
+            digest.as_mut_ptr(),
+            digest.len() as u32,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::other(
+            "Could not verify the PoB character import identifier.",
+        ));
+    }
+    let mut hex = String::with_capacity(40);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -795,6 +861,30 @@ Implicits: 0
     }
 
     #[test]
+    fn identifies_the_saved_import_without_an_account_token() -> io::Result<()> {
+        assert_eq!(
+            import_id("abc")?,
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        let import = format!(
+            r#"<Import lastCharacterHash="{}"/>"#,
+            import_id("test_ranger")?
+        );
+        let xml = FIXTURE.replace("</PathOfBuilding>", &format!("{import}</PathOfBuilding>"));
+        let snapshot = Snapshot::parse(&xml)?;
+        assert!(snapshot.import_matches("Test_Ranger")?);
+        assert!(!snapshot.import_matches("Test_Monk")?);
+        let guide = Snapshot::parse(FIXTURE)?;
+        assert!(!guide.import_matches("test_ranger")?);
+        assert!(
+            guide
+                .describe(Focus::Damage, None, None)
+                .contains("no recorded character import")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn refreshes_changed_saves_and_keeps_failed_reads_from_crossing_characters() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!(
             "review-test-{}",
@@ -820,7 +910,7 @@ Implicits: 0
         let settings = Settings::load(Some(&config))?;
 
         let mut watch = WatchedSave::default();
-        watch.select(settings.source("test_alpha"));
+        watch.select(settings.source("test_alpha"), "test_alpha");
         assert!(watch.poll(false));
         assert!(!watch.poll(false));
         std::fs::write(
@@ -839,7 +929,7 @@ Implicits: 0
         assert!(watch.poll(false));
         assert!(watch.error.is_some());
         assert!(watch.snapshot().is_some());
-        watch.select(settings.source("Test_Beta"));
+        watch.select(settings.source("Test_Beta"), "Test_Beta");
         assert!(watch.snapshot().is_none());
         assert!(watch.error.is_none());
         assert!(watch.poll(false));
