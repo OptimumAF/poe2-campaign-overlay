@@ -5,11 +5,13 @@ use std::{
     ptr::{null, null_mut},
 };
 
+use serde::{Deserialize, Serialize};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::{COLOR_WINDOW, DEFAULT_GUI_FONT, GetStockObject, HBRUSH},
         System::{
+            DataExchange::COPYDATASTRUCT,
             LibraryLoader::GetModuleHandleW,
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
         },
@@ -25,8 +27,11 @@ use windows_sys::{
 };
 
 pub const ACTION: u32 = WM_APP + 4;
+pub const TRACKING_REQUEST: u32 = WM_APP + 5;
+pub const TRACKING_RESPONSE: usize = 0x4361_5400;
 pub const BROWSE: usize = 201;
 pub const EXIT: usize = 202;
+pub const SETTINGS: usize = 203;
 const STEAM_LOG: &str = r"steamapps\common\Path of Exile 2\logs\Client.txt";
 const STANDALONE_LOG: &str = r"Grinding Gear Games\Path of Exile 2\logs\Client.txt";
 
@@ -135,12 +140,47 @@ pub fn pick(owner: HWND) -> io::Result<Option<PathBuf>> {
     ))))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum Status {
     Missing,
     Unreadable,
     Waiting,
     Attached,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct TrackingStatus {
+    pub state: Status,
+    pub log: Option<String>,
+    pub zone: Option<String>,
+}
+
+impl TrackingStatus {
+    pub fn reply(&self, sender: HWND, target: HWND) {
+        // Reply only to the active settings window and never block the overlay
+        // indefinitely if a separate settings process is busy.
+        if target.is_null() || target != unsafe { FindWindowW(w!("CampaignRewards"), null()) } {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            let data = COPYDATASTRUCT {
+                dwData: TRACKING_RESPONSE,
+                cbData: bytes.len() as u32,
+                lpData: bytes.as_ptr().cast_mut().cast(),
+            };
+            unsafe {
+                SendMessageTimeoutW(
+                    target,
+                    WM_COPYDATA,
+                    sender as usize,
+                    (&data as *const COPYDATASTRUCT) as LPARAM,
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                    150,
+                    null_mut(),
+                );
+            }
+        }
+    }
 }
 
 pub struct StatusWindow {
@@ -196,8 +236,16 @@ impl StatusWindow {
             control(
                 handle,
                 w!("BUTTON"),
+                w!("Settings"),
+                (167, 97, 108, 31),
+                SETTINGS,
+                WS_TABSTOP,
+            );
+            control(
+                handle,
+                w!("BUTTON"),
                 w!("Exit"),
-                (167, 97, 68, 31),
+                (284, 97, 68, 31),
                 EXIT,
                 WS_TABSTOP,
             );
@@ -304,7 +352,7 @@ unsafe extern "system" fn status_proc(
     lp: LPARAM,
 ) -> LRESULT {
     let id = wp & 0xffff;
-    if message == WM_CLOSE || message == WM_COMMAND && (id == BROWSE || id == EXIT) {
+    if message == WM_CLOSE || message == WM_COMMAND && matches!(id, BROWSE | EXIT | SETTINGS) {
         let command = if message == WM_CLOSE { EXIT } else { id };
         unsafe {
             PostMessageW(

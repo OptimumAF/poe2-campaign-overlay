@@ -5,6 +5,7 @@ rewards.json
 rewards.lock
 overlay-settings.json
 build-link.json
+quest-choices.json
 log-settings.json
 Client.txt
 *.log

@@ -36,8 +36,10 @@ use windows_sys::{
 use crate::{
     build::{self, Build, Link},
     guide::Progress,
+    log_setup::{Status, TRACKING_REQUEST, TRACKING_RESPONSE, TrackingStatus},
     open_pob,
     preferences::{Backdrop, Preferences},
+    quest_choices::{self, QUESTS, QuestPlans, REASON_LIMIT},
     reward_log::Observations,
     rewards::{Checklist, GROUPS},
     storage,
@@ -66,6 +68,13 @@ const CLEAR_BUILD: u16 = 142;
 const OPEN_POB: u16 = 143;
 const EXPORT_PLANNER: u16 = 144;
 const SCREEN_GUIDANCE_BETA: u16 = 145;
+const QUEST_NAV: u16 = 146;
+const QUEST_PICK: u16 = 147;
+const REWARD_PICK: u16 = 148;
+const CHOICE_REASON: u16 = 149;
+const SAVE_CHOICE: u16 = 150;
+const PREVIEW_OVERLAY: u16 = 151;
+const TRACKING_LOG: u16 = 152;
 const REWARD_TIMER: usize = 1;
 const TBM_GETPOS: u32 = WM_USER;
 const CONTENT: u32 = rgb(25, 28, 34);
@@ -84,6 +93,7 @@ enum Section {
     Rewards,
     Overlay,
     Build,
+    Choices,
 }
 
 thread_local! {
@@ -101,7 +111,12 @@ struct Dialog {
     preferences: Preferences,
     reward_fields: [HWND; 3],
     settings_fields: [HWND; 4],
+    tracking_fields: [HWND; 5],
     build_fields: [HWND; 9],
+    quest_fields: [HWND; 4],
+    quest_group: usize,
+    quest_key: Option<String>,
+    quest_status: Option<String>,
     export_control: HWND,
     beta_control: HWND,
     log_path: PathBuf,
@@ -319,7 +334,16 @@ fn open(
             return Err(io::Error::last_os_error());
         }
         if visible {
-            ShowWindow(window, SW_SHOW);
+            SetWindowPos(
+                window,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
+            SetForegroundWindow(window);
             UpdateWindow(window);
         }
         Ok(Some(window))
@@ -360,6 +384,51 @@ impl Dialog {
             "Build Guidance",
             (16, 198, 158, 38),
             BUILD_NAV,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        control(
+            window,
+            w!("BUTTON"),
+            "Quest Choices",
+            (16, 242, 158, 38),
+            QUEST_NAV,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let quest = control(
+            window,
+            w!("COMBOBOX"),
+            "",
+            (222, 213, 496, 255),
+            QUEST_PICK,
+            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        )?;
+        for item in QUESTS {
+            combo_add(quest, item.name);
+        }
+        unsafe { SendMessageW(quest, CB_SETCURSEL, 0, 0) };
+        let reward_choice = control(
+            window,
+            w!("COMBOBOX"),
+            "",
+            (222, 305, 595, 245),
+            REWARD_PICK,
+            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        )?;
+        let reason = control(
+            window,
+            w!("EDIT"),
+            "",
+            (222, 396, 595, 30),
+            CHOICE_REASON,
+            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+        )?;
+        unsafe { SendMessageW(reason, EM_SETLIMITTEXT, REASON_LIMIT, 0) };
+        let save_choice = control(
+            window,
+            w!("BUTTON"),
+            "Save choice",
+            (222, 447, 144, 34),
+            SAVE_CHOICE,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
         let source = control(
@@ -531,6 +600,25 @@ impl Dialog {
             WS_TABSTOP | TBS_NOTICKS,
         )?;
         let percentage = control(window, w!("STATIC"), "", (708, 227, 109, 24), 0, 0)?;
+        let tracking_state = control(window, w!("STATIC"), "", (240, 437, 556, 21), 0, 0)?;
+        let tracking_log = control(
+            window,
+            w!("EDIT"),
+            "",
+            (323, 462, 478, 23),
+            TRACKING_LOG,
+            WS_TABSTOP | WS_BORDER | ES_READONLY as u32 | ES_AUTOHSCROLL as u32,
+        )?;
+        let tracking_zone = control(window, w!("STATIC"), "", (323, 492, 478, 20), 0, 0)?;
+        let tracking_character = control(window, w!("STATIC"), "", (323, 516, 478, 20), 0, 0)?;
+        let launch_preview = control(
+            window,
+            w!("BUTTON"),
+            "Preview overlay",
+            (652, 546, 149, 30),
+            PREVIEW_OVERLAY,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         let status = control(window, w!("STATIC"), "", (222, 606, 595, 32), 0, 0)?;
         unsafe { SendMessageW(slider, TBM_SETRANGEMAX, 1, 100) };
         let surface = unsafe { CreateSolidBrush(CONTENT) };
@@ -559,6 +647,13 @@ impl Dialog {
             page: entry.1,
             reward_fields: [selector, use_character, section],
             settings_fields: [backdrop, pin, slider, percentage],
+            tracking_fields: [
+                tracking_state,
+                tracking_log,
+                tracking_zone,
+                tracking_character,
+                launch_preview,
+            ],
             build_fields: [
                 source,
                 browse,
@@ -570,6 +665,10 @@ impl Dialog {
                 export_control,
                 beta_control,
             ],
+            quest_fields: [quest, reward_choice, reason, save_choice],
+            quest_group: 0,
+            quest_key: None,
+            quest_status: None,
             export_control,
             beta_control,
             log_path,
@@ -583,6 +682,12 @@ impl Dialog {
         };
         dialog.read_observed();
         dialog.reload_names(None);
+        dialog.update_tracking(None);
+        if dialog.page == Section::Overlay {
+            dialog.request_tracking();
+        } else if dialog.page == Section::Choices {
+            dialog.reload_quest_choices();
+        }
         dialog.refresh(None);
         Ok(dialog)
     }
@@ -591,6 +696,10 @@ impl Dialog {
         self.page = page;
         if page == Section::Rewards {
             self.update_observed();
+        } else if page == Section::Overlay {
+            self.request_tracking();
+        } else if page == Section::Choices {
+            self.reload_quest_choices();
         }
         self.refresh(None);
         unsafe { InvalidateRect(self.window, null(), 0) };
@@ -598,6 +707,132 @@ impl Dialog {
         if unsafe { IsWindowVisible(self.window) } != 0 {
             unsafe { SetFocus(first) };
         }
+    }
+
+    fn request_tracking(&self) {
+        let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+        if self.preview || overlay.is_null() {
+            self.update_tracking(None);
+        } else {
+            unsafe { PostMessageW(overlay, TRACKING_REQUEST, self.window as usize, 0) };
+        }
+    }
+
+    fn update_tracking(&self, tracking: Option<&TrackingStatus>) {
+        let message = match tracking.map(|tracking| tracking.state) {
+            Some(Status::Attached) => "Reading the PoE 2 log",
+            Some(Status::Waiting) => "Waiting for PoE 2 · log readable",
+            Some(Status::Missing) => "Game log not found",
+            Some(Status::Unreadable) => "Game log could not be read",
+            None if self.preview => "Preview mode",
+            None => "Campaign Overlay is not running",
+        };
+        let watched = tracking
+            .and_then(|tracking| tracking.log.as_deref())
+            .unwrap_or("—");
+        let last = tracking
+            .and_then(|tracking| tracking.zone.as_deref())
+            .unwrap_or("—");
+        let active = self
+            .checklist
+            .active_name()
+            .unwrap_or("Choose a character in Permanent Rewards");
+        for (control, value) in self.tracking_fields[..4]
+            .iter()
+            .copied()
+            .zip([message, watched, last, active])
+        {
+            if window_text(control) != value {
+                label(control, value);
+            }
+        }
+    }
+
+    fn reload_quest_choices(&mut self) {
+        let quest = &QUESTS[self.quest_group];
+        let [_, options, reason, save] = self.quest_fields;
+        unsafe { SendMessageW(options, CB_RESETCONTENT, 0, 0) };
+        combo_add(options, "No reminder");
+        for option in quest.options {
+            combo_add(options, option.title);
+        }
+        let plan = (|| -> io::Result<_> {
+            let Some(folder) = self.prefs_path.as_deref().and_then(std::path::Path::parent) else {
+                return Ok(None);
+            };
+            self.linked = Link::load(Some(&folder.join("build-link.json")))?;
+            let Some(build) = &self.linked.build else {
+                return Ok(None);
+            };
+            let key = quest_choices::build_key(build)?;
+            let plans = QuestPlans::load(folder)?;
+            let selection = plans.selection(&key, quest).cloned();
+            Ok(Some((key, selection)))
+        })();
+        let selection = match plan {
+            Ok(Some((key, selection))) => {
+                self.quest_key = Some(key);
+                self.quest_status = None;
+                selection
+            }
+            other => {
+                self.quest_key = None;
+                self.quest_status = Some(match other {
+                    Err(error) => format!("Could not load quest choices. {error}"),
+                    _ => "Connect a build in Build Guidance to save quest choices.".into(),
+                });
+                None
+            }
+        };
+        let index = selection
+            .as_ref()
+            .and_then(|selection| {
+                quest
+                    .options
+                    .iter()
+                    .position(|option| option.id == selection.choice)
+            })
+            .map_or(0, |index| index + 1);
+        unsafe {
+            SendMessageW(options, CB_SETCURSEL, index, 0);
+            for control in [options, reason, save] {
+                EnableWindow(control, i32::from(self.quest_key.is_some()));
+            }
+        }
+        label(
+            reason,
+            selection
+                .as_ref()
+                .map_or("", |selection| selection.reason.as_str()),
+        );
+    }
+
+    fn save_quest_choice(&self) -> io::Result<()> {
+        let Some((folder, key)) = self
+            .prefs_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .zip(self.quest_key.as_deref())
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Connect a build first.",
+            ));
+        };
+        let selected = unsafe { SendMessageW(self.quest_fields[1], CB_GETCURSEL, 0, 0) };
+        if selected < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a reward first.",
+            ));
+        }
+        let quest = &QUESTS[self.quest_group];
+        let option = (selected as usize)
+            .checked_sub(1)
+            .and_then(|index| quest.options.get(index));
+        let mut plans = QuestPlans::load(folder)?;
+        plans.set(key, quest, option, &window_text(self.quest_fields[2]));
+        plans.save(folder)
     }
 
     fn show_filtered(&mut self, group: usize, character: &str) -> io::Result<()> {
@@ -614,6 +849,7 @@ impl Dialog {
             Section::Rewards => self.selector,
             Section::Overlay => self.settings_fields[0],
             Section::Build => self.build_fields[0],
+            Section::Choices => self.quest_fields[0],
         }
     }
 
@@ -814,6 +1050,10 @@ impl Dialog {
                 "Build Guidance",
                 "Connect a PoB2 build to guide skill gems, supports, and passives.",
             ),
+            Section::Choices => (
+                "Quest Choices",
+                "Save the reward you want before you reach its quest.",
+            ),
         };
         draw_text(
             dc,
@@ -907,6 +1147,53 @@ impl Dialog {
                 Font::Body,
                 DT_WORDBREAK,
             );
+        } else if self.page == Section::Choices {
+            for (label, top) in [
+                ("Linked build", 123),
+                ("Quest", 184),
+                ("Reward", 278),
+                ("Reason (optional)", 372),
+            ] {
+                draw_text(
+                    dc,
+                    box_at(222, top, 817, top + 22),
+                    label,
+                    BODY,
+                    15,
+                    Font::Label,
+                    DT_SINGLELINE,
+                );
+            }
+            draw_text(
+                dc,
+                box_at(222, 148, 817, 176),
+                self.linked
+                    .build
+                    .as_ref()
+                    .map_or("No build connected", |build| build.name.as_str()),
+                AMBER,
+                17,
+                Font::Label,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            draw_text(
+                dc,
+                box_at(222, 245, 817, 272),
+                QUESTS[self.quest_group].location,
+                MUTED,
+                14,
+                Font::Body,
+                DT_SINGLELINE,
+            );
+            draw_text(
+                dc,
+                box_at(222, 511, 817, 558),
+                "The reminder appears when the game log reports the quest area. Leave the reason blank to use the reward’s default explanation.",
+                MUTED,
+                14,
+                Font::Body,
+                DT_WORDBREAK,
+            );
         } else {
             draw_text(
                 dc,
@@ -945,29 +1232,32 @@ impl Dialog {
                 Font::Body,
                 DT_SINGLELINE,
             );
-            fill(dc, box_at(222, 416, 817, 417), RULE);
+            fill(dc, box_at(222, 402, 817, 588), RULE);
+            fill(dc, box_at(223, 403, 816, 587), CONTENT);
             draw_text(
                 dc,
-                box_at(222, 437, 817, 462),
-                "Keyboard shortcuts",
+                box_at(239, 411, 799, 434),
+                "Tracking status",
                 BODY,
                 16,
                 Font::Label,
                 DT_SINGLELINE,
             );
+            for (label, top) in [("Log", 465), ("Last zone", 491), ("Checklist", 515)] {
+                draw_text(
+                    dc,
+                    box_at(240, top, 321, top + 20),
+                    label,
+                    MUTED,
+                    14,
+                    Font::Body,
+                    DT_SINGLELINE,
+                );
+            }
             draw_text(
                 dc,
-                box_at(222, 470, 817, 497),
-                "[   Previous page         ]   Next page",
-                BODY,
-                15,
-                Font::Body,
-                DT_SINGLELINE,
-            );
-            draw_text(
-                dc,
-                box_at(222, 502, 817, 535),
-                "Shortcuts work while the game or desktop preview has focus.",
+                box_at(240, 553, 649, 578),
+                "[  Previous page       ]  Next page",
                 MUTED,
                 14,
                 Font::Body,
@@ -981,12 +1271,15 @@ impl Dialog {
             REWARDS_NAV => ("Permanent Rewards", self.page == Section::Rewards),
             SETTINGS_NAV => ("Overlay Settings", self.page == Section::Overlay),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
+            QUEST_NAV => ("Quest Choices", self.page == Section::Choices),
             USE_CHARACTER => ("Use character", false),
             BROWSE_BUILD => ("Browse…", false),
             LINK_BUILD => ("Connect build", false),
             OPEN_POB => ("Use open PoB2 build", false),
             EXPORT_PLANNER => ("Add to Build Planner", false),
             CLEAR_BUILD => ("Disconnect build", false),
+            SAVE_CHOICE => ("Save choice", false),
+            PREVIEW_OVERLAY => ("Preview overlay", false),
             _ => return false,
         };
         let action = [
@@ -996,6 +1289,8 @@ impl Dialog {
             CLEAR_BUILD,
             OPEN_POB,
             EXPORT_PLANNER,
+            SAVE_CHOICE,
+            PREVIEW_OVERLAY,
         ]
         .contains(&(item.CtlID as u16));
         let pressed = item.itemState & ODS_SELECTED != 0;
@@ -1091,6 +1386,7 @@ impl Dialog {
                 REWARDS_NAV => Some(Section::Rewards),
                 SETTINGS_NAV => Some(Section::Overlay),
                 BUILD_NAV => Some(Section::Build),
+                QUEST_NAV => Some(Section::Choices),
                 _ => None,
             };
             if let Some(page) = page {
@@ -1100,8 +1396,36 @@ impl Dialog {
             if self.page == Section::Build {
                 return self.configure_build(id);
             }
+            if self.page == Section::Overlay && id == PREVIEW_OVERLAY {
+                let result = std::env::current_exe()
+                    .and_then(|path| std::process::Command::new(path).arg("--preview").spawn());
+                if let Err(error) = result {
+                    label(self.status, &format!("Could not open the preview. {error}"));
+                }
+                return Some(());
+            }
+            if self.page == Section::Choices && id == SAVE_CHOICE {
+                self.quest_status = Some(match self.save_quest_choice() {
+                    Ok(()) => "Choice saved for this build.".into(),
+                    Err(error) => format!("Could not save the choice. {error}"),
+                });
+                self.refresh(None);
+                return Some(());
+            }
         }
         if self.page == Section::Build {
+            return None;
+        }
+        if self.page == Section::Choices {
+            if id == QUEST_PICK && notification == CBN_SELCHANGE {
+                let index = unsafe { SendMessageW(source, CB_GETCURSEL, 0, 0) } as usize;
+                QUESTS.get(index)?;
+                self.quest_group = index;
+                self.reload_quest_choices();
+                self.refresh(None);
+                unsafe { InvalidateRect(self.window, null(), 0) };
+                return Some(());
+            }
             return None;
         }
         if self.page == Section::Overlay {
@@ -1141,11 +1465,14 @@ impl Dialog {
         for handle in self.reward_fields.into_iter().chain([self.header]) {
             set_visible(handle, rewards_visible);
         }
-        for handle in self.settings_fields {
+        for handle in self.settings_fields.into_iter().chain(self.tracking_fields) {
             set_visible(handle, self.page == Section::Overlay);
         }
         for handle in self.build_fields {
             set_visible(handle, self.page == Section::Build);
+        }
+        for handle in self.quest_fields {
+            set_visible(handle, self.page == Section::Choices);
         }
         unsafe {
             EnableWindow(
@@ -1232,6 +1559,10 @@ impl Dialog {
             self.build_status
                 .clone()
                 .unwrap_or_else(|| "Choose a .xml or .build file, or paste an export code.".into())
+        } else if self.page == Section::Choices {
+            self.quest_status
+                .clone()
+                .unwrap_or_else(|| "Choose a reward and save it for this build.".into())
         } else if let Some(error) = error {
             if error.kind() == io::ErrorKind::InvalidInput {
                 error.to_string()
@@ -1295,11 +1626,16 @@ unsafe extern "system" fn window_proc(
         WM_TIMER if wp == REWARD_TIMER => {
             DIALOG.with(|slot| {
                 if let Ok(mut slot) = slot.try_borrow_mut()
-                    && let Some(dialog) = slot
-                        .as_mut()
-                        .filter(|dialog| dialog.page == Section::Rewards)
+                    && let Some(dialog) = slot.as_mut()
                 {
-                    dialog.update_observed();
+                    match dialog.page {
+                        Section::Rewards => dialog.update_observed(),
+                        Section::Overlay => {
+                            dialog.update_observed();
+                            dialog.request_tracking();
+                        }
+                        Section::Build | Section::Choices => {}
+                    }
                 }
             });
             return 0;
@@ -1366,6 +1702,32 @@ unsafe extern "system" fn window_proc(
         }
         WM_COPYDATA if lp != 0 => {
             let data = unsafe { &*(lp as *const COPYDATASTRUCT) };
+            if data.dwData == TRACKING_RESPONSE {
+                let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+                if overlay.is_null()
+                    || wp != overlay as usize
+                    || !(1..=128 * 1024).contains(&data.cbData)
+                    || data.lpData.is_null()
+                {
+                    return 0;
+                }
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize)
+                };
+                if let Ok(tracking) = serde_json::from_slice::<TrackingStatus>(bytes) {
+                    return isize::from(DIALOG.with(|slot| {
+                        slot.try_borrow().ok().is_some_and(|slot| {
+                            slot.as_ref()
+                                .filter(|dialog| dialog.page == Section::Overlay)
+                                .is_some_and(|dialog| {
+                                    dialog.update_tracking(Some(&tracking));
+                                    true
+                                })
+                        })
+                    }));
+                }
+                return 0;
+            }
             let group = data
                 .dwData
                 .checked_sub(FILTER_REWARDS)
@@ -1397,6 +1759,7 @@ unsafe extern "system" fn window_proc(
                     dialog.navigate(match wp {
                         0 => Section::Rewards,
                         2 => Section::Build,
+                        3 => Section::Choices,
                         _ => Section::Overlay,
                     });
                 }
@@ -1560,6 +1923,8 @@ mod tests {
         fs::remove_file(path.with_extension("lock"))?;
         fs::remove_file(path.with_file_name("overlay-settings.json"))?;
         fs::remove_file(path.with_file_name("progress.json"))?;
+        fs::remove_file(path.with_file_name("build-link.json"))?;
+        fs::remove_file(path.with_file_name("quest-choices.json"))?;
         fs::remove_file(path)?;
         fs::remove_dir(dir)
     }
@@ -1648,11 +2013,52 @@ mod tests {
                 unsafe { SendMessageW(window.0, WM_TIMER, REWARD_TIMER, 0) };
                 assert!(window.checked(2));
                 assert!(window_text(window.item(FIRST_ROW + 2)).contains("Detected"));
+                let build = Build {
+                    name: "Fixture route".into(),
+                    skills: Vec::new(),
+                    planner: serde_json::json!({"nodes": [42]}),
+                    tree_version: None,
+                };
+                Link {
+                    build: Some(build),
+                    ..Link::default()
+                }
+                .save(Some(&path.with_file_name("build-link.json")))?;
+                window.click(QUEST_NAV);
+                unsafe { SendMessageW(window.item(REWARD_PICK), CB_SETCURSEL, 1, 0) };
+                label(window.item(CHOICE_REASON), "Fixture charm uptime");
+                window.click(SAVE_CHOICE);
             }
             "restore" => {
                 assert!(!Preferences::load(Some(&prefs))?.pin);
                 assert!(Preferences::load(Some(&prefs))?.backdrop == Backdrop::Dim);
                 assert_eq!(Preferences::load(Some(&prefs))?.transparency, 69);
+                window.click(QUEST_NAV);
+                assert_eq!(
+                    unsafe { SendMessageW(window.item(REWARD_PICK), CB_GETCURSEL, 0, 0) },
+                    1
+                );
+                assert_eq!(
+                    window_text(window.item(CHOICE_REASON)),
+                    "Fixture charm uptime"
+                );
+                window.click(SETTINGS_NAV);
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let dialog = slot.as_ref().unwrap();
+                    dialog.update_tracking(Some(&TrackingStatus {
+                        state: Status::Waiting,
+                        log: Some(r"W:\Fixture Steam\logs\Client.txt".into()),
+                        zone: Some("The Grelwood".into()),
+                    }));
+                    assert_eq!(
+                        window_text(window.item(TRACKING_LOG)),
+                        r"W:\Fixture Steam\logs\Client.txt"
+                    );
+                    assert_eq!(window_text(dialog.tracking_fields[2]), "The Grelwood");
+                    assert_eq!(window_text(dialog.tracking_fields[3]), "Test_Monk");
+                });
+                window.click(REWARDS_NAV);
                 assert_eq!(window_text(window.item(CHARACTER)), "Test_Monk");
                 assert!(!window.checked(0));
                 assert!(window.checked(1));

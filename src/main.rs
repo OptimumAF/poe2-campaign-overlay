@@ -13,6 +13,8 @@ mod open_pob;
 mod passive;
 #[cfg(windows)]
 mod preferences;
+#[cfg(windows)]
+mod quest_choices;
 mod reward_log;
 #[cfg(windows)]
 mod rewards;
@@ -85,12 +87,23 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse()?;
     let log = options.log.or_else(|| {
-        log_setup::configured(options.state.as_deref())
-            .ok()
+        (!options.preview)
+            .then(|| {
+                log_setup::configured(options.state.as_deref())
+                    .ok()
+                    .flatten()
+                    .filter(|path| path.is_file())
+                    .or_else(log_setup::detect)
+            })
             .flatten()
-            .filter(|path| path.is_file())
-            .or_else(log_setup::detect)
     });
+    if options.preview
+        && let Ok(exe) = std::env::current_exe()
+        && let Ok(preferences) =
+            preferences::Preferences::load(Some(&exe.with_file_name("overlay-settings.json")))
+    {
+        preferences.save(None)?;
+    }
     if options.rewards {
         let path = std::env::current_exe()?.with_file_name("rewards.json");
         return Ok(rewards_window::run(path, log.unwrap_or_default())?);

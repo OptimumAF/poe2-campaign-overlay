@@ -38,15 +38,16 @@ use crate::{
     build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
     client_log::{ClientLog, Event, Update, reward_history},
     guide::{Resume, Tracker},
-    log_setup::{self, Status, StatusWindow},
+    log_setup::{self, Status, StatusWindow, TrackingStatus},
     passive::PassivePath,
     preferences::{BracketKeys, Preferences},
+    quest_choices::{self, QuestPlans, Reminder},
     reward_log::Observations,
     rewards, rewards_window, show_rewards_error, storage,
 };
 
 const WIDTH: i32 = 528;
-const MAX_HEIGHT: i32 = 540;
+const MAX_HEIGHT: i32 = 660;
 const HEADER_HEIGHT: i32 = 37;
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 const RESUME_TIME: Duration = Duration::from_secs(12);
@@ -125,6 +126,7 @@ enum HoverTarget {
     Objective(usize),
     Build,
     Review,
+    Pin,
 }
 
 #[derive(Default)]
@@ -133,6 +135,7 @@ struct OverlayDetails {
     review: Option<RewardReview>,
     resume_rect: Option<RECT>,
     review_rect: Option<RECT>,
+    detour_rect: Option<RECT>,
     hint_rect: Option<RECT>,
     hover: Option<(HoverTarget, Instant)>,
     next_hover_refresh: Option<Instant>,
@@ -145,6 +148,8 @@ struct Overlay {
     task_window: HWND,
     status_window: Option<StatusWindow>,
     log: ClientLog,
+    last_detected_zone: Option<String>,
+    reminders: Vec<Reminder>,
     next_log_detection: Instant,
     reward_history: Option<Receiver<io::Result<Observations>>>,
     reward_selection: Option<rewards::Selection>,
@@ -208,6 +213,8 @@ pub fn run(
             task_window: null_mut(),
             status_window: None,
             log,
+            last_detected_zone: None,
+            reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history,
             reward_selection,
@@ -238,7 +245,10 @@ pub fn run(
         let existing = FindWindowW(class, null());
         if !existing.is_null() {
             let status = FindWindowW(w!("CampaignOverlayReadiness"), null());
-            if !preview && !status.is_null() && IsWindowVisible(status) != 0 {
+            if preview {
+                ShowWindow(existing, SW_RESTORE);
+                SetForegroundWindow(existing);
+            } else if !status.is_null() && IsWindowVisible(status) != 0 {
                 ShowWindow(status, SW_RESTORE);
                 SetForegroundWindow(status);
             }
@@ -265,13 +275,18 @@ pub fn run(
         } else {
             w!("Campaign Overlay")
         };
+        let (x, y) = if preview {
+            preview_position()
+        } else {
+            (96, 120)
+        };
         let window = CreateWindowExW(
             ex_style,
             class,
             title,
             WS_POPUP,
-            96,
-            120,
+            x,
+            y,
             WIDTH,
             HEADER_HEIGHT,
             null_mut(),
@@ -302,8 +317,8 @@ pub fn run(
             tasks_class,
             w!("Campaign Overlay Tasks"),
             WS_POPUP,
-            96,
-            120 + HEADER_HEIGHT,
+            x,
+            y + HEADER_HEIGHT,
             WIDTH,
             1,
             window,
@@ -335,8 +350,10 @@ pub fn run(
             return Err(io::Error::last_os_error());
         }
         if preview {
-            ShowWindow(window, SW_SHOW);
-            ShowWindow(tasks, SW_SHOWNOACTIVATE);
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW;
+            SetWindowPos(window, null_mut(), 0, 0, 0, 0, flags);
+            SetWindowPos(tasks, null_mut(), 0, 0, 0, 0, flags | SWP_NOACTIVATE);
+            SetForegroundWindow(window);
         }
         let mut message = MSG::default();
         loop {
@@ -352,6 +369,25 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+fn preview_position() -> (i32, i32) {
+    unsafe {
+        let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+            let bounds = info.rcWork;
+            (
+                bounds.left + ((bounds.right - bounds.left - WIDTH) / 2).max(0),
+                bounds.top,
+            )
+        } else {
+            (96, 120)
+        }
+    }
 }
 
 fn read_reward_history(path: PathBuf) -> Receiver<io::Result<Observations>> {
@@ -397,6 +433,14 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 log_setup::ACTION if wp == log_setup::EXIT => {
                     DestroyWindow(window);
+                    Some(0)
+                }
+                log_setup::ACTION if wp == log_setup::SETTINGS => {
+                    app.show_settings();
+                    Some(0)
+                }
+                log_setup::TRACKING_REQUEST if !app.preview => {
+                    app.tracking_status().reply(window, wp as HWND);
                     Some(0)
                 }
                 WM_INPUT if app.prefs.screen_guidance_beta => {
@@ -526,14 +570,61 @@ impl Overlay {
     }
 
     fn header_control(&self, point: POINT) -> bool {
-        [PREVIOUS, NEXT, LOCK, CLOSE]
+        [PREVIOUS, NEXT, LOCK, CLOSE, self.pin_control()]
             .into_iter()
             .chain(self.header_settings_and_follow())
             .any(|rect| contains(&rect, point))
             || self.info_control(point)
     }
 
+    fn pin_control(&self) -> RECT {
+        let [settings, _] = self.header_settings_and_follow();
+        box_at(settings.left - 33, 6, settings.left - 2, 31)
+    }
+
+    fn change_detour(&mut self) {
+        if !self.tracker.resume_route() {
+            self.tracker.pin_step();
+        }
+        self.details.resume = None;
+        self.details.review = None;
+        self.clear_hover();
+        self.persist();
+        self.dirty = true;
+    }
+
+    fn show_settings(&self) {
+        let path = self
+            .state_path
+            .as_ref()
+            .map(|path| path.with_file_name("rewards.json"));
+        let act = self.tracker.guide.pages[self.tracker.page].act;
+        let group = if (1..=4).contains(&act) {
+            (act - 1) as usize
+        } else {
+            0
+        };
+        if let Err(error) = rewards_window::show_settings(path, group, self.log.path.clone()) {
+            show_rewards_error(&error);
+        }
+    }
+
     fn click_header(&mut self, point: POINT) {
+        if self
+            .details
+            .detour_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+        {
+            if self
+                .tracker
+                .detour_status()
+                .is_some_and(|(_, returning)| !returning)
+            {
+                self.change_detour();
+            }
+            return;
+        }
         if self
             .details
             .resume_rect
@@ -571,20 +662,10 @@ impl Overlay {
         }
         let [settings, follow] = self.header_settings_and_follow();
         let in_control = |rect: &RECT| contains(rect, point);
-        if in_control(&settings) {
-            let path = self
-                .state_path
-                .as_ref()
-                .map(|path| path.with_file_name("rewards.json"));
-            let act = self.tracker.guide.pages[self.tracker.page].act;
-            let group = if (1..=4).contains(&act) {
-                (act - 1) as usize
-            } else {
-                0
-            };
-            if let Err(error) = rewards_window::show_settings(path, group, self.log.path.clone()) {
-                show_rewards_error(&error);
-            }
+        if in_control(&self.pin_control()) {
+            self.change_detour();
+        } else if in_control(&settings) {
+            self.show_settings();
         } else if self.info_control(point) {
             if self.guidance.link.build.is_none() {
                 let path = self
@@ -652,18 +733,9 @@ impl Overlay {
         let foreground = unsafe { GetForegroundWindow() };
         let game = (!self.preview).then(game_window).flatten();
         if !self.preview {
+            let status_value = self.log_status(game.is_some());
             if let Some(status) = &mut self.status_window {
-                status.update(if !self.readable {
-                    if self.log.path.is_file() {
-                        Status::Unreadable
-                    } else {
-                        Status::Missing
-                    }
-                } else if game.is_some() {
-                    Status::Attached
-                } else {
-                    Status::Waiting
-                });
+                status.update(status_value);
             }
             self.place(window, game.filter(|_| self.readable), foreground);
         }
@@ -716,9 +788,40 @@ impl Overlay {
         }
     }
 
+    fn log_status(&self, game_open: bool) -> Status {
+        if !self.readable {
+            if self.log.path.is_file() {
+                Status::Unreadable
+            } else {
+                Status::Missing
+            }
+        } else if game_open {
+            Status::Attached
+        } else {
+            Status::Waiting
+        }
+    }
+
+    fn tracking_status(&self) -> TrackingStatus {
+        let zone = self.last_detected_zone.as_deref().map(|area| {
+            self.tracker.guide.find(area).map_or_else(
+                || area.to_owned(),
+                |index| self.tracker.guide.pages[index].title.clone(),
+            )
+        });
+        TrackingStatus {
+            state: self.log_status(game_window().is_some()),
+            log: (!self.log.path.as_os_str().is_empty())
+                .then(|| self.log.path.display().to_string()),
+            zone,
+        }
+    }
+
     fn update_hover(&mut self, position: Option<POINT>, now: Instant) {
         let target = position.and_then(|point| {
-            if self
+            if contains(&self.pin_control(), point) {
+                Some(HoverTarget::Pin)
+            } else if self
                 .details
                 .review_rect
                 .as_ref()
@@ -752,6 +855,11 @@ impl Overlay {
                 HoverTarget::Objective(index) => self.tracker.objective_explanation(index),
                 HoverTarget::Build => self.guidance.explanation(now, SystemTime::now()),
                 HoverTarget::Review => Some("This count uses your saved checks and rewards confirmed by the game log. Click to open this character’s act checklist.".into()),
+                HoverTarget::Pin => Some(if self.tracker.detour_status().is_some_and(|(_, returning)| !returning) {
+                    "Resume route · Restore the pinned guide step.".into()
+                } else {
+                    "Pin current step · Save this guide page before a detour.".into()
+                }),
             };
             self.details.next_hover_refresh = Some(now + Duration::from_secs(1));
             if self.details.explanation != next {
@@ -799,7 +907,12 @@ impl Overlay {
             .state_path
             .as_ref()
             .map(|path| path.with_file_name("build-link.json"));
+        let mut choice_key = None;
         if let Ok(link) = Link::load(link_path.as_deref()) {
+            choice_key = link
+                .build
+                .as_ref()
+                .and_then(|build| quest_choices::build_key(build).ok());
             let character = link.build.as_ref().map_or("", |_| &link.character);
             self.dirty |= self.tracker.set_linked_character(character);
             if self.prefs.screen_guidance_beta && link != self.guidance.link {
@@ -836,16 +949,22 @@ impl Overlay {
         let before_zone = self.tracker.zone.clone();
         let page = self.tracker.page;
         let readable = self.readable;
-        let mut completed = match self.log.poll() {
-            Ok(update) => {
-                self.readable = true;
-                self.tracker.apply_log(update)
+        let mut completed = false;
+        if !(self.preview && self.log.path.as_os_str().is_empty()) {
+            match self.log.poll() {
+                Ok(update) => {
+                    self.readable = true;
+                    if let Some(area) = update.events.iter().rev().find_map(|event| match event {
+                        Event::Area(area) => Some(area),
+                        _ => None,
+                    }) {
+                        self.last_detected_zone = Some(area.clone());
+                    }
+                    completed = self.tracker.apply_log(update);
+                }
+                Err(_) => self.readable = false,
             }
-            Err(_) => {
-                self.readable = false;
-                false
-            }
-        };
+        }
         if let Some(receiver) = &self.reward_history {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -872,7 +991,28 @@ impl Overlay {
             self.dirty |= self.guidance.clear();
         }
         self.update_notices();
+        let reminders = self.choices_for_zone(choice_key.as_deref());
+        if self.reminders != reminders {
+            self.reminders = reminders;
+            self.dirty = true;
+        }
         self.dirty |= readable != self.readable;
+    }
+
+    fn choices_for_zone(&self, build: Option<&str>) -> Vec<Reminder> {
+        let folder = self.state_path.as_deref().and_then(std::path::Path::parent);
+        if let (true, Some(build), Some(folder), Some(zone)) =
+            (self.readable, build, folder, self.tracker.zone.as_deref())
+            && let Ok(plans) = QuestPlans::load(folder)
+        {
+            return plans.reminders(
+                build,
+                zone,
+                self.tracker.session_character(),
+                self.tracker.detected_rewards(),
+            );
+        }
+        Vec::new()
     }
 
     fn browse_log(&mut self, window: HWND, owner: HWND) {
@@ -898,6 +1038,7 @@ impl Overlay {
     fn set_log(&mut self, path: PathBuf) {
         self.reward_history = Some(read_reward_history(path.clone()));
         self.log = ClientLog::new(path);
+        self.last_detected_zone = None;
         self.tracker.apply_log(Update {
             replay: false,
             events: vec![Event::Login],
@@ -1077,6 +1218,12 @@ impl Overlay {
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
+        let detour = self.tracker.detour_status();
+        self.details.detour_rect = detour.map(|_| {
+            let top = action_end;
+            action_end += 27;
+            box_at(0, top, WIDTH, action_end)
+        });
         self.action_end = action_end;
         self.rows.clear();
         let mut y = self.action_end + 3;
@@ -1087,6 +1234,12 @@ impl Overlay {
                     .push((objective.index, box_at(10, y, WIDTH - 10, y + height)));
                 y += height;
             }
+        }
+        let mut choices = Vec::new();
+        for reminder in &self.reminders {
+            let start = y + 3;
+            y = start + 23 + measure(dc, &reminder.reason, WIDTH - 43).min(35);
+            choices.push((box_at(9, start, WIDTH - 9, y), reminder));
         }
         let guidance_start = y + 5;
         let hint = if self.prefs.screen_guidance_beta && self.details.resume.is_none() {
@@ -1137,8 +1290,10 @@ impl Overlay {
             line,
         );
         let [settings, follow] = self.header_settings_and_follow();
+        let pin = self.pin_control();
         let warning = self.save_failed || !self.readable;
-        let title_right = settings.left - if warning { 31 } else { 4 };
+        let header_right = if self.hover { pin.left } else { WIDTH - 14 };
+        let title_right = header_right - if warning { 30 } else { 4 };
         draw_label(
             dc,
             box_at(166, 4, title_right, 33),
@@ -1183,12 +1338,26 @@ impl Overlay {
                 };
                 draw_label(dc, INFO, "ⓘ", color, 19, Font::Body, line | DT_CENTER);
             }
+            let pin_label = if detour.is_some_and(|(_, returning)| !returning) {
+                "↶"
+            } else {
+                "Pin"
+            };
+            draw_label(
+                dc,
+                pin,
+                pin_label,
+                ACCENT,
+                14,
+                Font::Label,
+                line | DT_CENTER,
+            );
             draw_lock(dc, self.tracker.tasks_locked);
         }
         if warning {
             draw_label(
                 dc,
-                box_at(title_right, 4, settings.left - 4, 33),
+                box_at(title_right, 4, header_right - 4, 33),
                 "⚠",
                 ACCENT,
                 16,
@@ -1247,6 +1416,23 @@ impl Overlay {
                 line | DT_CENTER,
             );
         }
+        if let (Some(rect), Some((location, returning))) = (self.details.detour_rect, detour) {
+            fill(dc, rect, rgb(38, 35, 30));
+            let text = if returning {
+                format!("Return to {location} to resume following")
+            } else {
+                format!("Resume route · {location}")
+            };
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH - 20, rect.bottom),
+                &text,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+        }
         for ((index, rect), objective) in self.rows.iter().zip(self.tracker.objectives()) {
             let done = objective.checked;
             let color = if done {
@@ -1274,6 +1460,32 @@ impl Overlay {
                 color,
                 15,
                 font,
+                DT_WORDBREAK,
+            );
+        }
+        for (rect, reminder) in choices {
+            fill(dc, rect, rgb(32, 35, 41));
+            fill(
+                dc,
+                box_at(rect.left, rect.top, rect.left + 2, rect.bottom),
+                ACCENT,
+            );
+            draw_label(
+                dc,
+                box_at(17, rect.top + 2, WIDTH - 20, rect.top + 22),
+                &reminder.title,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+            draw_label(
+                dc,
+                box_at(17, rect.top + 23, WIDTH - 20, rect.bottom),
+                &reminder.reason,
+                TEXT,
+                14,
+                Font::Body,
                 DT_WORDBREAK,
             );
         }
@@ -1308,7 +1520,15 @@ impl Overlay {
             draw_label(
                 dc,
                 box_at(18, rect.top + 4, WIDTH - 20, rect.top + 25),
-                "Why am I seeing this?",
+                if self
+                    .details
+                    .hover
+                    .is_some_and(|(target, _)| target == HoverTarget::Pin)
+                {
+                    "Detour"
+                } else {
+                    "Why am I seeing this?"
+                },
                 ACCENT,
                 14,
                 Font::Label,
@@ -2172,6 +2392,8 @@ mod tests {
             task_window: null_mut(),
             status_window: None,
             log: ClientLog::new(PathBuf::new()),
+            last_detected_zone: None,
+            reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history: None,
             reward_selection: None,
@@ -2269,8 +2491,9 @@ mod tests {
         };
         assert!(!app.info_control(info));
         assert!(app.header_control(info));
-        assert!(!app.header_control(POINT {
-            x: SETTINGS.left + 1,
+        let pin = app.pin_control();
+        assert!(app.header_control(POINT {
+            x: pin.left + 1,
             y: info.y
         }));
         assert!(
@@ -2280,6 +2503,19 @@ mod tests {
         let was_following = app.tracker.follow;
         app.click_header(info);
         assert_ne!(app.tracker.follow, was_following);
+        app.click_header(POINT {
+            x: pin.left + 1,
+            y: info.y,
+        });
+        app.draw(&surface);
+        let bookmark = app.details.detour_rect.unwrap();
+        app.tracker.manual(1);
+        app.click_header(POINT {
+            x: 60,
+            y: bookmark.top + 6,
+        });
+        assert_eq!(app.tracker.page, 0);
+        assert!(app.tracker.detour_status().is_none());
 
         app.prefs.screen_guidance_beta = true;
         app.guidance.hint = Some(Hint::text("Beta screen result"));
