@@ -36,6 +36,8 @@ mod rewards_window;
 mod spirit_check;
 mod storage;
 #[cfg(windows)]
+mod tool_hub;
+#[cfg(windows)]
 mod waystone_check;
 #[cfg(windows)]
 mod windows;
@@ -47,6 +49,7 @@ use guide::{Guide, Tracker};
 struct Options {
     preview: bool,
     rewards: bool,
+    tools: bool,
     log: Option<PathBuf>,
     route: Option<PathBuf>,
     state: Option<PathBuf>,
@@ -55,12 +58,13 @@ struct Options {
 impl Options {
     fn parse() -> Result<Self, Box<dyn std::error::Error>> {
         let mut args = std::env::args_os().skip(1);
-        let (mut preview, mut rewards) = (false, false);
+        let (mut preview, mut rewards, mut tools) = (false, false, false);
         let (mut log, mut route) = (None, None);
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--preview") => preview = true,
                 Some("--rewards") => rewards = true,
+                Some("--tools") => tools = true,
                 Some("--log") => {
                     log = Some(PathBuf::from(args.next().ok_or("--log needs a path")?))
                 }
@@ -70,11 +74,8 @@ impl Options {
                 _ => return Err(format!("Unrecognized argument: {}", arg.to_string_lossy()).into()),
             }
         }
-        if preview && rewards {
-            return Err(
-                "--rewards opens the saved checklist. Use --preview for a temporary session."
-                    .into(),
-            );
+        if (rewards && tools) || (preview && (rewards || tools)) {
+            return Err("Choose one mode: --preview, --rewards or --tools.".into());
         }
         let state = if preview {
             None
@@ -84,6 +85,7 @@ impl Options {
         Ok(Self {
             preview,
             rewards,
+            tools,
             log,
             route,
             state,
@@ -102,6 +104,7 @@ fn main() {
 #[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse()?;
+    let detached = options.rewards || options.tools;
     let log = options.log.or_else(|| {
         (!options.preview)
             .then(|| {
@@ -113,12 +116,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
             .flatten()
     });
-    if !options.rewards && windows::focus_existing(options.preview) {
+    if !detached && windows::focus_existing(options.preview) {
         return Ok(());
     }
     let root = options.state.as_deref().and_then(std::path::Path::parent);
     let selection = match root {
-        Some(root) if options.rewards => campaign_edition::Config::load(root)?.active,
+        Some(root) if detached => campaign_edition::Config::load(root)?.active,
         Some(root) if options.route.is_none() => match campaign_edition::Config::activate(root) {
             Ok(selection) => selection,
             Err(error) => {
@@ -138,9 +141,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         preferences.save(None)?;
     }
-    if options.rewards {
+    if detached {
         let root = root.ok_or("Could not find the application folder.")?;
-        return Ok(rewards_window::run(
+        let open = if options.tools {
+            rewards_window::run_tools
+        } else {
+            rewards_window::run
+        };
+        return Ok(open(
             profile.file(root, "rewards"),
             log.unwrap_or_default(),
         )?);

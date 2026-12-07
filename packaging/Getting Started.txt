@@ -9,12 +9,16 @@ PoE 2 Campaign Overlay
    Open Permanent Rewards to review or check bonuses for your character.
    A Path of Building build and beta features are optional.
 
+Open Item Tools from Start to look up gear, Waystones, loot filters, or Spirit
+without launching the game. With the campaign HUD running, you can pin one
+result from the tool you are using and clear it from the Item Tools window.
+
 The guide covers Early Access 0.5.5 Acts 1-4. The permanent rewards checklist
 also includes the Early Access Interludes.
 
 To update, close the overlay and install to the same folder. The installer
-keeps progress.json, rewards.json, overlay-settings.json, build-link.json and
-log-settings.json. Uninstall removes the program and shortcuts and leaves your
+keeps progress.json, rewards.json, overlay-settings.json, build-link.json,
+item-tools.json, and log-settings.json. Uninstall removes the program and shortcuts and leaves your
 saved files in that folder. Use a different writable folder for a separate
 portable copy.
 

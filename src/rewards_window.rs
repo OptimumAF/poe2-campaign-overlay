@@ -3,6 +3,7 @@ use std::{
     io,
     path::PathBuf,
     ptr::{null, null_mut},
+    sync::Arc,
 };
 
 use windows_sys::{
@@ -27,7 +28,8 @@ use windows_sys::{
                 TBS_NOTICKS,
             },
             Input::KeyboardAndMouse::{
-                EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_INSERT, VK_MENU, VK_SHIFT,
+                EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_INSERT, VK_MENU, VK_RETURN,
+                VK_SHIFT,
             },
             WindowsAndMessaging::*,
         },
@@ -53,7 +55,10 @@ use crate::{
     reward_log::Observations,
     rewards::{Checklist, GROUPS},
     storage,
-    windows::{Font, active_progress_review, box_at, draw_text, fill, rgb},
+    tool_hub::{self, Pin, Tool},
+    windows::{
+        Font, active_character, active_progress_review, box_at, draw_text, fill, rgb, send_tool_pin,
+    },
 };
 
 #[path = "filter_controls.rs"]
@@ -62,6 +67,9 @@ use filter_controls::FilterControls;
 #[path = "gear_controls.rs"]
 mod gear_controls;
 use gear_controls::CompareControls;
+#[path = "hub_controls.rs"]
+mod hub_controls;
+use hub_controls::{CLEAR_PIN, HubControls, INSPECT_RESULT, OPEN_TOOL, PIN_RESULT, TOOL_DETAILS};
 #[path = "spirit_controls.rs"]
 mod spirit_controls;
 use spirit_controls::SpiritControls;
@@ -155,14 +163,39 @@ enum Section {
     Waystone,
     Filter,
     Spirit,
+    Tools,
 }
 
 impl Section {
+    fn tool(self) -> Option<Tool> {
+        match self {
+            Self::Inspect => Some(Tool::Inspect),
+            Self::Compare => Some(Tool::Compare),
+            Self::Waystone => Some(Tool::Waystone),
+            Self::Filter => Some(Tool::Filter),
+            Self::Spirit => Some(Tool::Spirit),
+            _ => None,
+        }
+    }
+
     fn item_tool(self) -> bool {
-        matches!(
-            self,
-            Self::Inspect | Self::Compare | Self::Waystone | Self::Filter | Self::Spirit
-        )
+        self == Self::Tools || self.tool().is_some()
+    }
+
+    fn has_tool_context(self) -> bool {
+        matches!(self, Self::Tools | Self::Compare | Self::Waystone)
+    }
+}
+
+impl From<Tool> for Section {
+    fn from(tool: Tool) -> Self {
+        match tool {
+            Tool::Inspect => Self::Inspect,
+            Tool::Compare => Self::Compare,
+            Tool::Waystone => Self::Waystone,
+            Tool::Filter => Self::Filter,
+            Tool::Spirit => Self::Spirit,
+        }
     }
 }
 
@@ -193,6 +226,9 @@ struct Dialog {
     waystone: WaystoneControls,
     filter: FilterControls,
     spirit: SpiritControls,
+    hub: HubControls,
+    tool_notice: Option<String>,
+    tool_context: String,
     tool_tabs: [HWND; 5],
     quest_fields: [HWND; 4],
     quest_group: usize,
@@ -596,7 +632,15 @@ impl EditionControls {
 }
 
 pub fn run(path: PathBuf, log_path: PathBuf) -> io::Result<()> {
-    if open(Some(path), true, 0, true, Section::Rewards, log_path, None)?.is_none() {
+    run_page(path, log_path, Section::Rewards)
+}
+
+pub fn run_tools(path: PathBuf, log_path: PathBuf) -> io::Result<()> {
+    run_page(path, log_path, Section::Tools)
+}
+
+fn run_page(path: PathBuf, log_path: PathBuf, page: Section) -> io::Result<()> {
+    if open(Some(path), true, 0, true, page, log_path, None)?.is_none() {
         return Ok(());
     }
     unsafe {
@@ -619,11 +663,22 @@ pub fn route_message(message: &MSG) -> bool {
     let dialog = DIALOG.with(|slot| {
         slot.borrow()
             .as_ref()
-            .map(|dialog| (dialog.window, dialog.page))
+            .map(|dialog| (dialog.window, dialog.page, dialog.hub.is_list(message.hwnd)))
     });
-    let Some((window, section)) = dialog else {
+    let Some((window, section, tool_list)) = dialog else {
         return false;
     };
+    if section == Section::Tools
+        && tool_list
+        && message.message == WM_KEYDOWN
+        && message.wParam == usize::from(VK_RETURN)
+        && unsafe { GetForegroundWindow() == window }
+    {
+        if message.lParam & (1 << 30) == 0 {
+            unsafe { SendMessageW(window, WM_COMMAND, usize::from(OPEN_TOOL), 0) };
+        }
+        return true;
+    }
     if section == Section::Inspect
         && message.message == WM_KEYDOWN
         && unsafe {
@@ -661,8 +716,22 @@ pub fn show_edition(path: Option<PathBuf>, log_path: PathBuf) -> io::Result<()> 
     open(path, false, 0, true, Section::Edition, log_path, None).map(|_| ())
 }
 
-pub fn show_inspect(path: Option<PathBuf>, log_path: PathBuf) -> io::Result<()> {
-    open(path, false, 0, true, Section::Inspect, log_path, None).map(|_| ())
+pub fn show_tools(path: Option<PathBuf>, log_path: PathBuf) -> io::Result<()> {
+    open(path, false, 0, true, Section::Tools, log_path, None).map(|_| ())
+}
+
+fn settings_class(path: Option<&std::path::Path>) -> Vec<u16> {
+    match path {
+        None => wide("CampaignRewardsPreview"),
+        Some(path) => match path.file_name().and_then(|name| name.to_str()) {
+            Some(name) if name != "rewards.json" => wide(&format!("CampaignRewards.{name}")),
+            _ => wide("CampaignRewards"),
+        },
+    }
+}
+
+pub fn is_active_settings_window(path: Option<&std::path::Path>, target: HWND) -> bool {
+    !target.is_null() && target == unsafe { FindWindowW(settings_class(path).as_ptr(), null()) }
 }
 
 pub fn show_filtered(
@@ -706,19 +775,8 @@ fn open(
     filter: Option<(&str, &Observations)>,
 ) -> io::Result<Option<HWND>> {
     let preview = path.is_none();
-    let scoped_class = path
-        .as_deref()
-        .and_then(std::path::Path::file_name)
-        .and_then(|name| name.to_str())
-        .filter(|name| *name != "rewards.json")
-        .map(|name| wide(&format!("CampaignRewards.{name}")));
-    let class = if preview {
-        w!("CampaignRewardsPreview")
-    } else if let Some(class) = &scoped_class {
-        class.as_ptr()
-    } else {
-        w!("CampaignRewards")
-    };
+    let settings_class = settings_class(path.as_deref());
+    let class = settings_class.as_ptr();
     unsafe {
         let existing = FindWindowW(class, null());
         if visible && !existing.is_null() {
@@ -969,6 +1027,12 @@ impl Dialog {
         let inspect = InspectControls::new(window)?;
         let filter = FilterControls::new(window)?;
         let spirit = SpiritControls::new(window)?;
+        let hub = HubControls::new(
+            window,
+            prefs_path
+                .as_ref()
+                .map(|path| path.with_file_name(tool_hub::FILE)),
+        )?;
         let compare = CompareControls::new(window)?;
         let waystone = WaystoneControls::new(
             window,
@@ -1265,6 +1329,9 @@ impl Dialog {
             waystone,
             filter,
             spirit,
+            hub,
+            tool_notice: None,
+            tool_context: String::new(),
             tool_tabs,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_group: 0,
@@ -1294,6 +1361,9 @@ impl Dialog {
             dialog.request_tracking();
         } else if dialog.page == Section::Choices {
             dialog.reload_quest_choices();
+        } else if dialog.page == Section::Tools {
+            dialog.hub.reload();
+            dialog.update_tool_context();
         }
         dialog.refresh(None);
         Ok(dialog)
@@ -1304,6 +1374,16 @@ impl Dialog {
             label(self.craft.review, "");
         }
         self.page = page;
+        self.tool_notice = None;
+        if page == Section::Tools {
+            self.hub.reload();
+        }
+        if let Some(tool) = page.tool() {
+            self.hub.select_tool(tool);
+        }
+        if page.has_tool_context() {
+            self.update_tool_context();
+        }
         if page == Section::Rewards {
             self.update_observed();
         } else if page == Section::Overlay {
@@ -1490,6 +1570,7 @@ impl Dialog {
             Section::Waystone => self.waystone.first(),
             Section::Filter => self.filter.first(),
             Section::Spirit => self.spirit.first(),
+            Section::Tools => self.hub.first(),
         }
     }
 
@@ -1926,15 +2007,21 @@ impl Dialog {
                 "Spirit Check",
                 "Find what keeps a skill from activating in each weapon set.",
             ),
+            Section::Tools => ("Item Tools", "Search by tool or task, or choose a tab."),
         };
         draw_text(
             dc,
-            box_at(222, 28, 817, 64),
+            box_at(
+                222,
+                28,
+                if self.page.tool().is_some() { 467 } else { 817 },
+                64,
+            ),
             title,
             BODY,
             31,
             Font::Title,
-            DT_SINGLELINE,
+            DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         draw_text(
             dc,
@@ -1947,6 +2034,26 @@ impl Dialog {
         );
         fill(dc, box_at(222, 101, 817, 102), RULE);
         fill(dc, box_at(222, 592, 817, 593), RULE);
+        if self.page.has_tool_context() {
+            draw_text(
+                dc,
+                box_at(
+                    222,
+                    if self.page == Section::Tools {
+                        559
+                    } else {
+                        575
+                    },
+                    817,
+                    591,
+                ),
+                &self.tool_context,
+                MUTED,
+                12,
+                Font::Body,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
         if self.page == Section::Rewards {
             draw_text(
                 dc,
@@ -2223,6 +2330,7 @@ impl Dialog {
                 .or_else(|| waystone_controls::button_title(id))
                 .or_else(|| filter_controls::button_title(id))
                 .or_else(|| self.spirit.button_title(id))
+                .or_else(|| self.hub.button_title(id))
             {
                 Some(title) => (title, false),
                 None => return false,
@@ -2255,7 +2363,8 @@ impl Dialog {
             || gear_controls::button_title(item.CtlID as u16).is_some()
             || waystone_controls::button_title(item.CtlID as u16).is_some()
             || filter_controls::button_title(item.CtlID as u16).is_some()
-            || self.spirit.button_title(item.CtlID as u16).is_some();
+            || self.spirit.button_title(item.CtlID as u16).is_some()
+            || self.hub.button_title(item.CtlID as u16).is_some();
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -2353,7 +2462,7 @@ impl Dialog {
                 PROGRESS_NAV => Some(Section::Progress),
                 EDITION_NAV => Some(Section::Edition),
                 CRAFT_NAV => Some(Section::Craft),
-                INSPECT_NAV => Some(Section::Inspect),
+                INSPECT_NAV => Some(Section::Tools),
                 QUEST_NAV => Some(Section::Choices),
                 _ => None,
             };
@@ -2373,6 +2482,27 @@ impl Dialog {
                 if let Some(tab) = tab {
                     self.navigate(tab);
                     return Some(());
+                }
+                match id {
+                    PIN_RESULT if self.page.tool().is_some() => {
+                        let pin = self.pin_for_page()?;
+                        self.send_pin(Some(&pin));
+                        return Some(());
+                    }
+                    CLEAR_PIN => {
+                        self.send_pin(None);
+                        return Some(());
+                    }
+                    INSPECT_RESULT => {
+                        let item = self.tool_source()?;
+                        self.inspect.item.use_snapshot(item);
+                        self.inspect.status =
+                            "Opened the source already loaded in Item Tools.".into();
+                        self.inspect.render();
+                        self.navigate(Section::Inspect);
+                        return Some(());
+                    }
+                    _ => {}
                 }
             }
             if self.page == Section::Build {
@@ -2394,6 +2524,15 @@ impl Dialog {
                 self.refresh(None);
                 return Some(());
             }
+        }
+        if self.page == Section::Tools {
+            if let Some(tool) = self.hub.command(id, notification)? {
+                self.navigate(tool.into());
+            } else {
+                self.tool_notice = None;
+                self.refresh(None);
+            }
+            return Some(());
         }
         if self.page == Section::Build {
             return None;
@@ -2423,26 +2562,31 @@ impl Dialog {
             return self.craft_command(id, notification);
         }
         if self.page == Section::Inspect {
+            self.tool_notice = None;
             return self.inspect_command(id, notification);
         }
         if self.page == Section::Compare {
             self.compare.command(id, notification)?;
+            self.tool_notice = None;
             self.refresh(None);
             return Some(());
         }
         if self.page == Section::Waystone {
             self.waystone.command(id, notification)?;
+            self.tool_notice = None;
             self.refresh(None);
             return Some(());
         }
         if self.page == Section::Filter {
             self.filter
-                .command(id, notification, self.inspect.item.current().as_deref())?;
+                .command(id, notification, self.inspect.item.current())?;
+            self.tool_notice = None;
             self.refresh(None);
             return Some(());
         }
         if self.page == Section::Spirit {
             self.spirit.command(id, notification)?;
+            self.tool_notice = None;
             self.refresh(None);
             return Some(());
         }
@@ -2473,6 +2617,70 @@ impl Dialog {
         let result = self.checklist.toggle(reward.id);
         self.refresh(result.as_ref().err());
         Some(())
+    }
+
+    fn update_tool_context(&mut self) {
+        let character = active_character(self.preview);
+        self.refresh_tool_context(character.as_deref());
+        if character.is_none() && !self.preview {
+            self.request_tracking();
+        }
+    }
+
+    fn refresh_tool_context(&mut self, character: Option<&str>) {
+        let character = character
+            .map(|name| format!("Log character: {name}"))
+            .or_else(|| {
+                self.checklist
+                    .active_name()
+                    .map(|name| format!("Checklist: {name}"))
+            })
+            .unwrap_or_else(|| "Character not selected".into());
+        let league = self
+            .prefs_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .and_then(|root| EditionConfig::load(root).ok())
+            .and_then(|config| config.active)
+            .map(|profile| profile.league)
+            .filter(|league| !league.is_empty());
+        self.tool_context = format!(
+            "{character}   ·   League profile: {}",
+            league.as_deref().unwrap_or("Default")
+        );
+    }
+
+    fn tool_source(&self) -> Option<Arc<ItemSnapshot>> {
+        match self.page {
+            Section::Compare => self.compare.comparison.candidate.current(),
+            Section::Waystone => self.waystone.source_item(),
+            Section::Filter => self.filter.source.clone(),
+            _ => None,
+        }
+    }
+
+    fn pin_for_page(&self) -> Option<Pin> {
+        let tool = self.page.tool()?;
+        let summary = match tool {
+            Tool::Inspect => {
+                let item = self.inspect.item.current()?;
+                format!("{} · {}", item.name.value, item.class.value)
+            }
+            Tool::Compare => self.compare.pin_summary()?,
+            Tool::Waystone => self.waystone.pin_summary()?,
+            Tool::Filter => self.filter.summary.clone()?,
+            Tool::Spirit => self.spirit.pin_summary()?,
+        };
+        Pin::new(tool, &summary)
+    }
+
+    fn send_pin(&mut self, pin: Option<&Pin>) {
+        self.tool_notice = Some(match send_tool_pin(self.preview, self.window, pin) {
+            Ok(()) if pin.is_some() => "Result pinned to the campaign HUD.".into(),
+            Ok(()) => "HUD pin cleared.".into(),
+            Err(error) => error.to_string(),
+        });
+        self.refresh(None);
     }
 
     fn refresh(&self, error: Option<&io::Error>) {
@@ -2506,6 +2714,12 @@ impl Dialog {
             self.inspect.item.current().is_some(),
         );
         self.spirit.show(self.page == Section::Spirit);
+        self.hub.show(
+            self.page == Section::Tools,
+            self.page.tool().is_some(),
+            self.pin_for_page().is_some(),
+            self.tool_source().is_some(),
+        );
         for handle in self.quest_fields {
             set_visible(handle, self.page == Section::Choices);
         }
@@ -2590,7 +2804,15 @@ impl Dialog {
                 unsafe { ShowWindow(row, SW_HIDE) };
             }
         }
-        let text = if self.page == Section::Inspect {
+        let text = if let Some(notice) = &self.tool_notice {
+            notice.clone()
+        } else if self.page == Section::Tools {
+            if self.hub.status.is_empty() {
+                "Pin one result from a tool. Clear it here or from any tool.".into()
+            } else {
+                self.hub.status.clone()
+            }
+        } else if self.page == Section::Inspect {
             self.inspect.status.clone()
         } else if self.page == Section::Compare {
             self.compare.status.clone()
@@ -2733,6 +2955,7 @@ unsafe extern "system" fn window_proc(
                         i32::from(CRAFT_REVIEW),
                         i32::from(INSPECT_FIELDS),
                         i32::from(INSPECT_SOURCE),
+                        i32::from(TOOL_DETAILS),
                         i32::from(gear_controls::COMPARE_PANE),
                         i32::from(waystone_controls::REVIEW),
                         i32::from(waystone_controls::SEARCH_PREVIEW),
@@ -2785,16 +3008,23 @@ unsafe extern "system" fn window_proc(
                     std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize)
                 };
                 if let Ok(tracking) = serde_json::from_slice::<TrackingStatus>(bytes) {
-                    return isize::from(DIALOG.with(|slot| {
-                        slot.try_borrow().ok().is_some_and(|slot| {
-                            slot.as_ref()
-                                .filter(|dialog| dialog.page == Section::Overlay)
-                                .is_some_and(|dialog| {
-                                    dialog.update_tracking(Some(&tracking));
-                                    true
-                                })
-                        })
-                    }));
+                    return DIALOG.with(|slot| {
+                        let Ok(mut slot) = slot.try_borrow_mut() else {
+                            return 0;
+                        };
+                        let Some(dialog) = slot.as_mut() else {
+                            return 0;
+                        };
+                        if dialog.page == Section::Overlay {
+                            dialog.update_tracking(Some(&tracking));
+                        } else if dialog.page.has_tool_context() {
+                            dialog.refresh_tool_context(tracking.character.as_deref());
+                            unsafe { InvalidateRect(window, null(), 0) };
+                        } else {
+                            return 0;
+                        }
+                        1
+                    });
                 }
                 return 0;
             }
@@ -2838,6 +3068,7 @@ unsafe extern "system" fn window_proc(
                         9 => Section::Waystone,
                         10 => Section::Filter,
                         11 => Section::Spirit,
+                        12 => Section::Tools,
                         _ => Section::Overlay,
                     });
                 }
@@ -3012,6 +3243,7 @@ mod tests {
         fs::remove_file(path.with_file_name("build-link.json"))?;
         fs::remove_file(path.with_file_name("quest-choices.json"))?;
         fs::remove_file(path.with_file_name("waystone-profiles.json"))?;
+        fs::remove_file(path.with_file_name(tool_hub::FILE))?;
         fs::remove_file(path)?;
         fs::remove_dir(dir)
     }
@@ -3146,6 +3378,7 @@ mod tests {
                         state: Status::Waiting,
                         log: Some(r"W:\Fixture Steam\logs\Client.txt".into()),
                         zone: Some("The Grelwood".into()),
+                        character: Some("Test_Monk".into()),
                     }));
                     assert_eq!(
                         window_text(window.item(TRACKING_LOG)),
@@ -3257,6 +3490,27 @@ mod tests {
                 assert!(CraftSettings::load(&craft_path)? == prior);
 
                 window.click(INSPECT_NAV);
+                use hub_controls::{FAVORITE_TOOL, FIND_TOOL, TOOL_LIST};
+                label(window.item(FIND_TOOL), "weapon dps");
+                assert_eq!(
+                    unsafe { SendMessageW(window.item(TOOL_LIST), LB_GETCOUNT, 0, 0) },
+                    1
+                );
+                window.click(FAVORITE_TOOL);
+                window.click(OPEN_TOOL);
+                assert_eq!(
+                    window_text(window.item(hub_controls::FAVORITE_TOOL)),
+                    "Remove favorite"
+                );
+                let tool_prefs = path.with_file_name(tool_hub::FILE);
+                let prefs = tool_hub::Preferences::load(Some(&tool_prefs))?;
+                assert!(prefs.favorite(Tool::Compare));
+                assert!(prefs.recent(Tool::Compare));
+                window.click(INSPECT_NAV);
+                label(window.item(FIND_TOOL), "does not exist");
+                assert_eq!(window_text(window.item(TOOL_DETAILS)), "No matching tools.");
+                label(window.item(FIND_TOOL), "");
+                window.click(TOOL_INSPECT_TAB);
                 let reads = std::cell::Cell::new(0);
                 let snapshot = DIALOG.with(|slot| {
                     let mut slot = slot.borrow_mut();
@@ -3279,6 +3533,7 @@ mod tests {
                 );
                 assert!(CraftSettings::load(&craft_path)? == prior);
                 window.click(INSPECT_NAV);
+                window.click(TOOL_INSPECT_TAB);
                 assert!(window_text(window.item(CRAFT_REVIEW)).is_empty());
                 DIALOG.with(|slot| {
                     let current = slot
@@ -3316,6 +3571,18 @@ mod tests {
                     });
                 });
                 assert_eq!(reads.get(), 2);
+                window.click(INSPECT_RESULT);
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let dialog = slot.as_ref().unwrap();
+                    assert!(dialog.page == Section::Inspect);
+                    assert!(Arc::ptr_eq(
+                        &snapshot,
+                        &dialog.inspect.item.current().unwrap()
+                    ));
+                });
+                assert_eq!(reads.get(), 2);
+                window.click(TOOL_COMPARE_TAB);
                 let report = window.item(COMPARE_PANE);
                 assert!(window_text(report).contains("Physical weapon DPS  ·  25.00 → Unknown"));
                 assert!(

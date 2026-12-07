@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Arc};
 
 use super::*;
 use crate::loot_filter::{self, EMPTY_FACTS, FACT_LIMIT, Facts, Filter};
@@ -28,6 +28,8 @@ pub(super) fn button_title(id: u16) -> Option<&'static str> {
 pub(super) struct FilterControls {
     pub(super) status: String,
     selection: Option<PathBuf>,
+    pub(super) source: Option<Arc<ItemSnapshot>>,
+    pub(super) summary: Option<String>,
     window: HWND,
     buttons: [HWND; BUTTONS.len()],
     path: HWND,
@@ -89,6 +91,8 @@ impl FilterControls {
         Ok(Self {
             status: "Use values from when the item was on the ground.".into(),
             selection: None,
+            source: None,
+            summary: None,
             window,
             buttons,
             path,
@@ -122,11 +126,13 @@ impl FilterControls {
         self.trace();
     }
 
-    fn use_item(&mut self, item: &ItemSnapshot) {
+    fn use_item(&mut self, item: Arc<ItemSnapshot>) {
         label(
             self.facts,
-            &loot_filter::facts_from_copy(item).replace('\n', "\r\n"),
+            &loot_filter::facts_from_copy(&item).replace('\n', "\r\n"),
         );
+        self.source = Some(item);
+        self.summary = None;
         self.status =
             "Copied details loaded. Confirm the drop facts and enter the area level.".into();
         label(
@@ -136,6 +142,7 @@ impl FilterControls {
     }
 
     fn trace(&mut self) {
+        self.summary = None;
         let Some(path) = &self.selection else { return };
         let facts = match Facts::parse(&window_text(self.facts)) {
             Ok(facts) => facts,
@@ -148,6 +155,7 @@ impl FilterControls {
         match Filter::load(path) {
             Ok(filter) => {
                 let report = filter.trace(&facts);
+                self.summary = report.lines().next().map(ToOwned::to_owned);
                 label(self.report, &report.replace('\n', "\r\n"));
                 self.status = "Checked the selected filter and its available local imports.".into();
             }
@@ -162,10 +170,11 @@ impl FilterControls {
         &mut self,
         id: u16,
         notification: u32,
-        inspected: Option<&ItemSnapshot>,
+        inspected: Option<Arc<ItemSnapshot>>,
     ) -> Option<()> {
         match (id, notification) {
             (FACTS, EN_CHANGE) => {
+                self.summary = None;
                 self.status = "Select Trace filter to check these facts.".into();
                 label(self.report, "Drop facts changed.");
             }
@@ -179,7 +188,7 @@ impl FilterControls {
                 match item.inspect_once(|| ItemClipboard::open(self.window)?.unicode_text()) {
                     Ok(()) => {
                         let snapshot = item.current()?;
-                        self.use_item(&snapshot);
+                        self.use_item(snapshot);
                     }
                     Err(error) => self.status = error.to_string(),
                 }

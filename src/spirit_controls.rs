@@ -99,6 +99,21 @@ impl SpiritControls {
         self.set
     }
 
+    pub(super) fn pin_summary(&self) -> Option<String> {
+        let report = window_text(self.breakdown);
+        let headroom = report
+            .lines()
+            .find_map(|line| line.strip_prefix("Headroom after this skill · "))?
+            .parse::<i64>()
+            .ok()?;
+        let sets = ["I", "II"];
+        let mention = report.lines().nth(1)?;
+        Some(format!(
+            "Weapon set {} · {mention} · {headroom} Spirit left",
+            sets[self.active_set]
+        ))
+    }
+
     pub(super) fn show(&self, visible: bool) {
         for handle in self.headings.into_iter().chain([
             self.set,

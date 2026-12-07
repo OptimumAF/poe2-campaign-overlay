@@ -13,6 +13,7 @@ overlay-settings.json
 build-link.json
 quest-choices.json
 waystone-profiles.json
+item-tools.json
 log-settings.json
 Client.txt
 *.log

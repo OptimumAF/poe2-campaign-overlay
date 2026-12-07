@@ -36,4 +36,5 @@ Source: "{#Stage}\BUILD-INFO.txt"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\PoE 2 Campaign Overlay\Campaign Overlay"; Filename: "{app}\Campaign Overlay.exe"; WorkingDir: "{app}"
 Name: "{userprograms}\PoE 2 Campaign Overlay\Permanent Rewards"; Filename: "{app}\Campaign Overlay.exe"; Parameters: "--rewards"; WorkingDir: "{app}"
+Name: "{userprograms}\PoE 2 Campaign Overlay\Item Tools"; Filename: "{app}\Campaign Overlay.exe"; Parameters: "--tools"; WorkingDir: "{app}"
 Name: "{userprograms}\PoE 2 Campaign Overlay\Getting Started"; Filename: "{app}\Getting Started.txt"; WorkingDir: "{app}"

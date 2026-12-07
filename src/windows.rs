@@ -15,7 +15,9 @@ use windows_sys::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::*,
-        System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
+        System::{
+            Com::CoTaskMemFree, DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW,
+        },
         UI::{
             Input::{
                 GetRawInputData, HRAWINPUT,
@@ -45,10 +47,12 @@ use crate::{
     quest_choices::{self, QuestPlans, Reminder},
     reward_log::Observations,
     rewards, rewards_window, show_rewards_error, storage,
+    tool_hub::{self, Pin},
 };
 
 const WIDTH: i32 = 528;
-const MAX_HEIGHT: i32 = 660;
+const PIN_HEIGHT: i32 = 27;
+const MAX_HEIGHT: i32 = 660 + PIN_HEIGHT;
 const HEADER_HEIGHT: i32 = 37;
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 const RESUME_TIME: Duration = Duration::from_secs(12);
@@ -147,6 +151,9 @@ struct Overlay {
     tracker: Tracker,
     guidance: Guidance,
     task_window: HWND,
+    pin_window: HWND,
+    pin: Option<Pin>,
+    body_end: i32,
     status_window: Option<StatusWindow>,
     log: ClientLog,
     last_detected_zone: Option<String>,
@@ -192,6 +199,54 @@ pub fn active_progress_review(preview: bool) -> Option<String> {
             .filter(|overlay| overlay.preview == preview)?;
         Some(overlay.tracker.progress_review())
     })
+}
+
+pub fn active_character(preview: bool) -> Option<String> {
+    OVERLAY.with(|state| {
+        let state = state.try_borrow().ok()?;
+        let overlay = state
+            .as_ref()
+            .filter(|overlay| overlay.preview == preview)?;
+        overlay.tracker.logged_character().map(ToOwned::to_owned)
+    })
+}
+
+pub fn send_tool_pin(preview: bool, sender: HWND, pin: Option<&Pin>) -> io::Result<()> {
+    let class = if preview {
+        w!("CampaignOverlayPreview")
+    } else {
+        w!("CampaignOverlay")
+    };
+    let target = unsafe { FindWindowW(class, null()) };
+    if target.is_null() {
+        return Err(io::Error::other(
+            "Open the campaign HUD to pin or clear a result.",
+        ));
+    }
+    let bytes = serde_json::to_vec(&pin)?;
+    let data = COPYDATASTRUCT {
+        dwData: tool_hub::PIN_MESSAGE,
+        cbData: bytes.len() as u32,
+        lpData: bytes.as_ptr().cast_mut().cast(),
+    };
+    let mut accepted = 0;
+    let delivered = unsafe {
+        SendMessageTimeoutW(
+            target,
+            WM_COPYDATA,
+            sender as WPARAM,
+            &data as *const _ as LPARAM,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            400,
+            &mut accepted,
+        )
+    };
+    if delivered == 0 || accepted == 0 {
+        return Err(io::Error::other(
+            "The campaign HUD did not accept the pin. Try again.",
+        ));
+    }
+    Ok(())
 }
 
 pub fn focus_existing(preview: bool) -> bool {
@@ -258,6 +313,9 @@ pub fn run(
                 ..Guidance::default()
             },
             task_window: null_mut(),
+            pin_window: null_mut(),
+            pin: None,
+            body_end: HEADER_HEIGHT,
             status_window: None,
             log,
             last_detected_zone: None,
@@ -501,7 +559,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     let show = if wp == log_setup::EDITION {
                         rewards_window::show_edition
                     } else {
-                        rewards_window::show_inspect
+                        rewards_window::show_tools
                     };
                     if let Err(error) = show(path, app.log.path.clone()) {
                         show_rewards_error(&error);
@@ -513,8 +571,28 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     Some(0)
                 }
                 log_setup::TRACKING_REQUEST if !app.preview => {
-                    app.tracking_status().reply(window, wp as HWND);
+                    let path = app
+                        .state_path
+                        .as_deref()
+                        .map(|path| paired_file(path, "rewards"));
+                    if rewards_window::is_active_settings_window(path.as_deref(), wp as HWND) {
+                        app.tracking_status().reply(window, wp as HWND);
+                    }
                     Some(0)
+                }
+                WM_COPYDATA if lp != 0 => {
+                    let data = &*(lp as *const COPYDATASTRUCT);
+                    let length = data.cbData as usize;
+                    if data.dwData != tool_hub::PIN_MESSAGE
+                        || data.lpData.is_null()
+                        || !(1..=tool_hub::MAX_PIN_BYTES).contains(&length)
+                    {
+                        return Some(0);
+                    }
+                    let bytes = std::slice::from_raw_parts(data.lpData.cast::<u8>(), length);
+                    let result =
+                        tool_hub::read_pin(bytes).is_some_and(|pin| app.set_tool_pin(window, pin));
+                    Some(LRESULT::from(result))
                 }
                 WM_INPUT if app.prefs.screen_guidance_beta => {
                     match guidance_input(lp) {
@@ -582,6 +660,7 @@ unsafe extern "system" fn task_window_proc(
             OVERLAY.with(|slot| {
                 if let Ok(mut state) = slot.try_borrow_mut()
                     && let Some(app) = state.as_mut()
+                    && window == app.task_window
                 {
                     let mut point = coord(lp);
                     point.y += app.action_end;
@@ -634,6 +713,36 @@ fn set_task_lock(window: HWND, locked: bool) -> bool {
 }
 
 impl Overlay {
+    fn set_tool_pin(&mut self, header: HWND, pin: Option<Pin>) -> bool {
+        if self.pin == pin {
+            return true;
+        }
+        if pin.is_some() && self.pin_window.is_null() {
+            self.pin_window = unsafe {
+                CreateWindowExW(
+                    task_style(self.preview, true),
+                    w!("CampaignOverlayTasks"),
+                    w!("Campaign Overlay Pinned Tool Result"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    WIDTH,
+                    PIN_HEIGHT,
+                    header,
+                    null_mut(),
+                    GetModuleHandleW(null()),
+                    null(),
+                )
+            };
+            if self.pin_window.is_null() {
+                return false;
+            }
+        }
+        self.pin = pin;
+        self.dirty = true;
+        true
+    }
+
     fn header_settings_and_follow(&self) -> [RECT; 2] {
         if self.prefs.screen_guidance_beta {
             [SETTINGS, FOLLOW]
@@ -887,6 +996,7 @@ impl Overlay {
             log: (!self.log.path.as_os_str().is_empty())
                 .then(|| self.log.path.display().to_string()),
             zone,
+            character: self.tracker.logged_character().map(ToOwned::to_owned),
         }
     }
 
@@ -1191,6 +1301,9 @@ impl Overlay {
             if self.anchor.take().is_some() {
                 unsafe {
                     ShowWindow(self.task_window, SW_HIDE);
+                    if !self.pin_window.is_null() {
+                        ShowWindow(self.pin_window, SW_HIDE);
+                    }
                     ShowWindow(window, SW_HIDE);
                 }
             }
@@ -1239,6 +1352,17 @@ impl Overlay {
                     0,
                     flags,
                 );
+                if !self.pin_window.is_null() && self.pin.is_some() {
+                    SetWindowPos(
+                        self.pin_window,
+                        null_mut(),
+                        rect.left,
+                        rect.top + self.body_end,
+                        0,
+                        0,
+                        flags,
+                    );
+                }
             }
         }
     }
@@ -1251,8 +1375,16 @@ impl Overlay {
         surface.display(
             self.task_window,
             self.action_end,
-            self.height - self.action_end,
+            self.body_end - self.action_end,
         )?;
+        if self.pin.is_some() {
+            surface.display(self.pin_window, self.body_end, PIN_HEIGHT)?;
+            if unsafe { IsWindowVisible(window) } != 0 {
+                unsafe { ShowWindow(self.pin_window, SW_SHOWNOACTIVATE) };
+            }
+        } else if !self.pin_window.is_null() {
+            unsafe { ShowWindow(self.pin_window, SW_HIDE) };
+        }
         self.position_tasks(window, false);
         self.dirty = false;
         Ok(())
@@ -1356,7 +1488,8 @@ impl Overlay {
                 (bounds, notice)
             })
             .collect::<Vec<_>>();
-        self.height = y + 6;
+        self.body_end = y + 6;
+        self.height = self.body_end + if self.pin.is_some() { PIN_HEIGHT } else { 0 };
         debug_assert!(self.height <= MAX_HEIGHT);
         fill(dc, box_at(0, 0, WIDTH, self.height), MASK);
         let (label, count) = if self.tracker.atlas() {
@@ -1475,6 +1608,22 @@ impl Overlay {
         }
         for (bounds, notice) in coverage {
             draw_label(dc, bounds, notice, MUTED, 12, Font::Body, line);
+        }
+        if let Some(pin) = &self.pin {
+            fill(
+                dc,
+                box_at(0, self.body_end, WIDTH, self.body_end + 1),
+                rgb(66, 62, 56),
+            );
+            draw_label(
+                dc,
+                box_at(16, self.body_end + 1, WIDTH - 16, self.height),
+                &pin.line(),
+                TEXT,
+                14,
+                Font::Body,
+                line,
+            );
         }
         if let (Some(rect), Some(notice)) = (self.details.resume_rect, &self.details.resume) {
             fill(dc, rect, rgb(26, 30, 36));
@@ -2501,6 +2650,9 @@ mod tests {
             tracker: Tracker::new(Guide::load(None).unwrap(), None),
             guidance: Guidance::default(),
             task_window: null_mut(),
+            pin_window: null_mut(),
+            pin: None,
+            body_end: HEADER_HEIGHT,
             status_window: None,
             log: ClientLog::new(PathBuf::new()),
             last_detected_zone: None,

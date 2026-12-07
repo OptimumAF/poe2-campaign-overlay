@@ -155,15 +155,12 @@ pub struct TrackingStatus {
     pub state: Status,
     pub log: Option<String>,
     pub zone: Option<String>,
+    pub character: Option<String>,
 }
 
 impl TrackingStatus {
     pub fn reply(&self, sender: HWND, target: HWND) {
-        // Reply only to the active settings window and never block the overlay
-        // indefinitely if a separate settings process is busy.
-        if target.is_null() || target != unsafe { FindWindowW(w!("CampaignRewards"), null()) } {
-            return;
-        }
+        // Bound the wait when a separate settings process is busy.
         if let Ok(bytes) = serde_json::to_vec(self) {
             let data = COPYDATASTRUCT {
                 dwData: TRACKING_RESPONSE,

@@ -339,6 +339,21 @@ impl CompareControls {
         }
         label(self.pane, &report.replace('\n', "\r\n"));
     }
+
+    pub(super) fn pin_summary(&self) -> Option<String> {
+        let (set, source, slot) = self.selected_scope;
+        let baseline = self.comparison.sets[set][source].baseline[slot].current()?;
+        let candidate = self.comparison.candidate.current()?;
+        let comparison = format!("{} vs {}", candidate.name.value, baseline.name.value);
+        let report = window_text(self.pane);
+        let delta = report
+            .lines()
+            .find(|line| line.starts_with("Physical weapon DPS"));
+        Some(match delta {
+            Some(delta) => format!("{delta} · {comparison}"),
+            None => format!("{} · {comparison}", gear_compare::SETS[set]),
+        })
+    }
 }
 
 fn selected(control: HWND) -> usize {

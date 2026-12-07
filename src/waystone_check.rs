@@ -380,6 +380,12 @@ impl Items {
         !self.tablets.is_empty()
     }
 
+    pub fn source_item(&self) -> Option<Arc<ItemSnapshot>> {
+        self.waystone
+            .clone()
+            .or_else(|| self.tablets.last().cloned())
+    }
+
     pub fn remove_last(&mut self) {
         self.tablets.pop();
     }

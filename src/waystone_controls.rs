@@ -156,6 +156,17 @@ impl WaystoneControls {
         self.buttons[0]
     }
 
+    pub(super) fn source_item(&self) -> Option<Arc<ItemSnapshot>> {
+        self.items.source_item()
+    }
+
+    pub(super) fn pin_summary(&self) -> Option<String> {
+        self.active_rules.as_ref()?;
+        let item = self.items.source_item()?;
+        let report = window_text(self.review);
+        Some(format!("{} · {}", report.lines().next()?, item.name.value))
+    }
+
     pub(super) fn show(&self, visible: bool) {
         for handle in self.headings.into_iter().chain(self.buttons).chain([
             self.profile_list,
