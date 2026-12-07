@@ -10,8 +10,10 @@ try {
     }
     $commit = git rev-parse HEAD
     if ($LASTEXITCODE -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Git commit unavailable.' }
-    $compilerVersion = (Get-Item -LiteralPath $Compiler).VersionInfo.FileVersion
-    if ($compilerVersion -notmatch '^6\.7\.3(?:\.|$)') { throw 'Use Inno Setup 6.7.3.' }
+    $compilerVersion = '6.7.3'
+    if ((Get-AuthenticodeSignature -LiteralPath $Compiler).Status -ne 'Valid') {
+        throw 'The Inno Setup compiler signature did not validate.'
+    }
 
     $build = Join-Path $root '.build'
     $temp = if ($env:GITHUB_ACTIONS -eq 'true' -or -not $env:TEMP) { Join-Path $build 'temp' } else { $env:TEMP }
@@ -64,8 +66,13 @@ try {
             Add-Content -LiteralPath $notices -Value @('', $license.Name, (Get-Content -LiteralPath $license.FullName -Raw))
         }
     }
-    & $Compiler "/DVersion=$version" "/DStage=$stage" "/DOutputDir=$out" (Join-Path $PSScriptRoot 'overlay.iss')
-    if ($LASTEXITCODE) { throw 'Inno Setup compilation failed.' }
+    $compilerOutput = @(& $Compiler "/DVersion=$version" "/DStage=$stage" "/DOutputDir=$out" (Join-Path $PSScriptRoot 'overlay.iss'))
+    $compilerExit = $LASTEXITCODE
+    $compilerOutput | Write-Host
+    if ($compilerExit) { throw 'Inno Setup compilation failed.' }
+    if (-not ($compilerOutput -match ('Compiler engine version: Inno Setup ' + [regex]::Escape($compilerVersion) + '\b'))) {
+        throw 'Expected the pinned Inno Setup compiler engine.'
+    }
 
     $stem = "PoE2-Campaign-Overlay-v$version-Windows-x64"
     $setup = Join-Path $out "$stem-Setup.exe"

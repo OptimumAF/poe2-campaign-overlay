@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Assets,
-    [Parameter(Mandatory)][string]$Report
+    [Parameter(Mandatory)][string]$Report,
+    [switch]$CurrentProfile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,10 +34,16 @@ function Run([string]$Path, [string[]]$Arguments) {
 try {
     $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     Require (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'The test account needs to be a standard user.'
-    Require (($env:USERNAME -like 'OverlayQA*') -and (-not (Test-Path (Join-Path $env:USERPROFILE '.cargo'))) -and (-not (Test-Path (Join-Path $env:USERPROFILE '.rustup')))) 'Expected a fresh user profile without Rust.'
+    if (-not $CurrentProfile) {
+        Require (($env:USERNAME -like 'OverlayQA*') -and (-not (Test-Path (Join-Path $env:USERPROFILE '.cargo'))) -and (-not (Test-Path (Join-Path $env:USERPROFILE '.rustup')))) 'Expected a fresh user profile without Rust.'
+    }
     Require (-not (Get-Command rustc,git -ErrorAction SilentlyContinue)) 'Developer tools are visible on the player PATH.'
     Require (-not (Test-Path (Join-Path $Assets 'Cargo.toml'))) 'The verification directory contains a source checkout.'
-    Record 'Fresh standard Windows profile. Installer and fixture access only. Rust and Git absent from PATH.'
+    if ($CurrentProfile) {
+        Record 'Existing standard Windows profile. Rust and Git absent from the test PATH. This does not qualify as a fresh-profile test.'
+    } else {
+        Record 'Fresh standard Windows profile. Installer and fixture access only. Rust and Git absent from PATH.'
+    }
 
     $installers = @(Get-ChildItem -LiteralPath $Assets -Filter '*-Setup.exe')
     Require ($installers.Count -eq 1) 'Expected exactly one released installer.'
@@ -114,7 +121,9 @@ public static class TestWindow {
 }
 '@
 
-    $custom = Join-Path $env:LOCALAPPDATA 'Game Drive Fixture\Campaign Overlay'
+    $registryPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{52D60D2C-BDAC-4B17-9ED1-4B7F859307E1}_is1'
+    Require (-not (Test-Path $registryPath)) 'A registered install already exists in this profile.'
+    $custom = Join-Path $Assets 'Game Drive Fixture\Campaign Overlay'
     Run $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="{0}"' -f $custom))
     $exe = Join-Path $custom 'Campaign Overlay.exe'
     Require ((Get-FileHash -LiteralPath $exe).Hash -eq (Get-FileHash -LiteralPath $portableExe).Hash) 'Installer executable differs from the portable executable.'
@@ -125,7 +134,15 @@ public static class TestWindow {
     $menu = Join-Path $programs 'PoE 2 Campaign Overlay'
     $shortcut = Join-Path $menu 'Campaign Overlay.lnk'
     Require (Test-Path -LiteralPath $shortcut) 'The per-user Start menu shortcut is missing.'
-    Require ($null -ne (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{52D60D2C-BDAC-4B17-9ED1-4B7F859307E1}_is1' -ErrorAction SilentlyContinue)) 'The per-user Apps entry is missing.'
+    Require (Test-Path $registryPath) 'The per-user Apps entry is missing.'
+    if ($CurrentProfile) {
+        # The regular account may have a real Steam library. Point the test
+        # shortcut at a missing fixture before launching it from Start.
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+        Require ($link.TargetPath -ieq $exe) 'The Start shortcut points outside the test install.'
+        $link.Arguments = '--log "{0}"' -f (Join-Path $Assets 'missing\Client.txt')
+        $link.Save()
+    }
     Record 'Installer and portable checksums match. Installer used a custom path and created the user-specific entry and Start menu link.'
 
     Start-Process -FilePath $shortcut
@@ -190,7 +207,7 @@ public static class TestWindow {
     foreach ($hash in $before) { Require ((Get-FileHash -LiteralPath $hash.Path).Hash -eq $hash.Hash) 'Uninstall altered player data.' }
     Record 'In-place update remembered the custom folder. Uninstall removed program and shortcut and kept saves.'
 
-    $legacy = (New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Legacy Games Fixture\Campaign Overlay')).FullName
+    $legacy = (New-Item -ItemType Directory -Path (Join-Path $Assets 'Legacy Games Fixture\Campaign Overlay')).FullName
     Copy-Item -LiteralPath $portableExe -Destination (Join-Path $legacy 'Campaign Overlay.exe')
     '{"area":"g1_4","follow":false,"tasks_locked":true}' | Set-Content -LiteralPath (Join-Path $legacy 'progress.json') -Encoding ascii
     '{"active":"example_monk","characters":{"example_monk":{"name":"Example_Monk","claimed":["crowbell"]}}}' | Set-Content -LiteralPath (Join-Path $legacy 'rewards.json') -Encoding ascii
@@ -205,6 +222,9 @@ public static class TestWindow {
     Require ([TestWindow]::Value([TestWindow]::GetDlgItem($legacyDialog, 121), 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1) 'Legacy manual reward was not loaded.'
     [void][TestWindow]::Post($legacyDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     Require ($legacyApp.WaitForExit(8000)) 'Legacy checklist did not close.'
+    $legacyUninstaller = (Get-ChildItem -LiteralPath $legacy -Filter 'unins*.exe').FullName
+    Run $legacyUninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
+    Require (-not (Test-Path $registryPath)) 'Test uninstall did not remove its Apps registration.'
     Record 'Legacy unmanaged install with saves beside the executable upgraded in place and read the prior character and check.'
     Record 'PACKAGE SMOKE PASSED. The campaign data was a fixture. No live game client was used.'
     exit 0
