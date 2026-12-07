@@ -5,6 +5,9 @@ mod build;
 mod build_screen;
 mod campaign_edition;
 mod client_log;
+mod craft_check;
+#[cfg(windows)]
+mod craft_window;
 mod guide;
 mod guide_progress;
 #[cfg(windows)]

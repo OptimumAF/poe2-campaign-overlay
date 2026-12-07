@@ -8,6 +8,7 @@ rewards.lock
 rewards.*.lock
 campaign-edition.json
 campaign-edition.lock
+craft-check.json
 overlay-settings.json
 build-link.json
 log-settings.json

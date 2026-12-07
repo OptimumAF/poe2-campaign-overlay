@@ -39,6 +39,7 @@ use crate::{
         Config as EditionConfig, Edition, Selection as EditionSelection, Start, is_full_release,
         paired_file,
     },
+    craft_check::{ResultText as CraftResult, SAMPLE as CRAFT_SAMPLE, Settings as CraftSettings},
     guide::{Guide, Tracker},
     guide_progress::Progress,
     open_pob,
@@ -81,6 +82,14 @@ const EDITION_START: u16 = 152;
 const EDITION_PREVIEW: u16 = 153;
 const EDITION_SAVE: u16 = 154;
 const EDITION_REVIEW: u16 = 155;
+const CRAFT_NAV: u16 = 156;
+const CRAFT_NAME: u16 = 157;
+const CRAFT_REGEX: u16 = 158;
+const CRAFT_ENABLE: u16 = 159;
+const CRAFT_CONFETTI: u16 = 160;
+const CRAFT_PREVIEW: u16 = 161;
+const CRAFT_SAVE: u16 = 162;
+const CRAFT_REVIEW: u16 = 163;
 const REWARD_TIMER: usize = 1;
 const TBM_GETPOS: u32 = WM_USER;
 const CONTENT: u32 = rgb(25, 28, 34);
@@ -101,6 +110,7 @@ enum Section {
     Build,
     Progress,
     Edition,
+    Craft,
 }
 
 thread_local! {
@@ -123,6 +133,7 @@ struct Dialog {
     build_fields: [HWND; 9],
     progress_report: HWND,
     edition: EditionControls,
+    craft: CraftControls,
     export_control: HWND,
     beta_control: HWND,
     log_path: PathBuf,
@@ -145,6 +156,138 @@ struct EditionControls {
     save: HWND,
     review: HWND,
     previewed: Option<(EditionSelection, String)>,
+}
+
+struct CraftControls {
+    name: HWND,
+    pattern: HWND,
+    enabled: HWND,
+    confetti: HWND,
+    preview: HWND,
+    save: HWND,
+    review: HWND,
+}
+
+impl CraftControls {
+    fn new(window: HWND) -> io::Result<Self> {
+        let edit = |id, bounds| {
+            control(
+                window,
+                w!("EDIT"),
+                "",
+                bounds,
+                id,
+                WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+            )
+        };
+        let button = |id, title, bounds, style| {
+            control(
+                window,
+                w!("BUTTON"),
+                title,
+                bounds,
+                id,
+                WS_TABSTOP | style as u32,
+            )
+        };
+        let name = edit(CRAFT_NAME, (222, 143, 320, 28))?;
+        let pattern = edit(CRAFT_REGEX, (222, 207, 595, 28))?;
+        let enabled = button(
+            CRAFT_ENABLE,
+            "Enable in-game hotkeys",
+            (222, 275, 282, 28),
+            BS_AUTOCHECKBOX,
+        )?;
+        let confetti = button(
+            CRAFT_CONFETTI,
+            "Play confetti on a match",
+            (530, 275, 287, 28),
+            BS_AUTOCHECKBOX,
+        )?;
+        let preview = button(
+            CRAFT_PREVIEW,
+            "Preview sample",
+            (222, 324, 151, 32),
+            BS_OWNERDRAW,
+        )?;
+        let save = button(CRAFT_SAVE, "Save target", (390, 324, 147, 32), BS_OWNERDRAW)?;
+        let review = control(
+            window,
+            w!("EDIT"),
+            "",
+            (222, 374, 595, 199),
+            CRAFT_REVIEW,
+            WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+        )?;
+        unsafe {
+            SendMessageW(name, EM_SETLIMITTEXT, 48, 0);
+            SendMessageW(pattern, EM_SETLIMITTEXT, 2048, 0);
+        }
+        Ok(Self {
+            name,
+            pattern,
+            enabled,
+            confetti,
+            preview,
+            save,
+            review,
+        })
+    }
+
+    fn handles(&self) -> [HWND; 7] {
+        [
+            self.name,
+            self.pattern,
+            self.enabled,
+            self.confetti,
+            self.preview,
+            self.save,
+            self.review,
+        ]
+    }
+
+    fn values(&self) -> CraftSettings {
+        let checked = |control| unsafe { SendMessageW(control, BM_GETCHECK, 0, 0) != 0 };
+        CraftSettings {
+            name: window_text(self.name),
+            pattern: window_text(self.pattern),
+            enabled: checked(self.enabled),
+            confetti: checked(self.confetti),
+        }
+    }
+
+    fn read(&self, path: Option<&std::path::Path>) {
+        let saved = path.map(CraftSettings::load).transpose();
+        let status = saved.as_ref().err().map_or(
+            "Synthetic sample item. Select Preview sample to highlight the first match.".into(),
+            |error| format!("Could not read Craft Check settings. {error}"),
+        );
+        let settings = saved.ok().flatten().unwrap_or_default();
+        label(self.name, &settings.name);
+        label(self.pattern, &settings.pattern);
+        unsafe {
+            SendMessageW(self.enabled, BM_SETCHECK, usize::from(settings.enabled), 0);
+            SendMessageW(
+                self.confetti,
+                BM_SETCHECK,
+                usize::from(settings.confetti),
+                0,
+            );
+            EnableWindow(self.enabled, i32::from(path.is_some()));
+            EnableWindow(self.save, i32::from(path.is_some()));
+        }
+        self.report(&status);
+    }
+
+    fn report(&self, status: &str) {
+        label(
+            self.review,
+            &format!("{status}\r\n\r\n{}", CRAFT_SAMPLE.replace('\n', "\r\n")),
+        );
+    }
 }
 
 impl EditionControls {
@@ -566,6 +709,15 @@ impl Dialog {
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
         let edition = EditionControls::new(window)?;
+        control(
+            window,
+            w!("BUTTON"),
+            "Craft Check",
+            (16, 330, 158, 38),
+            CRAFT_NAV,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let craft = CraftControls::new(window)?;
         let source = control(
             window,
             w!("EDIT"),
@@ -778,6 +930,7 @@ impl Dialog {
             ],
             progress_report,
             edition,
+            craft,
             export_control,
             beta_control,
             log_path,
@@ -793,6 +946,9 @@ impl Dialog {
         dialog.reload_names(None);
         if entry.1 == Section::Edition {
             dialog.load_edition();
+        }
+        if entry.1 == Section::Craft {
+            dialog.craft.read(dialog.craft_path().as_deref());
         }
         dialog.refresh(None);
         Ok(dialog)
@@ -812,6 +968,9 @@ impl Dialog {
         }
         if page == Section::Edition {
             self.load_edition();
+        }
+        if page == Section::Craft {
+            self.craft.read(self.craft_path().as_deref());
         }
         self.refresh(None);
         unsafe { InvalidateRect(self.window, null(), 0) };
@@ -843,7 +1002,50 @@ impl Dialog {
             Section::Build => self.build_fields[0],
             Section::Progress => self.progress_report,
             Section::Edition => self.edition.edition,
+            Section::Craft => self.craft.name,
         }
+    }
+
+    fn craft_path(&self) -> Option<PathBuf> {
+        self.prefs_path
+            .as_ref()
+            .map(|path| path.with_file_name("craft-check.json"))
+    }
+
+    fn craft_command(&self, id: u16, notification: u32) -> Option<()> {
+        if notification != BN_CLICKED || !matches!(id, CRAFT_PREVIEW | CRAFT_SAVE) {
+            return None;
+        }
+        let draft = self.craft.values();
+        if id == CRAFT_PREVIEW {
+            let status = draft
+                .target()
+                .map(|target| match target.inspect(CRAFT_SAMPLE) {
+                    Some(CraftResult::Match(text)) => {
+                        format!("Match — {}", text.replace('\n', " / "))
+                    }
+                    _ => "No match in this sample.".into(),
+                })
+                .unwrap_or_else(|error| format!("Invalid target. {error}"));
+            self.craft.report(&status);
+        } else {
+            let path = self.craft_path()?;
+            match draft.save(&path) {
+                Ok(()) => {
+                    crate::craft_window::settings_changed();
+                    let status = if draft.enabled {
+                        "Target saved. Hotkeys enabled in the game."
+                    } else {
+                        "Target saved. In-game hotkeys are off."
+                    };
+                    self.craft.report(status);
+                }
+                Err(error) => self
+                    .craft
+                    .report(&format!("Could not save the target. {error}")),
+            }
+        }
+        Some(())
     }
 
     fn saved_progress_report(&self) -> Result<String, Box<dyn std::error::Error>> {
@@ -1156,6 +1358,10 @@ impl Dialog {
                 "Campaign Edition",
                 "Choose a route and a local profile for the character you plan to play.",
             ),
+            Section::Craft => (
+                "Craft Check",
+                "Check a copied item against a target before each deliberate roll.",
+            ),
         };
         draw_text(
             dc,
@@ -1248,6 +1454,27 @@ impl Dialog {
                 14,
                 Font::Body,
                 DT_WORDBREAK,
+            );
+        } else if self.page == Section::Craft {
+            for (title, y) in [("Target name", 119), ("Regular expression", 183)] {
+                draw_text(
+                    dc,
+                    box_at(222, y, 817, y + 22),
+                    title,
+                    BODY,
+                    14,
+                    Font::Label,
+                    DT_SINGLELINE,
+                );
+            }
+            draw_text(
+                dc,
+                box_at(222, 242, 817, 264),
+                "Searches all copied item text. Use | for alternatives and (?i) to ignore case.",
+                MUTED,
+                13,
+                Font::Body,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         } else if self.page == Section::Edition {
             for (text, x, top) in [
@@ -1342,6 +1569,9 @@ impl Dialog {
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
             EDITION_NAV => ("Campaign Edition", self.page == Section::Edition),
+            CRAFT_NAV => ("Craft Check", self.page == Section::Craft),
+            CRAFT_PREVIEW => ("Preview sample", false),
+            CRAFT_SAVE => ("Save target", false),
             EDITION_PREVIEW => ("Preview selection", false),
             EDITION_SAVE => ("Save for next launch", false),
             USE_CHARACTER => ("Use character", false),
@@ -1361,6 +1591,8 @@ impl Dialog {
             EXPORT_PLANNER,
             EDITION_PREVIEW,
             EDITION_SAVE,
+            CRAFT_PREVIEW,
+            CRAFT_SAVE,
         ]
         .contains(&(item.CtlID as u16));
         let pressed = item.itemState & ODS_SELECTED != 0;
@@ -1459,6 +1691,7 @@ impl Dialog {
                 BUILD_NAV => Some(Section::Build),
                 PROGRESS_NAV => Some(Section::Progress),
                 EDITION_NAV => Some(Section::Edition),
+                CRAFT_NAV => Some(Section::Craft),
                 _ => None,
             };
             if let Some(page) = page {
@@ -1480,6 +1713,9 @@ impl Dialog {
         }
         if self.page == Section::Edition {
             return self.edition_command(id, notification);
+        }
+        if self.page == Section::Craft {
+            return self.craft_command(id, notification);
         }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
@@ -1524,6 +1760,9 @@ impl Dialog {
         set_visible(self.progress_report, self.page == Section::Progress);
         for handle in self.edition.handles() {
             set_visible(handle, self.page == Section::Edition);
+        }
+        for handle in self.craft.handles() {
+            set_visible(handle, self.page == Section::Craft);
         }
         unsafe {
             EnableWindow(
@@ -1628,6 +1867,9 @@ impl Dialog {
         } else if self.page == Section::Edition {
             "Preview changes before switching profiles. Original Early Access saves stay available."
                 .to_owned()
+        } else if self.page == Section::Craft {
+            "Ctrl+Shift+L checks the item. Ctrl+Shift+K spends one selected currency after a check."
+                .to_owned()
         } else if self.preview {
             "Preview only • Checks are discarded when you close this window.".to_owned()
         } else {
@@ -1721,8 +1963,12 @@ unsafe extern "system" fn window_proc(
             let field = message == WM_CTLCOLOREDIT
                 || message == WM_CTLCOLORLISTBOX
                 || unsafe {
-                    [i32::from(PROGRESS_REPORT), i32::from(EDITION_REVIEW)]
-                        .contains(&GetDlgCtrlID(lp as HWND))
+                    [
+                        i32::from(PROGRESS_REPORT),
+                        i32::from(EDITION_REVIEW),
+                        i32::from(CRAFT_REVIEW),
+                    ]
+                    .contains(&GetDlgCtrlID(lp as HWND))
                 };
             let brush = DIALOG.with(|slot| {
                 slot.try_borrow().ok().and_then(|state| {
@@ -1787,6 +2033,7 @@ unsafe extern "system" fn window_proc(
                         2 => Section::Build,
                         3 => Section::Progress,
                         4 => Section::Edition,
+                        5 => Section::Craft,
                         _ => Section::Overlay,
                     });
                 }
@@ -1952,6 +2199,7 @@ mod tests {
         fs::remove_file(path.with_file_name("progress.json"))?;
         fs::remove_file(path.with_file_name("campaign-edition.json"))?;
         fs::remove_file(path.with_file_name("campaign-edition.lock"))?;
+        fs::remove_file(path.with_file_name("craft-check.json"))?;
         fs::remove_file(path.with_file_name("rewards.full-release._.lock"))?;
         fs::remove_file(path)?;
         fs::remove_dir(dir)
@@ -2131,6 +2379,30 @@ mod tests {
                 assert!(config.active.is_none());
                 assert_eq!(config.pending.unwrap().selection.start, Start::Atlas);
                 assert!(!path.with_file_name("progress.full-release._.json").exists());
+                window.click(CRAFT_NAV);
+                let craft_path = path.with_file_name("craft-check.json");
+                assert!(!craft_path.exists());
+                label(window.item(CRAFT_NAME), "Test Lightning target");
+                label(
+                    window.item(CRAFT_REGEX),
+                    "Adds [0-9]+ to [0-9]+ Lightning Damage",
+                );
+                window.click(CRAFT_PREVIEW);
+                assert!(
+                    window_text(window.item(CRAFT_REVIEW))
+                        .contains("Match — Adds 8 to 22 Lightning Damage")
+                );
+                assert!(!craft_path.exists());
+                window.click(CRAFT_SAVE);
+                let prior = CraftSettings::load(&craft_path)?;
+                assert_eq!(prior.name, "Test Lightning target");
+                assert!(!prior.enabled);
+                label(window.item(CRAFT_REGEX), "[");
+                window.click(CRAFT_SAVE);
+                assert!(
+                    window_text(window.item(CRAFT_REVIEW)).contains("Could not save the target")
+                );
+                assert!(CraftSettings::load(&craft_path)? == prior);
                 drop(window);
 
                 let full = TestWindow(

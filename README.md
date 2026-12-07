@@ -20,6 +20,8 @@ Campaign checkmarks and resume history follow stable IDs through route edits and
 
 For the edition selector, see [Campaign Edition and progress](docs/campaign-editions.md). The Full Release guide uses provisional Acts 1–4 coverage and a Kingsmarch handoff. Acts 5–6 walkthroughs await validation on the released client.
 
+The optional [Craft Check](docs/craft-check.md) uses separate Check and Roll shortcuts for a named item regex. It starts disabled.
+
 The overlay reads the English game log for zones, character identity when available, and recognized reward grants. The app saves progress locally and has no telemetry or game account login. Never attach your live log, save files, or build exports to an issue. The optional Build Guidance beta takes a screenshot on a manual scan request and checks locally available PoB2 data. Screen pixels stay in memory for the scan. The separate **Add to Build Planner** action writes a local build file through the game's documented format. [Build Planner format](https://www.pathofexile.com/developer/docs)
 
 ## Windows signing

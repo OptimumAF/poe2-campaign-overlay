@@ -374,10 +374,28 @@ pub fn run(
             ShowWindow(window, SW_SHOW);
             ShowWindow(tasks, SW_SHOWNOACTIVATE);
         }
+        if !preview {
+            let path = OVERLAY.with(|state| {
+                state
+                    .borrow()
+                    .as_ref()
+                    .and_then(|app| app.state_path.as_ref())
+                    .map(|path| path.with_file_name("craft-check.json"))
+            });
+            if let Some(path) = path
+                && let Err(error) = crate::craft_window::start(path)
+            {
+                show_error(&format!("Craft Check could not start. {error}"));
+            }
+        }
         let mut message = MSG::default();
         loop {
             match GetMessageW(&mut message, null_mut(), 0, 0) {
-                -1 => return Err(io::Error::last_os_error()),
+                -1 => {
+                    let error = io::Error::last_os_error();
+                    crate::craft_window::stop();
+                    return Err(error);
+                }
                 0 => break,
                 _ if rewards_window::route_message(&message) || readiness_message(&message) => {}
                 _ => {
@@ -386,6 +404,7 @@ pub fn run(
                 }
             }
         }
+        crate::craft_window::stop();
     }
     Ok(())
 }
@@ -2032,12 +2051,12 @@ fn pointer_in_window(window: HWND, height: i32) -> Option<POINT> {
     };
     (present && contains(&box_at(0, 0, WIDTH, height), point)).then_some(point)
 }
-fn game_window() -> Option<HWND> {
+pub(crate) fn game_window() -> Option<HWND> {
     let window = unsafe { FindWindowW(w!("POEWindowClass"), w!("Path of Exile 2")) };
     (!window.is_null()).then_some(window)
 }
 
-fn game_bounds(window: HWND) -> Option<RECT> {
+pub(crate) fn game_bounds(window: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
     let mut point = POINT::default();
     unsafe {
