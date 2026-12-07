@@ -1,7 +1,7 @@
 param([string[]]$Refs = @('HEAD'))
 
 $ErrorActionPreference = 'Stop'
-$safePath = '^(README\.md|LICENSE|CONTRIBUTING\.md|THIRD-PARTY-NOTICES\.md|Cargo\.(toml|lock)|rust-toolchain\.toml|\.gitignore|\.gitattributes|\.cargo/config\.toml|\.github/(pull_request_template\.md|workflows/[a-z-]+\.yml)|src/[a-z_]+\.rs|routes/poe2-early-access(-v0\.1\.0-keys)?\.json|licenses/[a-zA-Z0-9_.-]+\.txt|docs/[a-z-]+\.md|packaging/([a-zA-Z-]+\.(ps1|iss)|qa/[a-zA-Z-]+\.ps1|Getting Started\.txt))$'
+$safePath = '^(README\.md|LICENSE|CONTRIBUTING\.md|THIRD-PARTY-NOTICES\.md|Cargo\.(toml|lock)|rust-toolchain\.toml|\.gitignore|\.gitattributes|\.cargo/config\.toml|\.github/(pull_request_template\.md|workflows/[a-z-]+\.yml)|src/[a-z_]+\.rs|data/smart-rolling-catalog\.json|routes/poe2-early-access(-v0\.1\.0-keys)?\.json|licenses/[a-zA-Z0-9_.-]+\.txt|docs/[a-z-]+\.md|packaging/([a-zA-Z-]+\.(ps1|iss)|qa/[a-zA-Z-]+\.ps1|Getting Started\.txt))$'
 $credential = '(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----|(?i)\b(password|client[_-]?secret|api[_-]?key|access[_-]?token)["'']?\s*[:=]\s*["''][^"''\s]{12,}["''])'
 $privatePath = '(?i)[A-Z]:[/\\]+(?:Users[/\\]+(?!Example\b)|Dev[/\\]+|Games[/\\]+)|[A-Za-z0-9._%+-]+@gmail\.com'
 $disallowed = 'forbidden private credential or physical machine path'

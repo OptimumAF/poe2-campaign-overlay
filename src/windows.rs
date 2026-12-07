@@ -463,7 +463,7 @@ pub fn run(
             if let Some(path) = path
                 && let Err(error) = crate::craft_window::start(path)
             {
-                show_error(&format!("Craft Check could not start. {error}"));
+                show_error(&format!("Smart Rolling could not start. {error}"));
             }
         }
         let mut message = MSG::default();

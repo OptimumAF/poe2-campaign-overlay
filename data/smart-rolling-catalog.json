@@ -1,0 +1,183 @@
+{
+  "version": "Starter 1",
+  "source": "Overlay-authored",
+  "coverage": "Common stats and properties. Add an exact line for other entries.",
+  "entries": [
+    {
+      "name": "Maximum Life",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value} to maximum Life",
+      "game_search": true
+    },
+    {
+      "name": "Maximum Mana",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value} to maximum Mana",
+      "game_search": true
+    },
+    {
+      "name": "Fire Resistance",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value}% to Fire Resistance",
+      "game_search": true
+    },
+    {
+      "name": "Cold Resistance",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value}% to Cold Resistance",
+      "game_search": true
+    },
+    {
+      "name": "Lightning Resistance",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value}% to Lightning Resistance",
+      "game_search": true
+    },
+    {
+      "name": "Chaos Resistance",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value}% to Chaos Resistance",
+      "game_search": true
+    },
+    {
+      "name": "Strength",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value} to Strength",
+      "game_search": true
+    },
+    {
+      "name": "Dexterity",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value} to Dexterity",
+      "game_search": true
+    },
+    {
+      "name": "Intelligence",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "+{value} to Intelligence",
+      "game_search": true
+    },
+    {
+      "name": "Attack Speed",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "{value}% increased Attack Speed",
+      "game_search": true
+    },
+    {
+      "name": "Cast Speed",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "{value}% increased Cast Speed",
+      "game_search": true
+    },
+    {
+      "name": "Movement Speed",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "{value}% increased Movement Speed",
+      "game_search": true
+    },
+    {
+      "name": "Physical Damage",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "{value}% increased Physical Damage",
+      "game_search": true
+    },
+    {
+      "name": "Spell Damage",
+      "category": "Gear mods",
+      "field": "modifier",
+      "template": "{value}% increased Spell Damage",
+      "game_search": true
+    },
+    {
+      "name": "Item Level",
+      "category": "Item properties",
+      "field": "property",
+      "template": "Item Level: {value}"
+    },
+    {
+      "name": "Quality",
+      "category": "Item properties",
+      "field": "property",
+      "template": "Quality: {value}%"
+    },
+    {
+      "name": "Armour",
+      "category": "Item properties",
+      "field": "property",
+      "template": "Armour: {value}"
+    },
+    {
+      "name": "Evasion Rating",
+      "category": "Item properties",
+      "field": "property",
+      "template": "Evasion Rating: {value}"
+    },
+    {
+      "name": "Energy Shield",
+      "category": "Item properties",
+      "field": "property",
+      "template": "Energy Shield: {value}"
+    },
+    {
+      "name": "Spirit",
+      "category": "Item properties",
+      "field": "property",
+      "template": "Spirit: {value}"
+    },
+    {
+      "name": "Waystone Tier",
+      "category": "Waystone properties",
+      "field": "property",
+      "template": "Waystone Tier: {value}"
+    },
+    {
+      "name": "Waystone Drop Chance",
+      "category": "Waystone properties",
+      "field": "property",
+      "template": "Waystone Drop Chance: {value}%"
+    },
+    {
+      "name": "Monster Pack Size",
+      "category": "Waystone properties",
+      "field": "property",
+      "template": "Monster Pack Size: {value}%"
+    },
+    {
+      "name": "Item Rarity",
+      "category": "Waystone properties",
+      "field": "property",
+      "template": "Item Rarity: {value}%"
+    },
+    {
+      "name": "Item Quantity",
+      "category": "Waystone properties",
+      "field": "property",
+      "template": "Item Quantity: {value}%"
+    },
+    {
+      "name": "Tablet Uses",
+      "category": "Tablet properties",
+      "field": "property",
+      "template": "Tablet Uses: {value}"
+    },
+    {
+      "name": "Tablet Uses Remaining",
+      "category": "Tablet properties",
+      "field": "property",
+      "template": "Tablet Uses Remaining: {value}"
+    }
+  ]
+}

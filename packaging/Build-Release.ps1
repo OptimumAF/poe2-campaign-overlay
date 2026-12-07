@@ -45,7 +45,7 @@ try {
     $metadata = $metadataJson | ConvertFrom-Json
     $package = $metadata.packages | Where-Object { -not $_.source }
     $version = $package.version
-    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Unexpected release version $version." }
+    if ($version -notmatch '^\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$') { throw "Unexpected release version $version." }
     $session = Join-Path $build ("release-$version-" + [Guid]::NewGuid().ToString('N'))
     $stage = (New-Item -ItemType Directory -Path (Join-Path $session 'payload')).FullName
     $out = (New-Item -ItemType Directory -Path (Join-Path $session 'assets')).FullName

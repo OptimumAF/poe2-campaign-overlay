@@ -1,14 +1,20 @@
-# Craft Check
+# Smart Rolling
 
-Open **Settings → Craft Check**. Name the target, enter a regular expression, and use **Preview sample** to see what it matches on a synthetic bow. Check **Enable in-game hotkeys** and save to use it while Path of Exile 2 is focused.
+Open **Settings → Smart Rolling → Build regex**. Search the catalog, add entries, and select **Match all** when the item needs every chosen condition. Multiple unique names are alternatives. Select a numeric mod in the selected list to set a minimum. Preview the built-in sample or copy an item in the English PoE 2 client and choose **Preview clipboard**. The preview shows the lines that matched.
 
-Craft Check searches the entire English item copy, including its header, properties, and modifiers. It highlights the first nonempty match. Patterns are case-sensitive by default. Use `(?i)` for case-insensitive matching, `|` for alternatives, and `(?m)` to make `^` and `$` apply to individual lines. The Rust regex engine supports Unicode and does not provide look-around or backreferences. [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax)
+The embedded starter catalog is available offline without PoB2. It covers common modifiers and properties and is labeled with its source and coverage. To check an unlisted item, choose **Unique name**, **Base type**, **Mod line**, **Item property**, or **Tooltip line**, enter its exact text, and choose **Add exact line**. These manual entries are part of the saved target.
+
+**Copy game search** copies the compatible pattern for you to paste into the stash or vendor search box. Choose **Stash search (250)** for the tested Windows stash field or **Compatibility (50)** for vendors and older clients. The budget includes quotes and spaces. If a search is too long or cannot preserve a rule such as a fractional minimum roll or exact unique identity, the builder shows the reason and keeps the selection available for the overlay. The overlay patterns have a separate 2,048-byte budget.
+
+Use **Advanced regex** for hand-written patterns over the full English item copy. It highlights the first nonempty match. Use `(?i)` for case-insensitive matching, `|` for alternatives, and `(?m)` for line anchors. [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax)
+
+Name the target and choose **Save target**. Check **Enable in-game hotkeys** before saving if you want to use the shortcuts while PoE 2 is focused.
 
 | Control | What it does |
 | --- | --- |
 | Ctrl+Shift+L | While hovering the item, requests the game's ordinary Ctrl+C item copy once. The overlay checks the new matching clipboard event and shows a match or miss. |
 | Ctrl+Shift+K | After a completed Check in the same modifier hold, sends one click at the cursor. Select the currency in the game yourself first. Check again before another Roll. |
-| Physical mouse click | Goes directly to the game. Craft Check does not handle mouse clicks. |
+| Physical mouse click | Goes directly to the game. |
 
 Hold Ctrl and Shift through Check and Roll. Releasing either key, changing focus, or changing the saved tool settings clears readiness. A Check already waiting for its copy stays in flight. Early Roll presses are discarded. Each verified item copy can permit one Roll, including a match. **Congrats** and the highlighted text help you decide when to stop. You can leave confetti off, and the overlay also respects the Windows reduced-motion setting.
 

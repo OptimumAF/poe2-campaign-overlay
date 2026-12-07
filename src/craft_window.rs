@@ -121,7 +121,7 @@ pub fn start(path: PathBuf) -> io::Result<()> {
         let window = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             CLASS,
-            w!("Craft Check"),
+            w!("Smart Rolling"),
             WS_POPUP,
             0,
             0,
@@ -666,7 +666,7 @@ unsafe extern "system" fn window_proc(
             SETTINGS_CHANGED => {
                 if let Err(error) = tool.reload() {
                     tool.unwatch();
-                    crate::windows::show_error(&format!("Craft Check could not start. {error}"));
+                    crate::windows::show_error(&format!("Smart Rolling could not start. {error}"));
                 }
             }
             WM_CLIPBOARDUPDATE => tool.clipboard(posted_at),

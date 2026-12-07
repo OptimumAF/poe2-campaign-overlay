@@ -3,7 +3,7 @@ use std::{io, path::Path};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::{item_inspection::ItemSnapshot, storage};
+use crate::{item_inspection::ItemSnapshot, smart_rolling, storage};
 
 pub const SAMPLE: &str = "Item Class: Bows\nRarity: Rare\nStorm String\nExpert Dualstring Bow\n--------\nItem Level: 74\n--------\nAdds 8 to 22 Lightning Damage\n+21 to Dexterity\n26% increased Attack Speed";
 pub const FAILED: &str = "Couldn’t verify this roll";
@@ -15,6 +15,8 @@ pub struct Settings {
     pub confetti: bool,
     pub name: String,
     pub pattern: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<smart_rolling::Selection>,
 }
 
 impl Settings {
@@ -27,7 +29,13 @@ impl Settings {
         if name.is_empty() || name.chars().count() > 48 || name.chars().any(char::is_control) {
             return Err(invalid("Enter a target name of 1–48 characters."));
         }
-        if self.pattern.trim().is_empty() || self.pattern.len() > 2048 {
+        if let Some(selection) = &self.selection {
+            return Ok(Target {
+                name: name.to_owned(),
+                matcher: Matcher::Builder(selection.compile()?),
+            });
+        }
+        if self.pattern.trim().is_empty() || self.pattern.len() > smart_rolling::OVERLAY_LIMIT {
             return Err(invalid("Enter a regex of 1–2048 UTF-8 bytes."));
         }
         let regex = RegexBuilder::new(&self.pattern)
@@ -36,12 +44,16 @@ impl Settings {
             .map_err(io::Error::other)?;
         Ok(Target {
             name: name.to_owned(),
-            regex,
+            matcher: Matcher::Advanced(regex),
         })
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if self.enabled || !self.name.trim().is_empty() || !self.pattern.trim().is_empty() {
+        if self.enabled
+            || self.selection.is_some()
+            || !self.name.trim().is_empty()
+            || !self.pattern.trim().is_empty()
+        {
             self.target()?;
         }
         storage::write(path, self)
@@ -54,7 +66,12 @@ fn invalid(message: &str) -> io::Error {
 
 pub struct Target {
     pub name: String,
-    regex: Regex,
+    matcher: Matcher,
+}
+
+enum Matcher {
+    Advanced(Regex),
+    Builder(smart_rolling::Matcher),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -70,12 +87,19 @@ impl Target {
     }
 
     pub fn inspect_item(&self, item: &ItemSnapshot) -> ResultText {
+        let regex = match &self.matcher {
+            Matcher::Advanced(regex) => regex,
+            Matcher::Builder(matcher) => {
+                let lines = matcher.matching_lines(item);
+                return if lines.is_empty() {
+                    ResultText::Miss
+                } else {
+                    ResultText::Match(lines.join("\n"))
+                };
+            }
+        };
         // Ignore zero-length hits. They provide no copied text to highlight.
-        let Some(found) = self
-            .regex
-            .find_iter(item.raw())
-            .find(|found| !found.is_empty())
-        else {
+        let Some(found) = regex.find_iter(item.raw()).find(|found| !found.is_empty()) else {
             return ResultText::Miss;
         };
         ResultText::Match(found.as_str().to_owned())

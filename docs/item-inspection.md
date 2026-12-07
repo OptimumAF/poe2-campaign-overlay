@@ -2,7 +2,7 @@
 
 1. In the English PoE 2 client, hover over an item and use **Ctrl+C** for the normal copy or **Ctrl+Alt+C** for the advanced copy.
 2. Open **Item Tools → Inspect Item** from overlay Settings or the waiting screen. Select **Paste item**, or press **Ctrl+V** or **Ctrl+Shift+I** while that page has focus.
-3. Read the fields on the left and the original copy on the right. Line references count from the first line of the copy. **Use in Craft Check** evaluates the saved target. **Compare this item** uses gear as a hypothetical candidate. For a Waystone or Tablet, **Check Waystone** sends the same inspection to the map check.
+3. Read the fields on the left and the original copy on the right. Line references count from the first line of the copy. **Use in Smart Rolling** evaluates the saved target. **Compare this item** uses gear as a hypothetical candidate. For a Waystone or Tablet, **Check Waystone** sends the same inspection to the map check.
 
 The inspector supports rare weapons, armour and jewellery, Waystones, and standard Tablet text. Advanced copies can include affix tiers and group several lines into one modifier. Item level, Waystone tier, and affix tier are separate fields. Explicit, implicit, socket-derived, and enchantment lines stay distinct even when their wording matches. Missing values appear as **Unknown** where applicable, and unfamiliar lines remain visible in the copy and in the parsed result.
 

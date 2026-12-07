@@ -26,7 +26,7 @@ Campaign checkmarks and resume history follow stable IDs through route edits and
 
 For the edition selector, see [Campaign Edition and progress](docs/campaign-editions.md). The Full Release guide uses provisional Acts 1–4 coverage and a Kingsmarch handoff. Acts 5–6 walkthroughs await validation on the released client.
 
-The optional [Craft Check](docs/craft-check.md) uses separate Check and Roll shortcuts for a named item regex. It starts disabled.
+[Smart Rolling](docs/craft-check.md) builds item checks from a searchable checklist, supports minimum rolls, and exports compatible PoE 2 searches. Its Check and Roll shortcuts start disabled.
 
 Open **Item Tools** from Start, Settings, or the waiting screen. [Search, favorite tools, and pin one result to the campaign HUD](docs/item-tools.md). [Inspect Item](docs/item-inspection.md) shows a copied English item beside its parsed fields. [Compare Gear](docs/gear-comparison.md) previews a swap offline and can copy either item into PoB2. [Waystone Check](docs/waystone-check.md) compares a Waystone and any pasted Tablets against your saved rules. [Loot Filter Trace](docs/loot-filter-trace.md) explains which rules a local filter applies to a drop. [Spirit Check](docs/spirit-check.md) explains skill activation and reservation for each weapon set.
 
