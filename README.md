@@ -22,7 +22,7 @@ For the edition selector, see [Campaign Edition and progress](docs/campaign-edit
 
 The optional [Craft Check](docs/craft-check.md) uses separate Check and Roll shortcuts for a named item regex. It starts disabled.
 
-Open **Inspect Item** from Settings or the waiting screen to inspect a copied English item offline. The [item inspector](docs/item-inspection.md) shows the original text beside the parsed fields and can pass the same item to Craft Check.
+Open **Item Tools** from Settings or the waiting screen. [Inspect Item](docs/item-inspection.md) shows a copied English item beside its parsed fields. [Compare Gear](docs/gear-comparison.md) previews a swap offline and can copy either item into PoB2.
 
 The overlay reads the English game log for zones, character identity when available, and recognized reward grants. The app saves progress locally and has no telemetry or game account login. Never attach your live log, save files, or build exports to an issue. The optional Build Guidance beta takes a screenshot on a manual scan request and checks locally available PoB2 data. Screen pixels stay in memory for the scan. The separate **Add to Build Planner** action writes a local build file through the game's documented format. [Build Planner format](https://www.pathofexile.com/developer/docs)
 

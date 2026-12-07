@@ -8,6 +8,8 @@ mod client_log;
 mod craft_check;
 #[cfg(windows)]
 mod craft_window;
+#[cfg(windows)]
+mod gear_compare;
 mod guide;
 mod guide_progress;
 #[cfg(windows)]

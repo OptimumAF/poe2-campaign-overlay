@@ -1,10 +1,12 @@
-use std::mem::size_of;
+use std::{io, mem::size_of};
 
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{GlobalFree, HWND},
     System::{
-        DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
-        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+        },
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
     },
 };
 
@@ -44,6 +46,34 @@ impl Clipboard {
                 .and_then(|end| String::from_utf16(&units[..end]).ok());
             GlobalUnlock(buffer);
             text
+        }
+    }
+
+    pub fn copy_unicode(window: HWND, text: &str) -> io::Result<()> {
+        let units: Vec<_> = text.encode_utf16().chain([0]).collect();
+        unsafe {
+            let buffer = GlobalAlloc(GMEM_MOVEABLE, units.len() * size_of::<u16>());
+            if buffer.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let copy = || {
+                let ptr = GlobalLock(buffer).cast::<u16>();
+                if ptr.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+                GlobalUnlock(buffer);
+                let _clipboard = Self::open(window).ok_or_else(io::Error::last_os_error)?;
+                if EmptyClipboard() == 0 || SetClipboardData(UNICODE_TEXT, buffer).is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            };
+            let result = copy();
+            if result.is_err() {
+                GlobalFree(buffer);
+            }
+            result
         }
     }
 }

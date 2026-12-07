@@ -104,6 +104,10 @@ impl Inspection {
         self.current.clone()
     }
 
+    pub fn use_snapshot(&mut self, item: Arc<ItemSnapshot>) {
+        self.current = Some(item);
+    }
+
     pub fn clear(&mut self) {
         self.current = None;
     }
@@ -352,6 +356,7 @@ impl ItemSnapshot {
             | "Fire Damage"
             | "Lightning Damage"
             | "Critical Hit Chance"
+            | "Critical Damage Bonus"
             | "Attacks per Second"
             | "Reload Time"
             | "Armour"

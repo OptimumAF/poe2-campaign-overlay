@@ -54,6 +54,10 @@ use crate::{
     windows::{Font, active_progress_review, box_at, draw_text, fill, rgb},
 };
 
+#[path = "gear_controls.rs"]
+mod gear_controls;
+use gear_controls::CompareControls;
+
 const CHARACTER: u16 = 101;
 const USE_CHARACTER: u16 = 102;
 const SECTION: u16 = 103;
@@ -100,6 +104,9 @@ const INSPECT_CLEAR: u16 = 166;
 const INSPECT_CRAFT: u16 = 167;
 const INSPECT_FIELDS: u16 = 168;
 const INSPECT_SOURCE: u16 = 169;
+const INSPECT_COMPARE: u16 = 170;
+const TOOL_INSPECT_TAB: u16 = 171;
+const TOOL_COMPARE_TAB: u16 = 172;
 const REWARD_TIMER: usize = 1;
 const TBM_GETPOS: u32 = WM_USER;
 const CONTENT: u32 = rgb(25, 28, 34);
@@ -122,6 +129,7 @@ enum Section {
     Edition,
     Craft,
     Inspect,
+    Compare,
 }
 
 thread_local! {
@@ -146,6 +154,8 @@ struct Dialog {
     edition: EditionControls,
     craft: CraftControls,
     inspect: InspectControls,
+    compare: CompareControls,
+    tool_tabs: [HWND; 2],
     export_control: HWND,
     beta_control: HWND,
     log_path: PathBuf,
@@ -185,6 +195,7 @@ struct InspectControls {
     paste: HWND,
     clear: HWND,
     craft: HWND,
+    compare: HWND,
     fields: HWND,
     source: HWND,
     status: String,
@@ -217,11 +228,12 @@ impl InspectControls {
         };
         let inspect = Self {
             item: Inspection::default(),
-            paste: button(INSPECT_PASTE, "Paste item", (222, 118, 130, 33))?,
-            clear: button(INSPECT_CLEAR, "Clear", (363, 118, 82, 33))?,
-            craft: button(INSPECT_CRAFT, "Use in Craft Check", (652, 118, 165, 33))?,
-            fields: pane(INSPECT_FIELDS, (222, 184, 286, 391))?,
-            source: pane(INSPECT_SOURCE, (523, 184, 294, 391))?,
+            paste: button(INSPECT_PASTE, "Paste item", (222, 154, 130, 33))?,
+            clear: button(INSPECT_CLEAR, "Clear", (361, 154, 82, 33))?,
+            compare: button(INSPECT_COMPARE, "Compare this item", (476, 154, 166, 33))?,
+            craft: button(INSPECT_CRAFT, "Use in Craft Check", (652, 154, 165, 33))?,
+            fields: pane(INSPECT_FIELDS, (222, 220, 286, 355))?,
+            source: pane(INSPECT_SOURCE, (523, 220, 294, 355))?,
             status: String::from(
                 "Copy an English item in PoE 2, then press Ctrl+V or Ctrl+Shift+I here.",
             ),
@@ -230,8 +242,15 @@ impl InspectControls {
         Ok(inspect)
     }
 
-    fn handles(&self) -> [HWND; 5] {
-        [self.paste, self.clear, self.craft, self.fields, self.source]
+    fn handles(&self) -> [HWND; 6] {
+        [
+            self.paste,
+            self.clear,
+            self.craft,
+            self.compare,
+            self.fields,
+            self.source,
+        ]
     }
 
     fn paste(&mut self, read: impl FnOnce() -> Option<String>) {
@@ -270,6 +289,7 @@ impl InspectControls {
         unsafe {
             EnableWindow(self.clear, i32::from(item.is_some()));
             EnableWindow(self.craft, i32::from(item.is_some()));
+            EnableWindow(self.compare, i32::from(item.is_some()));
         }
     }
 }
@@ -860,12 +880,27 @@ impl Dialog {
         control(
             window,
             w!("BUTTON"),
-            "Inspect Item",
+            "Item Tools",
             (16, 374, 158, 38),
             INSPECT_NAV,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
+        let tool_tab = |id, title, x| {
+            control(
+                window,
+                w!("BUTTON"),
+                title,
+                (x, 109, 137, 31),
+                id,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            )
+        };
+        let tool_tabs = [
+            tool_tab(TOOL_INSPECT_TAB, "Inspect item", 222)?,
+            tool_tab(TOOL_COMPARE_TAB, "Compare gear", 367)?,
+        ];
         let inspect = InspectControls::new(window)?;
+        let compare = CompareControls::new(window)?;
         let source = control(
             window,
             w!("EDIT"),
@@ -1080,6 +1115,8 @@ impl Dialog {
             edition,
             craft,
             inspect,
+            compare,
+            tool_tabs,
             export_control,
             beta_control,
             log_path,
@@ -1124,6 +1161,9 @@ impl Dialog {
         if page == Section::Craft {
             self.craft.read(self.craft_path().as_deref());
         }
+        if page == Section::Compare {
+            self.compare.render();
+        }
         self.refresh(None);
         unsafe { InvalidateRect(self.window, null(), 0) };
         let first = self.focus_field();
@@ -1156,6 +1196,7 @@ impl Dialog {
             Section::Edition => self.edition.edition,
             Section::Craft => self.craft.name,
             Section::Inspect => self.inspect.paste,
+            Section::Compare => self.compare.first(),
         }
     }
 
@@ -1170,6 +1211,11 @@ impl Dialog {
                     .paste(|| ItemClipboard::open(window)?.unicode_text());
             }
             INSPECT_CLEAR => self.inspect.clear(),
+            INSPECT_COMPARE => {
+                let item = self.inspect.item.current()?;
+                self.compare.use_candidate(item);
+                self.navigate(Section::Compare);
+            }
             INSPECT_CRAFT => {
                 let item = self.inspect.item.current()?;
                 self.navigate(Section::Craft);
@@ -1562,6 +1608,10 @@ impl Dialog {
                 "Inspect Item",
                 "Read a copied item once and keep its original text beside the result.",
             ),
+            Section::Compare => (
+                "Compare Gear",
+                "Preview an equipment swap with two copied items.",
+            ),
         };
         draw_text(
             dc,
@@ -1659,7 +1709,7 @@ impl Dialog {
             for (title, x) in [("Parsed fields", 222), ("Copied text", 523)] {
                 draw_text(
                     dc,
-                    box_at(x, 160, x + 280, 182),
+                    box_at(x, 194, x + 280, 216),
                     title,
                     BODY,
                     14,
@@ -1784,9 +1834,15 @@ impl Dialog {
             CRAFT_NAV => ("Craft Check", self.page == Section::Craft),
             CRAFT_PREVIEW => ("Preview sample", false),
             CRAFT_SAVE => ("Save target", false),
-            INSPECT_NAV => ("Inspect Item", self.page == Section::Inspect),
+            INSPECT_NAV => (
+                "Item Tools",
+                matches!(self.page, Section::Inspect | Section::Compare),
+            ),
+            TOOL_INSPECT_TAB => ("Inspect item", self.page == Section::Inspect),
+            TOOL_COMPARE_TAB => ("Compare gear", self.page == Section::Compare),
             INSPECT_PASTE => ("Paste item", false),
             INSPECT_CLEAR => ("Clear", false),
+            INSPECT_COMPARE => ("Compare this item", false),
             INSPECT_CRAFT => ("Use in Craft Check", false),
             EDITION_PREVIEW => ("Preview selection", false),
             EDITION_SAVE => ("Save for next launch", false),
@@ -1796,7 +1852,10 @@ impl Dialog {
             OPEN_POB => ("Use open PoB2 build", false),
             EXPORT_PLANNER => ("Add to Build Planner", false),
             CLEAR_BUILD => ("Disconnect build", false),
-            _ => return false,
+            id => match gear_controls::button_title(id) {
+                Some(title) => (title, false),
+                None => return false,
+            },
         };
         let action = [
             USE_CHARACTER,
@@ -1812,8 +1871,12 @@ impl Dialog {
             INSPECT_PASTE,
             INSPECT_CLEAR,
             INSPECT_CRAFT,
+            INSPECT_COMPARE,
+            TOOL_INSPECT_TAB,
+            TOOL_COMPARE_TAB,
         ]
-        .contains(&(item.CtlID as u16));
+        .contains(&(item.CtlID as u16))
+            || gear_controls::button_title(item.CtlID as u16).is_some();
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -1918,6 +1981,17 @@ impl Dialog {
                 self.navigate(page);
                 return Some(());
             }
+            if matches!(self.page, Section::Inspect | Section::Compare) {
+                let tab = match id {
+                    TOOL_INSPECT_TAB => Some(Section::Inspect),
+                    TOOL_COMPARE_TAB => Some(Section::Compare),
+                    _ => None,
+                };
+                if let Some(tab) = tab {
+                    self.navigate(tab);
+                    return Some(());
+                }
+            }
             if self.page == Section::Build {
                 return self.configure_build(id);
             }
@@ -1939,6 +2013,11 @@ impl Dialog {
         }
         if self.page == Section::Inspect {
             return self.inspect_command(id, notification);
+        }
+        if self.page == Section::Compare {
+            self.compare.command(id, notification)?;
+            self.refresh(None);
+            return Some(());
         }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
@@ -1990,6 +2069,13 @@ impl Dialog {
         for handle in self.inspect.handles() {
             set_visible(handle, self.page == Section::Inspect);
         }
+        for handle in self.tool_tabs {
+            set_visible(
+                handle,
+                matches!(self.page, Section::Inspect | Section::Compare),
+            );
+        }
+        self.compare.show(self.page == Section::Compare);
         unsafe {
             EnableWindow(
                 self.export_control,
@@ -2073,6 +2159,8 @@ impl Dialog {
         }
         let text = if self.page == Section::Inspect {
             self.inspect.status.clone()
+        } else if self.page == Section::Compare {
+            self.compare.status.clone()
         } else if self.page == Section::Build {
             self.build_status
                 .clone()
@@ -2197,6 +2285,7 @@ unsafe extern "system" fn window_proc(
                         i32::from(CRAFT_REVIEW),
                         i32::from(INSPECT_FIELDS),
                         i32::from(INSPECT_SOURCE),
+                        i32::from(gear_controls::COMPARE_PANE),
                     ]
                     .contains(&GetDlgCtrlID(lp as HWND))
                 };
@@ -2671,6 +2760,57 @@ mod tests {
                     assert!(std::sync::Arc::ptr_eq(&snapshot, &current));
                 });
                 assert_eq!(reads.get(), 1);
+
+                window.click(TOOL_COMPARE_TAB);
+                use gear_controls::{BASELINE, COMPARE_PANE, COMPARE_SET, FIRST_TOTAL};
+                assert!(
+                    window_text(window.item(COMPARE_PANE))
+                        .contains("Hypothetical candidate  ·  Paste item")
+                );
+                window.click(TOOL_INSPECT_TAB);
+                window.click(INSPECT_COMPARE);
+                assert!(
+                    window_text(window.item(COMPARE_PANE))
+                        .contains("Hypothetical candidate  ·  Storm String")
+                );
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let compare = &mut slot.as_mut().unwrap().compare;
+                    assert!(std::sync::Arc::ptr_eq(&snapshot, &compare.comparison.candidate.current().unwrap()));
+                    let baseline = "Item Class: Bows\nRarity: Rare\nTest Equipped Bow\nTest Bow\n--------\nPhysical Damage: 14-26\nAttacks per Second: 1.25\n--------\nItem Level: 50\n--------\n+10 to Dexterity";
+                    compare.paste(BASELINE, || {
+                        reads.set(reads.get() + 1);
+                        Some(baseline.into())
+                    });
+                });
+                assert_eq!(reads.get(), 2);
+                let report = window.item(COMPARE_PANE);
+                assert!(window_text(report).contains("Physical weapon DPS  ·  25.00 → Unknown"));
+                assert!(
+                    window_text(report).contains("Player-confirmed equipped  ·  Test Equipped Bow")
+                );
+                label(window.item(FIRST_TOTAL + 2), "80");
+                assert!(window_text(report).contains("Dexterity  ·  +11  ·  80 → 91"));
+                let set = window.item(COMPARE_SET);
+                for (index, expected) in [
+                    (1, "Player-confirmed equipped  ·  Paste item"),
+                    (0, "80 → 91"),
+                ] {
+                    unsafe {
+                        SendMessageW(set, CB_SETCURSEL, index, 0);
+                        SendMessageW(
+                            window.0,
+                            WM_COMMAND,
+                            usize::from(COMPARE_SET) | ((CBN_SELCHANGE as usize) << 16),
+                            set as LPARAM,
+                        );
+                    }
+                    assert!(window_text(report).contains(expected));
+                }
+                window.click(gear_controls::CLEAR_COMPARE);
+                assert!(window_text(report).contains("Hypothetical candidate  ·  Paste item"));
+                assert!(window_text(window.item(FIRST_TOTAL + 2)).is_empty());
+                window.click(TOOL_INSPECT_TAB);
                 window.click(INSPECT_CLEAR);
                 assert!(window_text(window.item(INSPECT_FIELDS)).is_empty());
                 assert!(window_text(window.item(INSPECT_SOURCE)).is_empty());

@@ -206,7 +206,7 @@ impl StatusWindow {
             control(
                 handle,
                 w!("BUTTON"),
-                w!("Inspect Item"),
+                w!("Item Tools"),
                 (324, 97, 109, 31),
                 INSPECT,
                 WS_TABSTOP,
