@@ -1,0 +1,31 @@
+PoE 2 Campaign Overlay
+
+1. Run the Windows x64 setup and choose an install folder you can write to. For
+   the portable download, extract the ZIP and run Campaign Overlay.exe instead.
+2. Open Campaign Overlay from the Start menu. Start Path of Exile 2 in windowed
+   or borderless mode. If the launcher displays Game log not found, select
+   Find Client.txt and choose logs\Client.txt in your PoE 2 installation.
+3. Enter your character. The overlay follows the campaign from the game log.
+   Open Permanent Rewards to review or check bonuses for your character.
+   A Path of Building build and beta features are optional.
+
+The guide covers Early Access 0.5.5 Acts 1-4. The permanent rewards checklist
+also includes the Early Access Interludes.
+
+To update, close the overlay and install to the same folder. The installer
+keeps progress.json, rewards.json, overlay-settings.json, build-link.json and
+log-settings.json. Uninstall removes the program and shortcuts and leaves your
+saved files in that folder. Use a different writable folder for a separate
+portable copy.
+
+The program reads the local game log, and stores settings and character
+progress locally. If you turn on beta build guidance, it can read a manually
+requested screen image and optional local PoB2 data. See the README for details.
+
+This release is unsigned. Windows can show Unknown publisher or a Microsoft
+Defender SmartScreen prompt. Use the official release page and verify the
+published SHA-256 if you want to confirm your download.
+
+This is an independent community project. It is not affiliated with or endorsed
+by Grinding Gear Games.
+https://github.com/OptimumAF/poe2-campaign-overlay/releases

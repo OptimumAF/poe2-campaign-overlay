@@ -1,0 +1,2417 @@
+use std::{
+    cell::RefCell,
+    io,
+    path::PathBuf,
+    ptr::{null, null_mut},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use windows_sys::{
+    Win32::{
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+        Graphics::Gdi::*,
+        System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
+        UI::{
+            Input::{
+                GetRawInputData, HRAWINPUT,
+                KeyboardAndMouse::{
+                    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_OEM_4,
+                    VK_OEM_6, VK_SHIFT,
+                },
+                RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE,
+                RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
+            },
+            Shell::{FOLDERID_Documents, SHGetKnownFolderPath},
+            WindowsAndMessaging::*,
+        },
+    },
+    w,
+};
+
+use crate::{
+    build::Link,
+    build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
+    client_log::{ClientLog, Event, Update, reward_history},
+    guide::{Resume, Tracker},
+    log_setup::{self, Status, StatusWindow},
+    passive::PassivePath,
+    preferences::{BracketKeys, Preferences},
+    reward_log::Observations,
+    rewards, rewards_window, show_rewards_error, storage,
+};
+
+const WIDTH: i32 = 528;
+const MAX_HEIGHT: i32 = 540;
+const HEADER_HEIGHT: i32 = 37;
+const HOVER_DELAY: Duration = Duration::from_millis(350);
+const RESUME_TIME: Duration = Duration::from_secs(12);
+const PREVIOUS: RECT = box_at(108, 6, 132, 31);
+const NEXT: RECT = box_at(133, 6, 157, 31);
+const SETTINGS: RECT = box_at(378, 6, 404, 31);
+const FOLLOW: RECT = box_at(407, 6, 433, 31);
+const INFO: RECT = box_at(436, 6, 462, 31);
+const LOCK: RECT = box_at(464, 6, 489, 31);
+const CLOSE: RECT = box_at(492, 6, 516, 31);
+const LOG_TIMER: usize = 1;
+const WINDOW_TIMER: usize = 2;
+const MASK: COLORREF = rgb(1, 2, 3);
+const TEXT: COLORREF = rgb(247, 244, 240);
+const MUTED: COLORREF = rgb(184, 187, 190);
+const DONE: COLORREF = rgb(150, 151, 154);
+const ACCENT: COLORREF = rgb(240, 186, 106);
+
+thread_local! {
+    static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+}
+
+struct PendingScan {
+    receiver: Receiver<io::Result<Scan>>,
+    bounds: Bounds,
+    passive_only: bool,
+    generation: u32,
+    started: Instant,
+    character: Option<String>,
+    identified: bool,
+}
+
+struct ScanEvidence {
+    started: Instant,
+    character: Option<String>,
+    identified: bool,
+    panel: Option<Panel>,
+    recommendation: bool,
+    equipment_seen: Option<Instant>,
+    imported_at: Option<SystemTime>,
+}
+
+#[derive(Default)]
+struct Guidance {
+    link: Link,
+    reward_profile: Option<String>,
+    logged_character: Option<String>,
+    passive_path: Option<Arc<PassivePath>>,
+    equipped: Option<Equipped>,
+    equipped_at: Option<Instant>,
+    hint: Option<Hint>,
+    evidence: Option<ScanEvidence>,
+    pending: Option<PendingScan>,
+    highlight: HWND,
+    key_held: bool,
+    click_held: bool,
+    due: Option<Instant>,
+    viewport: Option<Bounds>,
+    generation: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RewardReview {
+    group: usize,
+    character: String,
+    count: usize,
+}
+
+struct ResumeNotice {
+    details: Resume,
+    expires: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoverTarget {
+    Objective(usize),
+    Build,
+    Review,
+}
+
+#[derive(Default)]
+struct OverlayDetails {
+    resume: Option<ResumeNotice>,
+    review: Option<RewardReview>,
+    resume_rect: Option<RECT>,
+    review_rect: Option<RECT>,
+    hint_rect: Option<RECT>,
+    hover: Option<(HoverTarget, Instant)>,
+    next_hover_refresh: Option<Instant>,
+    explanation: Option<String>,
+}
+
+struct Overlay {
+    tracker: Tracker,
+    guidance: Guidance,
+    task_window: HWND,
+    status_window: Option<StatusWindow>,
+    log: ClientLog,
+    next_log_detection: Instant,
+    reward_history: Option<Receiver<io::Result<Observations>>>,
+    reward_selection: Option<rewards::Selection>,
+    state_path: Option<PathBuf>,
+    preview: bool,
+    readable: bool,
+    save_failed: bool,
+    prefs: Preferences,
+    keys: BracketKeys,
+    anchor: Option<(i32, i32, i32, i32)>,
+    shift: (i32, i32),
+    hover: bool,
+    cursor: Option<usize>,
+    rows: Vec<(usize, RECT)>,
+    details: OverlayDetails,
+    action_end: i32,
+    height: i32,
+    dirty: bool,
+}
+
+pub fn show_error(error: &str) {
+    let error = wide(error);
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            error.as_ptr(),
+            w!("Campaign Overlay"),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+}
+
+pub fn run(
+    preview: bool,
+    state_path: Option<PathBuf>,
+    log: ClientLog,
+    mut tracker: Tracker,
+) -> io::Result<()> {
+    let prefs_path = state_path
+        .as_ref()
+        .map(|path| path.with_file_name("overlay-settings.json"));
+    let prefs = Preferences::load(prefs_path.as_deref()).unwrap_or_default();
+    let reward_selection = state_path.as_ref().and_then(|path| {
+        rewards::selected_character(&path.with_file_name("rewards.json"))
+            .ok()
+            .flatten()
+    });
+    let profile = reward_selection
+        .as_ref()
+        .map(|selection| selection.character.clone());
+    tracker.select_profile(profile.clone());
+    let reward_history =
+        (!preview && log.path.is_file()).then(|| read_reward_history(log.path.clone()));
+    OVERLAY.with(|state| {
+        state.replace(Some(Overlay {
+            tracker,
+            guidance: Guidance {
+                reward_profile: profile,
+                ..Guidance::default()
+            },
+            task_window: null_mut(),
+            status_window: None,
+            log,
+            next_log_detection: Instant::now(),
+            reward_history,
+            reward_selection,
+            state_path,
+            preview,
+            readable: true,
+            save_failed: false,
+            prefs,
+            keys: BracketKeys::default(),
+            anchor: None,
+            shift: (0, 0),
+            hover: false,
+            cursor: None,
+            rows: Vec::new(),
+            details: OverlayDetails::default(),
+            action_end: HEADER_HEIGHT,
+            height: HEADER_HEIGHT,
+            dirty: true,
+        }))
+    });
+
+    let class = if preview {
+        w!("CampaignOverlayPreview")
+    } else {
+        w!("CampaignOverlay")
+    };
+    unsafe {
+        let existing = FindWindowW(class, null());
+        if !existing.is_null() {
+            let status = FindWindowW(w!("CampaignOverlayReadiness"), null());
+            if !preview && !status.is_null() && IsWindowVisible(status) != 0 {
+                ShowWindow(status, SW_RESTORE);
+                SetForegroundWindow(status);
+            }
+            return Ok(());
+        }
+        let module = GetModuleHandleW(null());
+        let wndclass = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: module,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        if RegisterClassW(&wndclass) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ex_style = if preview {
+            WS_EX_APPWINDOW | WS_EX_LAYERED
+        } else {
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED
+        };
+        let title = if preview {
+            w!("Campaign Overlay Preview")
+        } else {
+            w!("Campaign Overlay")
+        };
+        let window = CreateWindowExW(
+            ex_style,
+            class,
+            title,
+            WS_POPUP,
+            96,
+            120,
+            WIDTH,
+            HEADER_HEIGHT,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        if window.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let tasks_class = w!("CampaignOverlayTasks");
+        let tasks_wndclass = WNDCLASSW {
+            lpfnWndProc: Some(task_window_proc),
+            lpszClassName: tasks_class,
+            ..wndclass
+        };
+        if RegisterClassW(&tasks_wndclass) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let locked = OVERLAY.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .is_some_and(|app| app.tracker.tasks_locked)
+        });
+        let tasks = CreateWindowExW(
+            task_style(preview, locked),
+            tasks_class,
+            w!("Campaign Overlay Tasks"),
+            WS_POPUP,
+            96,
+            120 + HEADER_HEIGHT,
+            WIDTH,
+            1,
+            window,
+            null_mut(),
+            module,
+            null(),
+        );
+        if tasks.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        OVERLAY.with(|state| {
+            if let Some(app) = state.borrow_mut().as_mut() {
+                app.task_window = tasks;
+                if !preview {
+                    app.status_window = Some(StatusWindow::create(window)?);
+                    app.poll_log(window);
+                    app.poll_window(window);
+                }
+                app.render(window)?;
+            }
+            Ok::<(), io::Error>(())
+        })?;
+        if !preview && prefs.screen_guidance_beta {
+            register_guidance_input(window, true);
+        }
+        if SetTimer(window, LOG_TIMER, 350, None) == 0
+            || SetTimer(window, WINDOW_TIMER, 24, None) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if preview {
+            ShowWindow(window, SW_SHOW);
+            ShowWindow(tasks, SW_SHOWNOACTIVATE);
+        }
+        let mut message = MSG::default();
+        loop {
+            match GetMessageW(&mut message, null_mut(), 0, 0) {
+                -1 => return Err(io::Error::last_os_error()),
+                0 => break,
+                _ if rewards_window::route_message(&message) || readiness_message(&message) => {}
+                _ => {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_reward_history(path: PathBuf) -> Receiver<io::Result<Observations>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(reward_history(&path));
+    });
+    receiver
+}
+
+fn readiness_message(message: &MSG) -> bool {
+    let handle = OVERLAY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|app| app.status_window.as_ref().map(|status| status.handle))
+    });
+    handle.is_some_and(|handle| unsafe {
+        IsWindowVisible(handle) != 0 && IsDialogMessageW(handle, message) != 0
+    })
+}
+
+unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_DESTROY {
+        unsafe { PostQuitMessage(0) };
+        return 0;
+    }
+    let result = OVERLAY.with(|slot| {
+        let mut state = slot.try_borrow_mut().ok()?;
+        let app = state.as_mut()?;
+        unsafe {
+            match msg {
+                WM_TIMER if wp == LOG_TIMER => {
+                    app.poll_log(window);
+                    Some(0)
+                }
+                WM_TIMER if wp == WINDOW_TIMER => {
+                    app.poll_window(window);
+                    Some(0)
+                }
+                log_setup::ACTION if wp == log_setup::BROWSE => {
+                    app.browse_log(window, lp as HWND);
+                    Some(0)
+                }
+                log_setup::ACTION if wp == log_setup::EXIT => {
+                    DestroyWindow(window);
+                    Some(0)
+                }
+                WM_INPUT if app.prefs.screen_guidance_beta => {
+                    match guidance_input(lp) {
+                        Some(GuidanceInput::PassiveKey(pressed)) => {
+                            app.dirty |= app.guidance.passive_key(pressed);
+                        }
+                        Some(GuidanceInput::Scroll)
+                            if game_window() == Some(GetForegroundWindow()) =>
+                        {
+                            app.guidance.clear_target();
+                        }
+                        _ => {}
+                    }
+                    None
+                }
+                WM_MOUSEACTIVATE if !app.preview => Some(MA_NOACTIVATE as LRESULT),
+                WM_NCHITTEST => {
+                    let mut point = coord(lp);
+                    ScreenToClient(window, &mut point);
+                    let drag = (0..HEADER_HEIGHT).contains(&point.y) && !app.header_control(point);
+                    Some(if drag { HTCAPTION } else { HTCLIENT } as LRESULT)
+                }
+                WM_WINDOWPOSCHANGED => {
+                    app.position_tasks(window, false);
+                    None
+                }
+                WM_EXITSIZEMOVE => {
+                    if let Some((x, y, _, _)) = app.anchor {
+                        let mut rect = RECT::default();
+                        if GetWindowRect(window, &mut rect) != 0 {
+                            app.shift = (rect.left - x, rect.top - y);
+                        }
+                    }
+                    Some(0)
+                }
+                WM_LBUTTONUP => {
+                    let point = coord(lp);
+                    if app.hover && contains(&CLOSE, point) {
+                        DestroyWindow(window);
+                    } else {
+                        app.click_header(point);
+                    }
+                    Some(0)
+                }
+                WM_KEYDOWN if app.preview && wp == 0x1b => {
+                    DestroyWindow(window);
+                    Some(0)
+                }
+                _ => None,
+            }
+        }
+    });
+    result.unwrap_or_else(|| unsafe { DefWindowProcW(window, msg, wp, lp) })
+}
+
+unsafe extern "system" fn task_window_proc(
+    window: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_LBUTTONUP => {
+            OVERLAY.with(|slot| {
+                if let Ok(mut state) = slot.try_borrow_mut()
+                    && let Some(app) = state.as_mut()
+                {
+                    let mut point = coord(lp);
+                    point.y += app.action_end;
+                    app.click_task(point);
+                }
+            });
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(window, msg, wp, lp) }
+}
+
+fn task_style(preview: bool, locked: bool) -> u32 {
+    WS_EX_TOOLWINDOW
+        | WS_EX_NOACTIVATE
+        | WS_EX_LAYERED
+        | if preview { 0 } else { WS_EX_TOPMOST }
+        | if locked { WS_EX_TRANSPARENT } else { 0 }
+}
+
+fn set_task_lock(window: HWND, locked: bool) -> bool {
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        if style == 0 {
+            return false;
+        }
+        let next = if locked {
+            style | WS_EX_TRANSPARENT as isize
+        } else {
+            style & !(WS_EX_TRANSPARENT as isize)
+        };
+        if style == next {
+            return true;
+        }
+        if SetWindowLongPtrW(window, GWL_EXSTYLE, next) == 0 {
+            return false;
+        }
+        SetWindowPos(
+            window,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        true
+    }
+}
+
+impl Overlay {
+    fn header_settings_and_follow(&self) -> [RECT; 2] {
+        if self.prefs.screen_guidance_beta {
+            [SETTINGS, FOLLOW]
+        } else {
+            [FOLLOW, INFO]
+        }
+    }
+
+    fn header_control(&self, point: POINT) -> bool {
+        [PREVIOUS, NEXT, LOCK, CLOSE]
+            .into_iter()
+            .chain(self.header_settings_and_follow())
+            .any(|rect| contains(&rect, point))
+            || self.info_control(point)
+    }
+
+    fn click_header(&mut self, point: POINT) {
+        if self
+            .details
+            .resume_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+        {
+            self.details.resume = None;
+            self.details.resume_rect = None;
+            self.clear_hover();
+            self.dirty = true;
+            return;
+        }
+        if self
+            .details
+            .review_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+        {
+            if let Some(review) = &self.details.review {
+                let path = self
+                    .state_path
+                    .as_ref()
+                    .map(|path| path.with_file_name("rewards.json"));
+                if let Err(error) = rewards_window::show_filtered(
+                    path,
+                    review.group,
+                    self.log.path.clone(),
+                    &review.character,
+                    self.tracker.detected_rewards(),
+                ) {
+                    show_rewards_error(&error);
+                }
+            }
+            return;
+        }
+        let [settings, follow] = self.header_settings_and_follow();
+        let in_control = |rect: &RECT| contains(rect, point);
+        if in_control(&settings) {
+            let path = self
+                .state_path
+                .as_ref()
+                .map(|path| path.with_file_name("rewards.json"));
+            let act = self.tracker.guide.pages[self.tracker.page].act;
+            let group = if (1..=4).contains(&act) {
+                (act - 1) as usize
+            } else {
+                0
+            };
+            if let Err(error) = rewards_window::show_settings(path, group, self.log.path.clone()) {
+                show_rewards_error(&error);
+            }
+        } else if self.info_control(point) {
+            if self.guidance.link.build.is_none() {
+                let path = self
+                    .state_path
+                    .as_ref()
+                    .map(|path| path.with_file_name("rewards.json"));
+                if let Err(error) = rewards_window::show_build(path, 0, self.log.path.clone()) {
+                    show_rewards_error(&error);
+                }
+            } else {
+                self.guidance.start_scan(game_window(), false);
+                self.dirty = true;
+            }
+        } else if in_control(&follow) {
+            self.tracker.toggle_follow();
+            self.persist();
+            self.dirty = true;
+        } else if in_control(&PREVIOUS) {
+            self.move_page(-1);
+        } else if in_control(&NEXT) {
+            self.move_page(1);
+        } else if in_control(&LOCK) {
+            let locked = !self.tracker.tasks_locked;
+            if set_task_lock(self.task_window, locked) {
+                self.tracker.tasks_locked = locked;
+                self.cursor = None;
+                self.persist();
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn info_control(&self, point: POINT) -> bool {
+        self.prefs.screen_guidance_beta && contains(&INFO, point)
+    }
+
+    fn click_task(&mut self, point: POINT) {
+        if self.tracker.tasks_locked {
+            return;
+        }
+        if let Some(index) = self.objective_at(point)
+            && self.tracker.toggle_objective(index)
+        {
+            self.persist();
+            self.dirty = true;
+        }
+    }
+
+    fn objective_at(&self, point: POINT) -> Option<usize> {
+        self.rows
+            .iter()
+            .find_map(|(index, rect)| contains(rect, point).then_some(*index))
+    }
+
+    fn move_page(&mut self, offset: isize) {
+        let page = self.tracker.page;
+        self.tracker.manual(offset);
+        if self.tracker.page != page {
+            self.persist();
+            self.dirty = true;
+        }
+    }
+
+    fn poll_window(&mut self, window: HWND) {
+        let foreground = unsafe { GetForegroundWindow() };
+        let game = (!self.preview).then(game_window).flatten();
+        if !self.preview {
+            if let Some(status) = &mut self.status_window {
+                status.update(if !self.readable {
+                    if self.log.path.is_file() {
+                        Status::Unreadable
+                    } else {
+                        Status::Missing
+                    }
+                } else if game.is_some() {
+                    Status::Attached
+                } else {
+                    Status::Waiting
+                });
+            }
+            self.place(window, game.filter(|_| self.readable), foreground);
+        }
+        let active = if self.preview {
+            foreground == window
+        } else {
+            game == Some(foreground)
+        };
+        let keys = (active && !key_down(VK_CONTROL) && !key_down(VK_MENU) && !key_down(VK_SHIFT))
+            .then(|| [key_down(VK_OEM_4), key_down(VK_OEM_6)]);
+        let offset = self.keys.update(keys);
+        if self.prefs.screen_guidance_beta && self.guidance.poll(game, foreground) {
+            if self
+                .details
+                .hover
+                .is_some_and(|(target, _)| target == HoverTarget::Build)
+            {
+                self.clear_hover();
+            }
+            self.dirty = true;
+        }
+        if offset != 0 {
+            self.move_page(offset);
+        }
+
+        let visible = unsafe { IsWindowVisible(window) != 0 };
+        let position = visible
+            .then(|| pointer_in_window(window, self.height))
+            .flatten();
+        let hover = position.is_some();
+        let row = position
+            .filter(|_| !self.tracker.tasks_locked)
+            .and_then(|point| self.objective_at(point));
+        if self.hover != hover || self.cursor != row {
+            self.hover = hover;
+            self.cursor = row;
+            self.dirty = true;
+        }
+        let now = Instant::now();
+        if let Some(resume) = self.details.resume.as_mut().filter(|_| visible)
+            && now >= *resume.expires.get_or_insert(now + RESUME_TIME)
+        {
+            self.details.resume = None;
+            self.clear_hover();
+            self.dirty = true;
+        }
+        self.update_hover(position, now);
+        if self.dirty && visible {
+            let _ = self.render(window);
+        }
+    }
+
+    fn update_hover(&mut self, position: Option<POINT>, now: Instant) {
+        let target = position.and_then(|point| {
+            if self
+                .details
+                .review_rect
+                .as_ref()
+                .is_some_and(|rect| contains(rect, point))
+            {
+                Some(HoverTarget::Review)
+            } else if self
+                .details
+                .hint_rect
+                .as_ref()
+                .is_some_and(|rect| contains(rect, point))
+            {
+                Some(HoverTarget::Build)
+            } else {
+                self.objective_at(point).map(HoverTarget::Objective)
+            }
+        });
+        if self.details.hover.map(|(current, _)| current) != target {
+            self.details.hover = target.map(|target| (target, now));
+            self.details.next_hover_refresh = None;
+            self.dirty |= self.details.explanation.take().is_some();
+        }
+        if let Some((target, since)) = self.details.hover
+            && now.saturating_duration_since(since) >= HOVER_DELAY
+            && self
+                .details
+                .next_hover_refresh
+                .is_none_or(|next| now >= next)
+        {
+            let next = match target {
+                HoverTarget::Objective(index) => self.tracker.objective_explanation(index),
+                HoverTarget::Build => self.guidance.explanation(now, SystemTime::now()),
+                HoverTarget::Review => Some("This count uses your saved checks and rewards confirmed by the game log. Click to open this character’s act checklist.".into()),
+            };
+            self.details.next_hover_refresh = Some(now + Duration::from_secs(1));
+            if self.details.explanation != next {
+                self.details.explanation = next;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn clear_hover(&mut self) {
+        self.details.hover = None;
+        self.details.next_hover_refresh = None;
+        self.dirty |= self.details.explanation.take().is_some();
+    }
+
+    fn poll_log(&mut self, window: HWND) {
+        if !self.preview
+            && self.log.path.as_os_str().is_empty()
+            && Instant::now() >= self.next_log_detection
+        {
+            self.next_log_detection = Instant::now() + Duration::from_secs(3);
+            if let Some(path) = log_setup::detect() {
+                self.set_log(path);
+            }
+        }
+        let prefs_path = self
+            .state_path
+            .as_ref()
+            .map(|path| path.with_file_name("overlay-settings.json"));
+        if let Ok(prefs) = Preferences::load(prefs_path.as_deref())
+            && prefs != self.prefs
+        {
+            if prefs.screen_guidance_beta != self.prefs.screen_guidance_beta {
+                if !self.preview {
+                    register_guidance_input(window, prefs.screen_guidance_beta);
+                }
+                if !prefs.screen_guidance_beta {
+                    self.guidance.stop();
+                }
+            }
+            self.prefs = prefs;
+            self.dirty = true;
+        }
+        let link_path = self
+            .state_path
+            .as_ref()
+            .map(|path| path.with_file_name("build-link.json"));
+        if let Ok(link) = Link::load(link_path.as_deref()) {
+            let character = link.build.as_ref().map_or("", |_| &link.character);
+            self.dirty |= self.tracker.set_linked_character(character);
+            if self.prefs.screen_guidance_beta && link != self.guidance.link {
+                self.guidance.passive_path = link
+                    .build
+                    .as_ref()
+                    .and_then(|build| PassivePath::load(build, &crate::build::pob_root()?))
+                    .map(Arc::new);
+                self.guidance.link = link;
+                self.guidance.clear_equipped();
+                self.dirty |= self.guidance.clear();
+            }
+        }
+        let previous_profile = self.tracker.session_character().map(str::to_owned);
+        let mut profile_changed = false;
+        if let Some(path) = self.state_path.as_ref()
+            && let Ok(selection) = rewards::selected_character(&path.with_file_name("rewards.json"))
+            && self.reward_selection != selection
+        {
+            self.reward_selection = selection;
+            let active = self
+                .reward_selection
+                .as_ref()
+                .map(|selection| selection.character.clone());
+            if self.guidance.reward_profile != active {
+                self.guidance.reward_profile = active.clone();
+                if self.guidance.link.character.is_empty() {
+                    self.guidance.clear_equipped();
+                    self.dirty |= self.guidance.clear();
+                }
+            }
+            profile_changed = self.tracker.select_profile(active);
+        }
+        let before_zone = self.tracker.zone.clone();
+        let page = self.tracker.page;
+        let readable = self.readable;
+        let mut completed = match self.log.poll() {
+            Ok(update) => {
+                self.readable = true;
+                self.tracker.apply_log(update)
+            }
+            Err(_) => {
+                self.readable = false;
+                false
+            }
+        };
+        if let Some(receiver) = &self.reward_history {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.reward_history = None;
+                    if let Ok(history) = result {
+                        completed |= self.tracker.merge_reward_history(history);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.reward_history = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let profile_changed =
+            profile_changed || self.tracker.session_character() != previous_profile.as_deref();
+        if page != self.tracker.page || completed || self.save_failed || profile_changed {
+            self.persist();
+            self.dirty = true;
+            self.clear_hover();
+        }
+        let character = self.tracker.logged_character().map(str::to_owned);
+        if before_zone != self.tracker.zone || self.guidance.logged_character != character {
+            self.guidance.logged_character = character;
+            self.guidance.clear_equipped();
+            self.dirty |= self.guidance.clear();
+        }
+        self.update_notices();
+        self.dirty |= readable != self.readable;
+    }
+
+    fn browse_log(&mut self, window: HWND, owner: HWND) {
+        match log_setup::pick(owner) {
+            Ok(Some(path)) => {
+                if let Err(error) = std::fs::File::open(&path) {
+                    show_error(&format!("Could not read the selected log. {error}"));
+                    return;
+                }
+                if let Err(error) = log_setup::save(self.state_path.as_deref(), &path) {
+                    show_error(&format!(
+                        "The log will be used for this run. Could not save its location. {error}"
+                    ));
+                }
+                self.set_log(path);
+                self.poll_log(window);
+            }
+            Ok(None) => {}
+            Err(error) => show_error(&error.to_string()),
+        }
+    }
+
+    fn set_log(&mut self, path: PathBuf) {
+        self.reward_history = Some(read_reward_history(path.clone()));
+        self.log = ClientLog::new(path);
+        self.tracker.apply_log(Update {
+            replay: false,
+            events: vec![Event::Login],
+        });
+        self.guidance.clear_equipped();
+        self.guidance.clear();
+        self.clear_hover();
+        self.dirty = true;
+    }
+
+    fn update_notices(&mut self) {
+        if self.details.resume.as_ref().is_some_and(|notice| {
+            self.tracker
+                .session_character()
+                .is_none_or(|name| !name.eq_ignore_ascii_case(&notice.details.character))
+        }) {
+            self.details.resume = None;
+            self.dirty = true;
+        }
+        if let Some(details) = self.tracker.take_resume() {
+            self.details.resume = Some(ResumeNotice {
+                details,
+                expires: None,
+            });
+            self.clear_hover();
+            self.dirty = true;
+        }
+        let review = self.tracker.review_act().and_then(|(act, character)| {
+            let group = usize::from(act.checked_sub(1)?);
+            if act > 4 {
+                return None;
+            }
+            let path = self
+                .state_path
+                .as_ref()
+                .map(|path| path.with_file_name("rewards.json"));
+            let observed = self.tracker.detected_rewards();
+            let preview_count = self
+                .preview
+                .then(|| rewards_window::preview_unconfirmed(observed, character, group))
+                .flatten();
+            let count = if let Some(count) = preview_count {
+                count
+            } else {
+                rewards::unconfirmed(path.as_deref(), observed, character, group).ok()?
+            };
+            (count > 0).then(|| RewardReview {
+                group,
+                character: character.to_owned(),
+                count,
+            })
+        });
+        if self.details.review != review {
+            self.details.review = review;
+            self.dirty = true;
+        }
+    }
+
+    fn persist(&mut self) {
+        self.save_failed = self
+            .state_path
+            .as_deref()
+            .is_some_and(|path| storage::write(path, &self.tracker.progress()).is_err());
+    }
+
+    fn place(&mut self, window: HWND, game: Option<HWND>, foreground: HWND) {
+        let game = game.filter(|game| self.prefs.pin || *game == foreground);
+        let Some(game) = game.and_then(game_bounds) else {
+            if self.anchor.take().is_some() {
+                unsafe {
+                    ShowWindow(self.task_window, SW_HIDE);
+                    ShowWindow(window, SW_HIDE);
+                }
+            }
+            return;
+        };
+        let left = game.left + ((game.right - game.left - WIDTH) / 2).max(0);
+        let top = game.top;
+        let anchor = (left, top, game.right, game.bottom);
+        if self.anchor == Some(anchor) {
+            return;
+        }
+        self.anchor = Some(anchor);
+        let x = (left + self.shift.0).clamp(game.left, (game.right - WIDTH).max(game.left));
+        let y = (top + self.shift.1).clamp(game.top, (game.bottom - self.height).max(game.top));
+        unsafe {
+            SetWindowPos(
+                window,
+                HWND_TOPMOST,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        };
+        self.position_tasks(window, true);
+    }
+
+    fn position_tasks(&self, header: HWND, show: bool) {
+        if self.task_window.is_null() {
+            return;
+        }
+        let mut rect = RECT::default();
+        unsafe {
+            if GetWindowRect(header, &mut rect) != 0 {
+                let flags = SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOZORDER
+                    | if show { SWP_SHOWWINDOW } else { 0 };
+                SetWindowPos(
+                    self.task_window,
+                    null_mut(),
+                    rect.left,
+                    rect.top + self.action_end,
+                    0,
+                    0,
+                    flags,
+                );
+            }
+        }
+    }
+
+    fn render(&mut self, window: HWND) -> io::Result<()> {
+        let surface = Surface::new()?;
+        self.draw(&surface);
+        surface.apply_alpha(self.height, self.prefs.background_alpha());
+        surface.display(window, 0, self.action_end)?;
+        surface.display(
+            self.task_window,
+            self.action_end,
+            self.height - self.action_end,
+        )?;
+        self.position_tasks(window, false);
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn draw(&mut self, surface: &Surface) {
+        let page = &self.tracker.guide.pages[self.tracker.page];
+        let dc = surface.dc;
+        let mut action_end = HEADER_HEIGHT;
+        let mut resume_lines = Vec::new();
+        self.details.resume_rect = None;
+        if let Some(notice) = &self.details.resume {
+            let resume = &notice.details;
+            let mut y = action_end + 28;
+            for (label, value) in [
+                (
+                    "Last",
+                    resume
+                        .last
+                        .as_deref()
+                        .unwrap_or("No confirmed objective yet"),
+                ),
+                (
+                    "Next",
+                    resume
+                        .next
+                        .as_deref()
+                        .unwrap_or("Check the current guide page"),
+                ),
+            ]
+            .into_iter()
+            .chain(resume.errand.as_deref().map(|errand| ("Town", errand)))
+            {
+                let text = format!("{label} · {value}");
+                let bottom = y + measure(dc, &text, WIDTH - 42) + 2;
+                resume_lines.push((box_at(17, y, WIDTH - 20, bottom), text));
+                y = bottom;
+            }
+            self.details.resume_rect = Some(box_at(0, action_end, WIDTH, y + 8));
+            action_end = y + 8;
+        }
+        self.details.review_rect = self.details.review.as_ref().map(|_| {
+            let top = action_end;
+            action_end += 27;
+            box_at(0, top, WIDTH, action_end)
+        });
+        self.action_end = action_end;
+        self.rows.clear();
+        let mut y = self.action_end + 3;
+        if self.details.resume.is_none() {
+            for objective in self.tracker.objectives() {
+                let height = measure(dc, objective.text, WIDTH - 58) + 8;
+                self.rows
+                    .push((objective.index, box_at(10, y, WIDTH - 10, y + height)));
+                y += height;
+            }
+        }
+        let guidance_start = y + 5;
+        let hint = if self.prefs.screen_guidance_beta && self.details.resume.is_none() {
+            self.guidance.hint.as_ref()
+        } else {
+            None
+        };
+        self.details.hint_rect = hint.map(|hint| {
+            y = guidance_start + 8 + measure(dc, &hint.text, WIDTH - 50).min(58);
+            box_at(12, guidance_start, WIDTH - 12, y + 4)
+        });
+        let help = self.details.explanation.as_ref().map(|text| {
+            let start = y + 7;
+            y = start + 29 + measure(dc, text, WIDTH - 52).min(120);
+            (box_at(8, start, WIDTH - 8, y), text)
+        });
+        self.height = y + 6;
+        debug_assert!(self.height <= MAX_HEIGHT);
+        fill(dc, box_at(0, 0, WIDTH, self.height), MASK);
+        let label = format!("Act {}", page.act);
+        let count = format!(
+            "{} of {}",
+            self.tracker.page + 1,
+            self.tracker.guide.pages.len()
+        );
+        let title = if self.preview {
+            format!("{} · Preview", page.title)
+        } else {
+            page.title.clone()
+        };
+        let line = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+        draw_label(
+            dc,
+            box_at(14, 4, 61, 33),
+            &label,
+            ACCENT,
+            14,
+            Font::Label,
+            line,
+        );
+        draw_label(
+            dc,
+            box_at(65, 4, 109, 33),
+            &count,
+            MUTED,
+            12,
+            Font::Body,
+            line,
+        );
+        let [settings, follow] = self.header_settings_and_follow();
+        let warning = self.save_failed || !self.readable;
+        let title_right = settings.left - if warning { 31 } else { 4 };
+        draw_label(
+            dc,
+            box_at(166, 4, title_right, 33),
+            &title,
+            TEXT,
+            17,
+            Font::Label,
+            line,
+        );
+        if self.hover {
+            let (following, follow_color) = if self.tracker.follow {
+                ("⟳", ACCENT)
+            } else {
+                ("▷", TEXT)
+            };
+            for (rect, glyph, color) in [
+                (
+                    PREVIOUS,
+                    "‹",
+                    if self.tracker.page > 0 { TEXT } else { DONE },
+                ),
+                (
+                    NEXT,
+                    "›",
+                    if self.tracker.page + 1 < self.tracker.guide.pages.len() {
+                        TEXT
+                    } else {
+                        DONE
+                    },
+                ),
+                (settings, "⚙", TEXT),
+                (follow, following, follow_color),
+                (CLOSE, "×", TEXT),
+            ] {
+                draw_label(dc, rect, glyph, color, 19, Font::Body, line | DT_CENTER);
+            }
+            if self.prefs.screen_guidance_beta {
+                let color = if self.guidance.link.build.is_some() {
+                    ACCENT
+                } else {
+                    TEXT
+                };
+                draw_label(dc, INFO, "ⓘ", color, 19, Font::Body, line | DT_CENTER);
+            }
+            draw_lock(dc, self.tracker.tasks_locked);
+        }
+        if warning {
+            draw_label(
+                dc,
+                box_at(title_right, 4, settings.left - 4, 33),
+                "⚠",
+                ACCENT,
+                16,
+                Font::Body,
+                line | DT_RIGHT,
+            );
+        }
+        if let (Some(rect), Some(notice)) = (self.details.resume_rect, &self.details.resume) {
+            fill(dc, rect, rgb(26, 30, 36));
+            draw_label(
+                dc,
+                box_at(17, rect.top + 4, WIDTH - 45, rect.top + 25),
+                &format!("Resume {}", notice.details.character),
+                ACCENT,
+                15,
+                Font::Label,
+                line,
+            );
+            draw_label(
+                dc,
+                box_at(WIDTH - 42, rect.top + 4, WIDTH - 15, rect.top + 25),
+                "×",
+                TEXT,
+                20,
+                Font::Body,
+                line | DT_CENTER,
+            );
+            for (bounds, text) in resume_lines {
+                draw_label(dc, bounds, &text, TEXT, 14, Font::Body, DT_WORDBREAK);
+            }
+        }
+        if let (Some(rect), Some(review)) = (self.details.review_rect, &self.details.review) {
+            fill(dc, rect, rgb(42, 35, 28));
+            let plural = if review.count == 1 { "" } else { "s" };
+            let text = format!(
+                "Act {} · {} permanent reward{plural} unconfirmed",
+                review.group + 1,
+                review.count
+            );
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH - 45, rect.bottom),
+                &text,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+            draw_label(
+                dc,
+                box_at(WIDTH - 42, rect.top, WIDTH - 15, rect.bottom),
+                "›",
+                ACCENT,
+                19,
+                Font::Body,
+                line | DT_CENTER,
+            );
+        }
+        for ((index, rect), objective) in self.rows.iter().zip(self.tracker.objectives()) {
+            let done = objective.checked;
+            let color = if done {
+                DONE
+            } else if self.cursor == Some(*index) {
+                ACCENT
+            } else {
+                TEXT
+            };
+            let mark = if done { "✓" } else { "•" };
+            let font = if done { Font::Completed } else { Font::Body };
+            draw_label(
+                dc,
+                box_at(15, rect.top + 4, 30, rect.bottom),
+                mark,
+                if done { DONE } else { ACCENT },
+                15,
+                Font::Body,
+                DT_SINGLELINE,
+            );
+            draw_label(
+                dc,
+                box_at(34, rect.top + 4, WIDTH - 24, rect.bottom),
+                objective.text,
+                color,
+                15,
+                font,
+                DT_WORDBREAK,
+            );
+        }
+        if let Some(hint) = hint {
+            fill(
+                dc,
+                box_at(15, guidance_start, WIDTH - 15, guidance_start + 1),
+                rgb(75, 62, 49),
+            );
+            draw_label(
+                dc,
+                box_at(
+                    17,
+                    guidance_start + 7,
+                    WIDTH - 20,
+                    self.details.hint_rect.unwrap().bottom,
+                ),
+                &hint.text,
+                ACCENT,
+                15,
+                Font::Label,
+                DT_WORDBREAK,
+            );
+        }
+        if let Some((rect, text)) = help {
+            fill(dc, rect, rgb(26, 30, 36));
+            fill(
+                dc,
+                box_at(rect.left, rect.top, rect.left + 2, rect.bottom),
+                ACCENT,
+            );
+            draw_label(
+                dc,
+                box_at(18, rect.top + 4, WIDTH - 20, rect.top + 25),
+                "Why am I seeing this?",
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+            draw_label(
+                dc,
+                box_at(18, rect.top + 24, WIDTH - 20, rect.bottom - 3),
+                text,
+                TEXT,
+                14,
+                Font::Body,
+                DT_WORDBREAK,
+            );
+        }
+    }
+}
+
+fn register_guidance_input(window: HWND, enable: bool) {
+    let keyboard = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 6,
+        dwFlags: if enable {
+            RIDEV_INPUTSINK
+        } else {
+            RIDEV_REMOVE
+        },
+        hwndTarget: if enable { window } else { null_mut() },
+    };
+    let devices = [
+        keyboard,
+        RAWINPUTDEVICE {
+            usUsage: 2,
+            ..keyboard
+        },
+    ];
+    unsafe {
+        RegisterRawInputDevices(
+            devices.as_ptr(),
+            devices.len() as u32,
+            size_of::<RAWINPUTDEVICE>() as u32,
+        );
+    }
+}
+
+impl Guidance {
+    fn stop(&mut self) {
+        self.clear();
+        self.show_highlight(None);
+        self.link = Link::default();
+        self.passive_path = None;
+        self.clear_equipped();
+        self.pending = None;
+        self.due = None;
+        self.key_held = false;
+        self.click_held = false;
+    }
+
+    fn passive_key(&mut self, down: bool) -> bool {
+        let pressed = down && !self.key_held;
+        self.key_held = down;
+        if !pressed
+            || self.link.build.is_none()
+            || game_window() != Some(unsafe { GetForegroundWindow() })
+            || key_down(VK_CONTROL)
+            || key_down(VK_MENU)
+            || key_down(VK_SHIFT)
+        {
+            return false;
+        }
+        let dirty = self.clear();
+        self.due = Some(Instant::now() + Duration::from_millis(300));
+        dirty
+    }
+
+    fn clear(&mut self) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        self.evidence = None;
+        self.hint.take().is_some()
+    }
+
+    fn clear_equipped(&mut self) {
+        self.equipped = None;
+        self.equipped_at = None;
+    }
+
+    fn explanation(&self, now: Instant, wall: SystemTime) -> Option<String> {
+        self.hint.as_ref()?;
+        let Some(evidence) = &self.evidence else {
+            return Some(
+                "Build guidance starts when you click i in PoE 2 or open the passive tree.".into(),
+            );
+        };
+        let (panel, reason) = match evidence.panel {
+            Some(Panel::SkillCutting) if evidence.recommendation => (
+                "Skill Gemcutting",
+                "The linked build calls for this gem. Its card was available, and the checked equipment did not contain it.",
+            ),
+            Some(Panel::SupportCutting) if evidence.recommendation => (
+                "Support Gemcutting",
+                "The linked build calls for this support on the selected skill. Its card was available, and the checked sockets for that skill did not contain it.",
+            ),
+            Some(Panel::SkillCutting) => (
+                "Skill Gemcutting",
+                "Compared available gem cards with the linked build and checked equipment.",
+            ),
+            Some(Panel::SupportCutting) => (
+                "Support Gemcutting",
+                "Checked the selected skill in the sidebar and compared its planned supports with the available cards.",
+            ),
+            Some(Panel::Skills) => (
+                "Skills",
+                "Read visible equipped skills and their supports for later Gemcutting checks.",
+            ),
+            Some(Panel::Passives) if evidence.recommendation => (
+                "Passive tree",
+                "Matched the build path to the visible tree and found a planned node next to an allocated node.",
+            ),
+            Some(Panel::Passives) => (
+                "Passive tree",
+                "Checked visible points and tried to align the linked build with the tree.",
+            ),
+            Some(Panel::Other) => (
+                "Game screen",
+                "The scan looked for Gemcutting, Skills, or the passive tree.",
+            ),
+            None => (
+                "Scan attempt",
+                "The screen check ended before a supported panel was read.",
+            ),
+        };
+        let character = match (evidence.character.as_deref(), evidence.identified) {
+            (Some(name), true) => format!("Character {name}"),
+            (Some(name), false) => format!("Profile {name} · game character unverified"),
+            (None, _) => "Character unverified".to_owned(),
+        };
+        let age = relative_age(now.saturating_duration_since(evidence.started));
+        let mut text = format!("{panel} · {age}\n{character}\n{reason}");
+        if matches!(
+            evidence.panel,
+            Some(Panel::SkillCutting | Panel::SupportCutting)
+        ) {
+            let skills_age = evidence.equipment_seen.map(|seen| {
+                format!(
+                    "Skills scan {}",
+                    relative_age(now.saturating_duration_since(seen))
+                )
+            });
+            let import_age = evidence.imported_at.map(|at| {
+                format!(
+                    "PoB import {}",
+                    relative_age(wall.duration_since(at).unwrap_or_default())
+                )
+            });
+            let equipment = skills_age.into_iter().chain(import_age).collect::<Vec<_>>();
+            text.push('\n');
+            if equipment.is_empty() {
+                text.push_str("Equipment outside this panel is unverified.");
+            } else {
+                text.push_str(&equipment.join(" · "));
+            }
+        }
+        Some(text)
+    }
+
+    fn start_scan(&mut self, game: Option<HWND>, passive_only: bool) {
+        if self.pending.is_some() {
+            return;
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        let Some((game, bounds)) = game
+            .filter(|game| *game == foreground)
+            .and_then(|game| Some((game, game_bounds(game)?)))
+        else {
+            if !passive_only {
+                self.hint = Some(Hint::text(
+                    "Focus PoE 2, then click i to inspect the screen.",
+                ));
+            }
+            return;
+        };
+        let Some(build) = self.link.build.clone() else {
+            return;
+        };
+        self.clear();
+        if !passive_only {
+            self.hint = Some(Hint::text("Reading game screen..."));
+        }
+        if !self.highlight.is_null() {
+            unsafe { ShowWindow(self.highlight, SW_HIDE) };
+        }
+        let (sender, receiver) = mpsc::channel();
+        let window = game as isize;
+        let path = self.passive_path.clone();
+        let identified = self.logged_character.is_some();
+        let character = self
+            .logged_character
+            .clone()
+            .or_else(|| (!self.link.character.is_empty()).then(|| self.link.character.clone()))
+            .or_else(|| self.reward_profile.clone());
+        let lookup = character.clone();
+        let started = Instant::now();
+        thread::spawn(move || {
+            let _ = sender.send(build_screen::read(
+                window,
+                bounds,
+                path.as_deref(),
+                &build,
+                lookup.as_deref(),
+            ));
+        });
+        self.pending = Some(PendingScan {
+            receiver,
+            bounds: bounds.into(),
+            passive_only,
+            generation: self.generation,
+            started,
+            character,
+            identified,
+        });
+    }
+
+    fn poll(&mut self, game: Option<HWND>, foreground: HWND) -> bool {
+        let active = game == Some(foreground);
+        let viewport = game.and_then(game_bounds).map(Bounds::from);
+        let click = key_down(VK_LBUTTON);
+        let clicked = click && !self.click_held;
+        self.click_held = click;
+        let mut dirty = false;
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            dirty |= self.clear();
+        }
+        if !active {
+            self.due = None;
+        }
+        if self.due.is_some_and(|at| Instant::now() >= at) {
+            self.due = None;
+            self.start_scan(game, true);
+        }
+        if active && key_down(VK_ESCAPE) && self.hint.is_some() {
+            dirty |= self.clear();
+        }
+        // A fresh UI action can move or dismiss the labelled target. Keep the text until the next scan.
+        if active && clicked {
+            self.clear_target();
+        }
+        if let Some(pending) = self.pending.as_ref() {
+            let result = match pending.receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err(io::Error::other("The screen reader stopped.")))
+                }
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                let pending = self.pending.take().expect("received a pending scan result");
+                if active
+                    && Some(pending.bounds) == viewport
+                    && pending.generation == self.generation
+                {
+                    if let Some(build) = &self.link.build {
+                        let mut evidence = ScanEvidence {
+                            started: pending.started,
+                            character: pending.character,
+                            identified: pending.identified,
+                            panel: None,
+                            recommendation: false,
+                            equipment_seen: self.equipped_at,
+                            imported_at: None,
+                        };
+                        match result {
+                            Ok(scan) => {
+                                let panel = scan.panel();
+                                evidence.panel = Some(panel);
+                                evidence.imported_at = scan.imported_at;
+                                self.hint =
+                                    scan.advise(build, &mut self.equipped, pending.passive_only);
+                                evidence.recommendation =
+                                    self.hint.as_ref().is_some_and(|hint| hint.target.is_some());
+                                if panel == Panel::Skills && !pending.passive_only {
+                                    self.equipped_at = Some(pending.started);
+                                }
+                            }
+                            Err(error) if !pending.passive_only => {
+                                self.hint =
+                                    Some(Hint::text(format!("Screen check failed. {error}")));
+                            }
+                            Err(_) => {}
+                        }
+                        self.evidence = self.hint.as_ref().map(|_| evidence);
+                        dirty = true;
+                    }
+                } else if let Some(hint) = self.hint.as_ref()
+                    && hint.text == "Reading game screen..."
+                {
+                    dirty |= self.clear();
+                }
+            }
+        }
+        let mark = if active {
+            self.hint
+                .as_ref()
+                .and_then(|hint| hint.target)
+                .zip(viewport)
+        } else {
+            None
+        };
+        self.show_highlight(mark);
+        dirty
+    }
+
+    fn clear_target(&mut self) {
+        if let Some(hint) = &mut self.hint {
+            hint.target = None;
+        }
+    }
+
+    fn show_highlight(&mut self, highlight: Option<(Bounds, Bounds)>) {
+        let Some((target, game)) = highlight else {
+            if !self.highlight.is_null() {
+                unsafe { ShowWindow(self.highlight, SW_HIDE) };
+            }
+            return;
+        };
+        if self.highlight.is_null() {
+            self.highlight = new_highlight();
+        }
+        if self.highlight.is_null() {
+            return;
+        }
+        let (x, y) = (
+            (game.left + target.left - 5).max(game.left),
+            (game.top + target.top - 4).max(game.top),
+        );
+        let width = (game.left + target.right + 5).min(game.right) - x;
+        let height = (game.top + target.bottom + 4).min(game.bottom) - y;
+        if width < 10 || height < 10 {
+            return;
+        }
+        unsafe {
+            let mut current = RECT::default();
+            if GetWindowRect(self.highlight, &mut current) != 0
+                && current.left == x
+                && current.top == y
+                && current.right - current.left == width
+                && current.bottom - current.top == height
+                && IsWindowVisible(self.highlight) != 0
+            {
+                return;
+            }
+            let outline = CreateRectRgn(0, 0, width, height);
+            let middle = CreateRectRgn(3, 3, width - 3, height - 3);
+            if !outline.is_null() && !middle.is_null() {
+                CombineRgn(outline, outline, middle, RGN_DIFF);
+                if SetWindowRgn(self.highlight, outline, 1) == 0 {
+                    DeleteObject(outline);
+                }
+                SetWindowPos(
+                    self.highlight,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else if !outline.is_null() {
+                DeleteObject(outline);
+            }
+            if !middle.is_null() {
+                DeleteObject(middle);
+            }
+        }
+    }
+}
+
+fn relative_age(age: Duration) -> String {
+    let seconds = age.as_secs();
+    if seconds < 2 {
+        "just now".into()
+    } else if seconds < 60 {
+        format!("{seconds}s ago")
+    } else if seconds < 3600 {
+        format!("{}m ago", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{}h ago", seconds / 3600)
+    } else {
+        format!("{}d ago", seconds / 86_400)
+    }
+}
+
+impl From<RECT> for Bounds {
+    fn from(rect: RECT) -> Self {
+        Self {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+}
+
+fn new_highlight() -> HWND {
+    let class = w!("CampaignOverlayHighlight");
+    unsafe {
+        let module = GetModuleHandleW(null());
+        let mut existing = WNDCLASSW::default();
+        if GetClassInfoW(module, class, &mut existing) == 0 {
+            let spec = WNDCLASSW {
+                hInstance: module,
+                lpszClassName: class,
+                lpfnWndProc: Some(highlight_proc),
+                ..Default::default()
+            };
+            if RegisterClassW(&spec) == 0 {
+                return null_mut();
+            }
+        }
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            class,
+            w!("Campaign Overlay Highlight"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        if !window.is_null() {
+            SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA);
+        }
+        window
+    }
+}
+
+unsafe extern "system" fn highlight_proc(
+    window: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(window, &mut paint);
+                let mut bounds = RECT::default();
+                if GetClientRect(window, &mut bounds) != 0 {
+                    fill(dc, bounds, rgb(255, 196, 101));
+                }
+                EndPaint(window, &paint);
+                0
+            }
+            _ => DefWindowProcW(window, msg, wp, lp),
+        }
+    }
+}
+
+pub(crate) fn documents_directory() -> io::Result<PathBuf> {
+    let mut directory = null_mut();
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, 0, null_mut(), &mut directory) };
+    if result < 0 || directory.is_null() {
+        return Err(io::Error::other(
+            "Windows could not find your Documents folder.",
+        ));
+    }
+    let mut length = 0;
+    let document_path = unsafe {
+        while *directory.add(length) != 0 {
+            length += 1;
+        }
+        let path = String::from_utf16_lossy(std::slice::from_raw_parts(directory, length));
+        CoTaskMemFree(directory.cast());
+        PathBuf::from(path)
+    };
+    Ok(document_path)
+}
+
+struct Surface {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pixels: *mut u8,
+}
+
+impl Surface {
+    fn new() -> io::Result<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: WIDTH,
+                biHeight: -MAX_HEIGHT,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut pixels = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            if bitmap.is_null() || pixels.is_null() {
+                let error = io::Error::last_os_error();
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
+                DeleteDC(dc);
+                return Err(error);
+            }
+            let previous = SelectObject(dc, bitmap);
+            Ok(Self {
+                dc,
+                bitmap,
+                previous,
+                pixels: pixels.cast(),
+            })
+        }
+    }
+
+    fn display(&self, window: HWND, top: i32, height: i32) -> io::Result<()> {
+        let size = SIZE {
+            cx: WIDTH,
+            cy: height,
+        };
+        let origin = POINT { x: 0, y: top };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let shown = unsafe {
+            UpdateLayeredWindow(
+                window,
+                null_mut(),
+                null(),
+                &size,
+                self.dc,
+                &origin,
+                0,
+                &blend,
+                ULW_ALPHA,
+            )
+        };
+        if shown == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn apply_alpha(&self, height: i32, alpha: u8) {
+        let size = (WIDTH * height.min(MAX_HEIGHT) * 4) as usize;
+        // The DIB owns the pixel storage. GdiFlush completes all drawing before we touch it.
+        unsafe {
+            GdiFlush();
+            for pixel in std::slice::from_raw_parts_mut(self.pixels, size).chunks_exact_mut(4) {
+                if pixel[..3] == [3, 2, 1] {
+                    pixel[0] = premultiply(28, alpha);
+                    pixel[1] = premultiply(23, alpha);
+                    pixel[2] = premultiply(20, alpha);
+                    pixel[3] = alpha;
+                } else {
+                    pixel[3] = 255;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+fn draw_lock(dc: HDC, locked: bool) {
+    let x = (LOCK.left + LOCK.right) / 2;
+    let y = (LOCK.top + LOCK.bottom) / 2;
+    let color = if locked { ACCENT } else { TEXT };
+    fill(dc, box_at(x - 6, y - 1, x + 6, y + 8), color);
+    fill(dc, box_at(x - 1, y + 2, x + 1, y + 5), rgb(26, 28, 33));
+
+    let shackle = if locked {
+        [
+            POINT { x: x - 3, y: y - 1 },
+            POINT { x: x - 3, y: y - 5 },
+            POINT { x: x - 1, y: y - 7 },
+            POINT { x: x + 2, y: y - 7 },
+            POINT { x: x + 4, y: y - 5 },
+            POINT { x: x + 4, y: y - 1 },
+        ]
+    } else {
+        [
+            POINT { x: x - 3, y: y - 4 },
+            POINT { x: x - 3, y: y - 5 },
+            POINT { x: x - 1, y: y - 7 },
+            POINT { x: x + 2, y: y - 7 },
+            POINT { x: x + 4, y: y - 5 },
+            POINT { x: x + 4, y: y - 1 },
+        ]
+    };
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, color);
+        if !pen.is_null() {
+            let old = SelectObject(dc, pen);
+            Polyline(dc, shackle.as_ptr(), shackle.len() as i32);
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
+    }
+}
+
+fn premultiply(value: u8, alpha: u8) -> u8 {
+    ((u16::from(value) * u16::from(alpha) + 127) / 255) as u8
+}
+
+fn pointer_in_window(window: HWND, height: i32) -> Option<POINT> {
+    let mut point = POINT::default();
+    let present = unsafe {
+        IsWindowVisible(window) != 0
+            && GetCursorPos(&mut point) != 0
+            && ScreenToClient(window, &mut point) != 0
+    };
+    (present && contains(&box_at(0, 0, WIDTH, height), point)).then_some(point)
+}
+fn game_window() -> Option<HWND> {
+    let window = unsafe { FindWindowW(w!("POEWindowClass"), w!("Path of Exile 2")) };
+    (!window.is_null()).then_some(window)
+}
+
+fn game_bounds(window: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    let mut point = POINT::default();
+    unsafe {
+        if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+            return None;
+        }
+        if GetClientRect(window, &mut rect) == 0 || ClientToScreen(window, &mut point) == 0 {
+            return None;
+        }
+    }
+    Some(box_at(
+        point.x,
+        point.y,
+        point.x + rect.right,
+        point.y + rect.bottom,
+    ))
+}
+
+fn key_down(key: u16) -> bool {
+    unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
+}
+
+fn draw_label(
+    dc: HDC,
+    rect: RECT,
+    value: &str,
+    color: COLORREF,
+    pixels: i32,
+    font: Font,
+    flags: u32,
+) {
+    for (x, y) in [(0, 1), (-1, 0), (1, 0)] {
+        let shadow = box_at(rect.left + x, rect.top + y, rect.right + x, rect.bottom + y);
+        draw_text(dc, shadow, value, rgb(10, 12, 15), pixels, font, flags);
+    }
+    draw_text(dc, rect, value, color, pixels, font, flags);
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Font {
+    Body,
+    Label,
+    Title,
+    Completed,
+}
+
+fn font_handle(font: Font, pixels: i32) -> HFONT {
+    let face = match font {
+        Font::Title => w!("Georgia"),
+        _ => w!("Segoe UI"),
+    };
+    let weight = if matches!(font, Font::Label) {
+        FW_SEMIBOLD
+    } else {
+        FW_NORMAL
+    };
+    unsafe {
+        CreateFontW(
+            -pixels,
+            0,
+            0,
+            0,
+            weight as i32,
+            0,
+            0,
+            matches!(font, Font::Completed) as u32,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            ANTIALIASED_QUALITY as u32,
+            0,
+            face,
+        )
+    }
+}
+
+fn measure(dc: HDC, text: &str, width: i32) -> i32 {
+    let mut rect = box_at(0, 0, width, 0);
+    let font = font_handle(Font::Body, 15);
+    let mut text = wide(text);
+    unsafe {
+        let old = SelectObject(dc, font);
+        DrawTextW(
+            dc,
+            text.as_mut_ptr(),
+            -1,
+            &mut rect,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        if !old.is_null() {
+            SelectObject(dc, old);
+        }
+        if !font.is_null() {
+            DeleteObject(font);
+        }
+    }
+    rect.bottom.max(18)
+}
+
+pub(crate) fn draw_text(
+    dc: HDC,
+    mut rect: RECT,
+    value: &str,
+    color: COLORREF,
+    pixels: i32,
+    font: Font,
+    flags: u32,
+) {
+    let mut text = wide(value);
+    unsafe {
+        let font = font_handle(font, pixels);
+        let old = if font.is_null() {
+            null_mut()
+        } else {
+            SelectObject(dc, font)
+        };
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, color);
+        DrawTextW(dc, text.as_mut_ptr(), -1, &mut rect, flags | DT_NOPREFIX);
+        if !old.is_null() {
+            SelectObject(dc, old);
+        }
+        if !font.is_null() {
+            DeleteObject(font);
+        }
+    }
+}
+
+pub(crate) fn fill(dc: HDC, rect: RECT, color: COLORREF) {
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        if !brush.is_null() {
+            FillRect(dc, &rect, brush);
+            DeleteObject(brush);
+        }
+    }
+}
+
+pub(crate) const fn rgb(red: u32, green: u32, blue: u32) -> COLORREF {
+    red | (green << 8) | (blue << 16)
+}
+
+pub(crate) const fn box_at(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+enum GuidanceInput {
+    PassiveKey(bool),
+    Scroll,
+}
+
+fn guidance_input(lp: LPARAM) -> Option<GuidanceInput> {
+    let mut input = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    let length = unsafe {
+        GetRawInputData(
+            lp as HRAWINPUT,
+            RID_INPUT,
+            (&mut input as *mut RAWINPUT).cast(),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    if length == u32::MAX {
+        return None;
+    }
+    match input.header.dwType {
+        RIM_TYPEKEYBOARD => {
+            let key = unsafe { input.data.keyboard };
+            (key.VKey == u16::from(b'P')).then_some(GuidanceInput::PassiveKey(
+                (u32::from(key.Flags) & RI_KEY_BREAK) == 0,
+            ))
+        }
+        RIM_TYPEMOUSE => {
+            let buttons = unsafe { input.data.mouse.Anonymous.Anonymous.usButtonFlags };
+            (u32::from(buttons) & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0)
+                .then_some(GuidanceInput::Scroll)
+        }
+        _ => None,
+    }
+}
+
+fn coord(lp: LPARAM) -> POINT {
+    POINT {
+        x: lp as i16 as i32,
+        y: (lp >> 16) as i16 as i32,
+    }
+}
+
+fn contains(rect: &RECT, point: POINT) -> bool {
+    (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{guide::Guide, preferences::Backdrop};
+
+    #[test]
+    fn overlay_renders_every_page_with_compact_rows_and_hover_only_controls() -> io::Result<()> {
+        let mut app = Overlay {
+            tracker: Tracker::new(Guide::load(None).unwrap(), None),
+            guidance: Guidance::default(),
+            task_window: null_mut(),
+            status_window: None,
+            log: ClientLog::new(PathBuf::new()),
+            next_log_detection: Instant::now(),
+            reward_history: None,
+            reward_selection: None,
+            state_path: None,
+            preview: false,
+            readable: true,
+            save_failed: false,
+            prefs: Preferences::default(),
+            keys: BracketKeys::default(),
+            anchor: None,
+            shift: (0, 0),
+            hover: false,
+            cursor: None,
+            rows: Vec::new(),
+            details: OverlayDetails::default(),
+            action_end: HEADER_HEIGHT,
+            height: 0,
+            dirty: true,
+        };
+        let mut surface = Surface::new()?;
+        for index in 0..app.tracker.guide.pages.len() {
+            app.tracker.page = index;
+            app.draw(&surface);
+            assert!(app.height < 220, "unexpected height on page {index}");
+            assert_eq!(app.rows.len(), app.tracker.objectives().count());
+        }
+        app.tracker.page = 0;
+        app.draw(&surface);
+        surface.apply_alpha(app.height, 110);
+        let pixel = |surface: &Surface, x: i32, y: i32| unsafe {
+            *(surface
+                .pixels
+                .add(((y * WIDTH + x) * 4) as usize)
+                .cast::<[u8; 4]>())
+        };
+        let [settings, follow] = app.header_settings_and_follow();
+        assert_eq!(pixel(&surface, 0, 0)[3], 110);
+        assert_eq!(settings.left, FOLLOW.left);
+        assert_eq!(follow.left, INFO.left);
+        assert!(
+            (settings.top..settings.bottom)
+                .all(|y| (settings.left..settings.right).all(|x| pixel(&surface, x, y)[3] == 110))
+        );
+        app.hover = true;
+        assert_ne!(task_style(false, true) & WS_EX_TRANSPARENT, 0);
+        assert_eq!(task_style(false, false) & WS_EX_TRANSPARENT, 0);
+        let task_point = POINT {
+            x: 40,
+            y: app.rows[0].1.top + 4,
+        };
+        app.tracker.tasks_locked = true;
+        app.click_task(task_point);
+        assert!(!app.tracker.objectives().next().unwrap().checked);
+        let now = Instant::now();
+        app.update_hover(Some(task_point), now);
+        assert!(app.details.explanation.is_none());
+        app.update_hover(Some(task_point), now + HOVER_DELAY);
+        assert!(
+            app.details
+                .explanation
+                .as_ref()
+                .unwrap()
+                .contains("Riverbank")
+        );
+        app.update_hover(None, now + HOVER_DELAY);
+        assert!(app.details.explanation.is_none());
+        app.tracker.tasks_locked = false;
+        app.click_task(task_point);
+        assert!(app.tracker.objectives().next().unwrap().checked);
+        surface = Surface::new()?;
+        app.draw(&surface);
+        surface.apply_alpha(app.height, 110);
+        assert!(
+            (settings.top..settings.bottom)
+                .any(|y| (settings.left..settings.right).any(|x| pixel(&surface, x, y)[3] == 255))
+        );
+        assert!(
+            (app.rows[0].1.top..app.rows[0].1.bottom).any(|y| (34..WIDTH - 24).any(|x| pixel(
+                &surface, x, y
+            ) == [
+                154, 151, 150, 255
+            ]))
+        );
+        app.prefs.backdrop = Backdrop::Transparent;
+        app.draw(&surface);
+        surface.apply_alpha(app.height, app.prefs.background_alpha());
+        assert_eq!(pixel(&surface, 0, 0), [0, 0, 0, 0]);
+        assert!(
+            (settings.top..settings.bottom)
+                .any(|y| (settings.left..settings.right).any(|x| pixel(&surface, x, y)[3] == 255))
+        );
+        let info = POINT {
+            x: (INFO.left + INFO.right) / 2,
+            y: (INFO.top + INFO.bottom) / 2,
+        };
+        assert!(!app.info_control(info));
+        assert!(app.header_control(info));
+        assert!(!app.header_control(POINT {
+            x: SETTINGS.left + 1,
+            y: info.y
+        }));
+        assert!(
+            (INFO.top..INFO.bottom)
+                .any(|y| (INFO.left..INFO.right).any(|x| pixel(&surface, x, y)[3] == 255))
+        );
+        let was_following = app.tracker.follow;
+        app.click_header(info);
+        assert_ne!(app.tracker.follow, was_following);
+
+        app.prefs.screen_guidance_beta = true;
+        app.guidance.hint = Some(Hint::text("Beta screen result"));
+        app.guidance.due = Some(Instant::now());
+        app.draw(&surface);
+        surface.apply_alpha(app.height, app.prefs.background_alpha());
+        assert!(app.info_control(info));
+        let [settings, follow] = app.header_settings_and_follow();
+        assert_eq!(settings.left, SETTINGS.left);
+        assert_eq!(follow.left, FOLLOW.left);
+        assert!(
+            (INFO.top..INFO.bottom)
+                .any(|y| (INFO.left..INFO.right).any(|x| pixel(&surface, x, y)[3] == 255))
+        );
+
+        app.prefs.screen_guidance_beta = false;
+        app.guidance.stop();
+        assert!(app.guidance.hint.is_none() && app.guidance.due.is_none());
+        assert!(!app.info_control(info));
+
+        app.tracker.select_profile(Some("ranger".into()));
+        app.tracker.on_zone(Some("G1_15".into()));
+        app.update_notices();
+        app.draw(&surface);
+        assert_eq!(app.details.review.as_ref().unwrap().count, 5);
+        assert_eq!(app.action_end, HEADER_HEIGHT + 27);
+        assert!(app.rows[0].1.top > app.action_end);
+
+        app.tracker.tasks_locked = true;
+        app.details.resume = Some(ResumeNotice {
+            details: Resume {
+                character: "ranger".into(),
+                last: Some("Collected the Red Vale runes".into()),
+                next: Some("Clearfell Encampment".into()),
+                errand: Some("Bring the runes to Renly".into()),
+            },
+            expires: None,
+        });
+        app.draw(&surface);
+        assert!(app.rows.is_empty());
+        let rect = app.details.resume_rect.unwrap();
+        app.click_header(POINT {
+            x: rect.right - 22,
+            y: rect.top + 12,
+        });
+        assert!(app.details.resume.is_none());
+        app.draw(&surface);
+        assert!(!app.rows.is_empty());
+        assert_eq!(app.action_end, HEADER_HEIGHT + 27);
+        Ok(())
+    }
+
+    #[test]
+    fn build_hover_reports_the_character_and_each_source_age() {
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let mut guidance = Guidance {
+            hint: Some(Hint::text("Select Lightning Arrow")),
+            evidence: Some(ScanEvidence {
+                started: now - Duration::from_secs(27),
+                character: Some("Ranger_One".into()),
+                identified: true,
+                panel: Some(Panel::SkillCutting),
+                recommendation: true,
+                equipment_seen: Some(now - Duration::from_secs(240)),
+                imported_at: Some(wall - Duration::from_secs(7200)),
+            }),
+            ..Guidance::default()
+        };
+        let details = guidance.explanation(now, wall).unwrap();
+        for expected in [
+            "Ranger_One",
+            "27s ago",
+            "Skills scan 4m ago",
+            "PoB import 2h ago",
+            "card was available",
+        ] {
+            assert!(details.contains(expected), "{details}");
+        }
+        guidance.evidence.as_mut().unwrap().identified = false;
+        assert!(
+            guidance
+                .explanation(now, wall)
+                .unwrap()
+                .contains("game character unverified")
+        );
+        guidance.clear();
+        assert!(guidance.explanation(now, wall).is_none());
+    }
+
+    #[test]
+    fn toggles_the_actual_layered_window_click_through_style() -> io::Result<()> {
+        // Keep the test HWND hidden so the test never takes focus or receives user input.
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(task_window_proc),
+                hInstance: instance,
+                lpszClassName: w!("CampaignOverlayLockTest"),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let task_window = CreateWindowExW(
+                task_style(true, false),
+                class.lpszClassName,
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                40,
+                40,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            if task_window.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let locked = set_task_lock(task_window, true);
+            let locked_style = GetWindowLongPtrW(task_window, GWL_EXSTYLE);
+            let unlocked = set_task_lock(task_window, false);
+            let unlocked_style = GetWindowLongPtrW(task_window, GWL_EXSTYLE);
+            DestroyWindow(task_window);
+            UnregisterClassW(class.lpszClassName, instance);
+            assert!(locked && unlocked);
+            assert_ne!(locked_style & WS_EX_TRANSPARENT as isize, 0);
+            assert_eq!(unlocked_style & WS_EX_TRANSPARENT as isize, 0);
+            assert_eq!(locked_style & !(WS_EX_TRANSPARENT as isize), unlocked_style);
+        }
+        Ok(())
+    }
+}

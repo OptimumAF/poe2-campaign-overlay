@@ -1,0 +1,31 @@
+name: Windows CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Format, lint, and test
+        shell: pwsh
+        run: |
+          $build = Join-Path $pwd '.build'
+          $env:TEMP = (New-Item -ItemType Directory -Force (Join-Path $build 'temp')).FullName
+          $env:TMP = $env:TEMP
+          $env:CARGO_HOME = Join-Path $build 'cargo'
+          $env:CARGO_TARGET_DIR = Join-Path $build 'target'
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked
