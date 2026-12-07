@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     io,
     mem::size_of,
     path::PathBuf,
@@ -75,6 +76,7 @@ struct Watch {
     check: Press,
     roll: Press,
     modifiers: u8,
+    actions: VecDeque<(usize, VIRTUAL_KEY)>,
 }
 
 impl Watch {
@@ -86,6 +88,7 @@ impl Watch {
 
     fn invalidate(&mut self) {
         self.hold = self.hold.wrapping_add(1);
+        self.actions.clear();
         unsafe { PostMessageW(self.window, INVALIDATE, self.hold, 0) };
     }
 }
@@ -217,6 +220,7 @@ impl Tool {
                 .fold(0, |mask, (index, key)| {
                     mask | (u8::from(key_down(key)) << index)
                 }),
+            actions: VecDeque::new(),
         };
         watch.check.initially_down(key_down(KEY_L));
         watch.roll.initially_down(key_down(KEY_K));
@@ -646,7 +650,13 @@ unsafe extern "system" fn window_proc(
             return false;
         };
         match message {
-            ACTION => tool.action(wp, lp as VIRTUAL_KEY),
+            ACTION => {
+                let action =
+                    WATCH.with(|slot| slot.try_borrow_mut().ok()?.as_mut()?.actions.pop_front());
+                if let Some((hold, key)) = action {
+                    tool.action(hold, key);
+                }
+            }
             INVALIDATE => {
                 if WATCH.with(|slot| slot.borrow().as_ref().is_some_and(|watch| watch.hold == wp))
                     && tool.hold != wp
@@ -757,7 +767,12 @@ unsafe extern "system" fn keyboard_event(code: i32, wp: WPARAM, lp: LPARAM) -> L
                 };
                 let (invoke, captured) = press.event(down, eligible);
                 if invoke {
-                    unsafe { PostMessageW(watch.window, ACTION, watch.hold, key as LPARAM) };
+                    // The message only wakes the window. Its payload cannot
+                    // manufacture a manual keyboard press.
+                    watch.actions.push_back((watch.hold, key));
+                    if unsafe { PostMessageW(watch.window, ACTION, 0, 0) } == 0 {
+                        watch.actions.pop_back();
+                    }
                 }
                 captured
             });
