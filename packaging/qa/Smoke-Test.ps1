@@ -6,6 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
 $env:TEMP = (New-Item -ItemType Directory -Force -Path (Join-Path $Assets 'temp')).FullName
 $env:TMP = $env:TEMP
 
@@ -199,7 +200,7 @@ public static class TestWindow {
     Record 'Two character checklists saved independently through the installed Start menu entry.'
 
     $savedFiles = @($progress,$rewards,$logPreference)
-    $before = $savedFiles | Get-FileHash
+    $before = Get-FileHash -LiteralPath $savedFiles
     Run $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
     foreach ($hash in $before) { Require ((Get-FileHash -LiteralPath $hash.Path).Hash -eq $hash.Hash) 'An in-place update changed saved data.' }
     Run $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
@@ -211,9 +212,9 @@ public static class TestWindow {
     Copy-Item -LiteralPath $portableExe -Destination (Join-Path $legacy 'Campaign Overlay.exe')
     '{"area":"g1_4","follow":false,"tasks_locked":true}' | Set-Content -LiteralPath (Join-Path $legacy 'progress.json') -Encoding ascii
     '{"active":"example_monk","characters":{"example_monk":{"name":"Example_Monk","claimed":["crowbell"]}}}' | Set-Content -LiteralPath (Join-Path $legacy 'rewards.json') -Encoding ascii
-    '{"backdrop":"Transparent","pin":false}' | Set-Content -LiteralPath (Join-Path $legacy 'overlay-settings.json') -Encoding ascii
+    '{"backdrop":"transparent","pin":false}' | Set-Content -LiteralPath (Join-Path $legacy 'overlay-settings.json') -Encoding ascii
     '{"build":null,"character":"Example_Monk","level":5}' | Set-Content -LiteralPath (Join-Path $legacy 'build-link.json') -Encoding ascii
-    $legacyHashes = Get-ChildItem -LiteralPath $legacy -Filter '*.json' | Get-FileHash
+    $legacyHashes = Get-FileHash -LiteralPath (Get-ChildItem -LiteralPath $legacy -Filter '*.json').FullName
     Run $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="{0}"' -f $legacy))
     foreach ($hash in $legacyHashes) { Require ((Get-FileHash -LiteralPath $hash.Path).Hash -eq $hash.Hash) 'Install into the legacy side-by-side layout overwrote state.' }
     $legacyApp = Start-Process -FilePath (Join-Path $legacy 'Campaign Overlay.exe') -ArgumentList '--rewards' -PassThru

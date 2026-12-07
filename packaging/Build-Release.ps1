@@ -23,6 +23,14 @@ try {
     $env:CARGO_HOME = Join-Path $build 'cargo'
     $env:CARGO_TARGET_DIR = Join-Path $build 'target'
     $target = 'x86_64-pc-windows-msvc'
+    $sysroot = (rustc --print sysroot).Trim()
+    if ($LASTEXITCODE -or -not $sysroot) { throw 'Could not locate the pinned Rust toolchain.' }
+    $env:CARGO_ENCODED_RUSTFLAGS = @(
+        '-C', 'target-feature=+crt-static',
+        '--remap-path-prefix', "$root=/campaign-overlay",
+        '--remap-path-prefix', "$env:CARGO_HOME=/cargo",
+        '--remap-path-prefix', "$sysroot=/rust-toolchain"
+    ) -join [char]31
     cargo fmt --all -- --check
     if ($LASTEXITCODE) { throw 'Formatting check failed.' }
     cargo clippy --locked --all-targets --target $target -- -D warnings

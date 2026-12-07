@@ -8,6 +8,6 @@
 | Rust crates | Exact versions in [Cargo.lock](Cargo.lock). | The Windows build includes compiled Rust dependencies. The Windows downloads carry `THIRD-PARTY-NOTICES.txt` with their package sources and license notice texts. |
 | Rust standard library | [Rust 1.93.1 copyright and licensing](https://github.com/rust-lang/rust/blob/1.93.1/COPYRIGHT). | The compiled binary includes Rust standard-library code. Rust's copyright and license texts are retained under `licenses/`. |
 | Microsoft compiler runtime | [Visual Studio distributable code terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution). | The x64 program uses the compiler runtime in linked object-code form. The distribution contains no Visual Studio tools, redist installer, or separately bundled Microsoft DLL. |
-| Inno Setup 6.7.3 | [Inno Setup license](https://github.com/jrsoftware/issrc/blob/is-6_7_3/license.txt). | The installer includes the generated setup and uninstall runtime. The compiler stays in the build environment. |
+| Inno Setup 6.7.3 | [Inno Setup license](https://github.com/jrsoftware/issrc/blob/is-6_7_3/license.txt) and [vendor licensing information for commercial use](https://jrsoftware.org/inno-setup/purchase). | The free community release includes the generated setup and uninstall runtime. The compiler stays in the build environment. |
 
 Microsoft Windows system APIs and optional Windows OCR language data are supplied by Windows. The overlay's package contains no OCR model.
