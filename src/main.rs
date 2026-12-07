@@ -32,6 +32,8 @@ mod rewards;
 mod rewards_window;
 mod storage;
 #[cfg(windows)]
+mod waystone_check;
+#[cfg(windows)]
 mod windows;
 
 use std::path::PathBuf;

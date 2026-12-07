@@ -12,6 +12,7 @@ craft-check.json
 overlay-settings.json
 build-link.json
 quest-choices.json
+waystone-profiles.json
 log-settings.json
 Client.txt
 *.log

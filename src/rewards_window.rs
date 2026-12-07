@@ -45,7 +45,7 @@ use crate::{
     guide::{Guide, Tracker},
     guide_progress::Progress,
     item_clipboard::Clipboard as ItemClipboard,
-    item_inspection::{Inspection, ItemSnapshot},
+    item_inspection::{Inspection, ItemKind, ItemSnapshot},
     log_setup::{Status, TRACKING_REQUEST, TRACKING_RESPONSE, TrackingStatus},
     open_pob,
     preferences::{Backdrop, Preferences},
@@ -59,6 +59,9 @@ use crate::{
 #[path = "gear_controls.rs"]
 mod gear_controls;
 use gear_controls::CompareControls;
+#[path = "waystone_controls.rs"]
+mod waystone_controls;
+use waystone_controls::WaystoneControls;
 
 const CHARACTER: u16 = 101;
 const USE_CHARACTER: u16 = 102;
@@ -109,6 +112,7 @@ const INSPECT_SOURCE: u16 = 169;
 const INSPECT_COMPARE: u16 = 170;
 const TOOL_INSPECT_TAB: u16 = 171;
 const TOOL_COMPARE_TAB: u16 = 172;
+const TOOL_WAYSTONE_TAB: u16 = 173;
 const QUEST_NAV: u16 = 210;
 const QUEST_PICK: u16 = 211;
 const REWARD_PICK: u16 = 212;
@@ -140,6 +144,13 @@ enum Section {
     Inspect,
     Compare,
     Choices,
+    Waystone,
+}
+
+impl Section {
+    fn item_tool(self) -> bool {
+        matches!(self, Self::Inspect | Self::Compare | Self::Waystone)
+    }
 }
 
 thread_local! {
@@ -166,7 +177,8 @@ struct Dialog {
     craft: CraftControls,
     inspect: InspectControls,
     compare: CompareControls,
-    tool_tabs: [HWND; 2],
+    waystone: WaystoneControls,
+    tool_tabs: [HWND; 3],
     quest_fields: [HWND; 4],
     quest_group: usize,
     quest_key: Option<String>,
@@ -301,10 +313,23 @@ impl InspectControls {
             label(self.fields, "");
             label(self.source, "");
         }
+        label(self.compare, self.handoff_title());
         unsafe {
             EnableWindow(self.clear, i32::from(item.is_some()));
             EnableWindow(self.craft, i32::from(item.is_some()));
             EnableWindow(self.compare, i32::from(item.is_some()));
+        }
+    }
+
+    fn handoff_title(&self) -> &'static str {
+        if self
+            .item
+            .current()
+            .is_some_and(|item| matches!(item.kind, ItemKind::Waystone | ItemKind::Tablet))
+        {
+            "Check Waystone"
+        } else {
+            "Compare this item"
         }
     }
 }
@@ -922,9 +947,16 @@ impl Dialog {
         let tool_tabs = [
             tool_tab(TOOL_INSPECT_TAB, "Inspect item", 222)?,
             tool_tab(TOOL_COMPARE_TAB, "Compare gear", 367)?,
+            tool_tab(TOOL_WAYSTONE_TAB, "Waystone check", 512)?,
         ];
         let inspect = InspectControls::new(window)?;
         let compare = CompareControls::new(window)?;
+        let waystone = WaystoneControls::new(
+            window,
+            prefs_path
+                .as_ref()
+                .map(|path| path.with_file_name("waystone-profiles.json")),
+        )?;
         control(
             window,
             w!("BUTTON"),
@@ -1211,6 +1243,7 @@ impl Dialog {
             craft,
             inspect,
             compare,
+            waystone,
             tool_tabs,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_group: 0,
@@ -1433,6 +1466,7 @@ impl Dialog {
             Section::Craft => self.craft.name,
             Section::Inspect => self.inspect.paste,
             Section::Compare => self.compare.first(),
+            Section::Waystone => self.waystone.first(),
         }
     }
 
@@ -1449,8 +1483,13 @@ impl Dialog {
             INSPECT_CLEAR => self.inspect.clear(),
             INSPECT_COMPARE => {
                 let item = self.inspect.item.current()?;
-                self.compare.use_candidate(item);
-                self.navigate(Section::Compare);
+                if matches!(item.kind, ItemKind::Waystone | ItemKind::Tablet) {
+                    self.waystone.add_snapshot(item);
+                    self.navigate(Section::Waystone);
+                } else {
+                    self.compare.use_candidate(item);
+                    self.navigate(Section::Compare);
+                }
             }
             INSPECT_CRAFT => {
                 let item = self.inspect.item.current()?;
@@ -1852,6 +1891,10 @@ impl Dialog {
                 "Quest Choices",
                 "Save the reward you want before you reach its quest.",
             ),
+            Section::Waystone => (
+                "Waystone Check",
+                "Check copied Waystones and Tablets against your profile.",
+            ),
         };
         draw_text(
             dc,
@@ -2124,15 +2167,13 @@ impl Dialog {
             CRAFT_NAV => ("Craft Check", self.page == Section::Craft),
             CRAFT_PREVIEW => ("Preview sample", false),
             CRAFT_SAVE => ("Save target", false),
-            INSPECT_NAV => (
-                "Item Tools",
-                matches!(self.page, Section::Inspect | Section::Compare),
-            ),
+            INSPECT_NAV => ("Item Tools", self.page.item_tool()),
             TOOL_INSPECT_TAB => ("Inspect item", self.page == Section::Inspect),
             TOOL_COMPARE_TAB => ("Compare gear", self.page == Section::Compare),
+            TOOL_WAYSTONE_TAB => ("Waystone check", self.page == Section::Waystone),
             INSPECT_PASTE => ("Paste item", false),
             INSPECT_CLEAR => ("Clear", false),
-            INSPECT_COMPARE => ("Compare this item", false),
+            INSPECT_COMPARE => (self.inspect.handoff_title(), false),
             INSPECT_CRAFT => ("Use in Craft Check", false),
             EDITION_PREVIEW => ("Preview selection", false),
             EDITION_SAVE => ("Save for next launch", false),
@@ -2145,7 +2186,9 @@ impl Dialog {
             CLEAR_BUILD => ("Disconnect build", false),
             SAVE_CHOICE => ("Save choice", false),
             PREVIEW_OVERLAY => ("Preview overlay", false),
-            id => match gear_controls::button_title(id) {
+            id => match gear_controls::button_title(id)
+                .or_else(|| waystone_controls::button_title(id))
+            {
                 Some(title) => (title, false),
                 None => return false,
             },
@@ -2167,11 +2210,13 @@ impl Dialog {
             INSPECT_COMPARE,
             TOOL_INSPECT_TAB,
             TOOL_COMPARE_TAB,
+            TOOL_WAYSTONE_TAB,
             SAVE_CHOICE,
             PREVIEW_OVERLAY,
         ]
         .contains(&(item.CtlID as u16))
-            || gear_controls::button_title(item.CtlID as u16).is_some();
+            || gear_controls::button_title(item.CtlID as u16).is_some()
+            || waystone_controls::button_title(item.CtlID as u16).is_some();
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -2277,10 +2322,11 @@ impl Dialog {
                 self.navigate(page);
                 return Some(());
             }
-            if matches!(self.page, Section::Inspect | Section::Compare) {
+            if self.page.item_tool() {
                 let tab = match id {
                     TOOL_INSPECT_TAB => Some(Section::Inspect),
                     TOOL_COMPARE_TAB => Some(Section::Compare),
+                    TOOL_WAYSTONE_TAB => Some(Section::Waystone),
                     _ => None,
                 };
                 if let Some(tab) = tab {
@@ -2343,6 +2389,11 @@ impl Dialog {
             self.refresh(None);
             return Some(());
         }
+        if self.page == Section::Waystone {
+            self.waystone.command(id, notification)?;
+            self.refresh(None);
+            return Some(());
+        }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
             match self.checklist.switch(&name) {
@@ -2394,12 +2445,10 @@ impl Dialog {
             set_visible(handle, self.page == Section::Inspect);
         }
         for handle in self.tool_tabs {
-            set_visible(
-                handle,
-                matches!(self.page, Section::Inspect | Section::Compare),
-            );
+            set_visible(handle, self.page.item_tool());
         }
         self.compare.show(self.page == Section::Compare);
+        self.waystone.show(self.page == Section::Waystone);
         for handle in self.quest_fields {
             set_visible(handle, self.page == Section::Choices);
         }
@@ -2488,6 +2537,8 @@ impl Dialog {
             self.inspect.status.clone()
         } else if self.page == Section::Compare {
             self.compare.status.clone()
+        } else if self.page == Section::Waystone {
+            self.waystone.status.clone()
         } else if self.page == Section::Build {
             self.build_status
                 .clone()
@@ -2622,6 +2673,8 @@ unsafe extern "system" fn window_proc(
                         i32::from(INSPECT_FIELDS),
                         i32::from(INSPECT_SOURCE),
                         i32::from(gear_controls::COMPARE_PANE),
+                        i32::from(waystone_controls::REVIEW),
+                        i32::from(waystone_controls::SEARCH_PREVIEW),
                     ]
                     .contains(&GetDlgCtrlID(lp as HWND))
                 };
@@ -2716,7 +2769,9 @@ unsafe extern "system" fn window_proc(
                         4 => Section::Edition,
                         5 => Section::Craft,
                         6 => Section::Inspect,
+                        7 => Section::Compare,
                         8 => Section::Choices,
+                        9 => Section::Waystone,
                         _ => Section::Overlay,
                     });
                 }
@@ -2886,6 +2941,7 @@ mod tests {
         fs::remove_file(path.with_file_name("rewards.full-release._.lock"))?;
         fs::remove_file(path.with_file_name("build-link.json"))?;
         fs::remove_file(path.with_file_name("quest-choices.json"))?;
+        fs::remove_file(path.with_file_name("waystone-profiles.json"))?;
         fs::remove_file(path)?;
         fs::remove_dir(dir)
     }
@@ -3220,6 +3276,65 @@ mod tests {
                 window.click(INSPECT_CLEAR);
                 assert!(window_text(window.item(INSPECT_FIELDS)).is_empty());
                 assert!(window_text(window.item(INSPECT_SOURCE)).is_empty());
+                use crate::waystone_check::{
+                    Profiles,
+                    tests::{TABLET, WAYSTONE},
+                };
+                use waystone_controls::{
+                    CHOOSE_SEARCH_RULE, EDIT_RULES, PROFILE_NAME, REVIEW, SAVE_PROFILE,
+                    SEARCH_PREVIEW, SELECT_PROFILE,
+                };
+                DIALOG.with(|slot| {
+                    slot.borrow_mut().as_mut().unwrap().inspect.paste(|| {
+                        reads.set(reads.get() + 1);
+                        Some(WAYSTONE.into())
+                    });
+                });
+                assert_eq!(window_text(window.item(INSPECT_COMPARE)), "Check Waystone");
+                window.click(INSPECT_COMPARE);
+                assert_eq!(reads.get(), 3);
+                let report = window.item(REVIEW);
+                assert!(window_text(report).starts_with("Avoid · Recovery-dependent"));
+                let select = |id, index| {
+                    let combo = window.item(id);
+                    unsafe {
+                        SendMessageW(combo, CB_SETCURSEL, index, 0);
+                        SendMessageW(
+                            window.0,
+                            WM_COMMAND,
+                            usize::from(id) | ((CBN_SELCHANGE as usize) << 16),
+                            combo as LPARAM,
+                        );
+                    }
+                };
+                select(SELECT_PROFILE, 1);
+                assert!(
+                    window_text(report).starts_with("Desirable rule matched · Recovery-tolerant")
+                );
+                select(CHOOSE_SEARCH_RULE, 1);
+                assert!(
+                    window_text(window.item(SEARCH_PREVIEW)).contains("\"waystone drop chance\"")
+                );
+                let rules = "avoid: less Recovery Rate & to Maximum Resistances";
+                label(window.item(PROFILE_NAME), "Test Ranger Set I");
+                label(window.item(EDIT_RULES), rules);
+                window.click(SAVE_PROFILE);
+                let profiles = path.with_file_name("waystone-profiles.json");
+                assert_eq!(
+                    Profiles::load(Some(&profiles))?.rules("Test Ranger Set I"),
+                    Some(rules)
+                );
+                assert!(window_text(report).starts_with("No rule triggered · Test Ranger Set I"));
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .waystone
+                        .paste(ItemKind::Tablet, || Some(TABLET.into()));
+                });
+                assert!(window_text(report).starts_with("Avoid · Test Ranger Set I"));
+                assert!(window_text(report).contains("Test Storm Tablet"));
+                assert!(!fs::read_to_string(profiles)?.contains("Test Storm Tablet"));
                 drop(window);
 
                 let full = TestWindow(
