@@ -1,0 +1,719 @@
+[
+  {
+    "page": "riverbank",
+    "areas": [
+      "g1_1"
+    ],
+    "objectives": {
+      "Pick up the weapon and socket the gem you find on the riverbank.": "pick-up-weapon",
+      "Defeat the Bloated Miller at the far end of the riverbank.": "bloated-miller",
+      "Enter Clearfell Encampment.": "enter-encampment"
+    }
+  },
+  {
+    "page": "clearfell-encampment",
+    "areas": [
+      "g1_town"
+    ],
+    "objectives": {
+      "Claim Renly's skill gem when you first arrive, then take the exit to Clearfell.": "claim-renlys-gem",
+      "Bring Red Vale runes to Renly for Runed Spikes, then return to the Grelwood.": "hand-in-red-vale-runes",
+      "Speak to Una about the broken seals, then return to the Grim Tangle.": "report-broken-seals",
+      "After Lachlann, give his ring to Una to free the Hooded One.": "free-hooded-one"
+    }
+  },
+  {
+    "page": "clearfell",
+    "areas": [
+      "g1_2"
+    ],
+    "objectives": {
+      "Find the Grelwood exit along the edge of Clearfell.": "find-grelwood-exit",
+      "Defeat Beira and use the Head of the Winter Wolf for +10% cold resistance.": "beira-cold-resistance"
+    }
+  },
+  {
+    "page": "mud-burrow",
+    "areas": [
+      "g1_3"
+    ],
+    "objectives": {
+      "Defeat the Devourer for Renly.": "devourer",
+      "Head back to Clearfell and report to Renly when his quest is ready.": "report-to-renly"
+    }
+  },
+  {
+    "page": "grelwood",
+    "areas": [
+      "g1_4"
+    ],
+    "objectives": {
+      "Follow the glowing roots to the waypoint. Follow the river upstream to the Red Vale.": "follow-roots-to-red-vale",
+      "Use Renly's Runed Spikes to break all three seals.": "grelwood-seals",
+      "Return to Clearfell Encampment and speak to Una.": "grelwood-return"
+    }
+  },
+  {
+    "page": "red-vale",
+    "areas": [
+      "g1_5"
+    ],
+    "objectives": {
+      "Activate all three obelisks and collect the runes from their encounters.": "red-vale-runes",
+      "Portal to Clearfell Encampment to give the runes to Renly.": "portal-to-renly"
+    }
+  },
+  {
+    "page": "grim-tangle",
+    "areas": [
+      "g1_6"
+    ],
+    "objectives": {
+      "Use the checkpoint near Una to get past the roots.": "pass-roots",
+      "Continue into the Cemetery of the Eternals.": "enter-cemetery"
+    }
+  },
+  {
+    "page": "cemetery-of-the-eternals",
+    "areas": [
+      "g1_7"
+    ],
+    "objectives": {
+      "Activate the waypoint. Recover the two key pieces from Asinia and Draven.": "recover-cemetery-keys",
+      "Open the cemetery gate, defeat Lachlann, and collect his ring.": "lachlann-ring",
+      "Bring Lachlann's ring to Una before continuing to the Hunting Grounds.": "hand-in-lachlanns-ring"
+    }
+  },
+  {
+    "page": "tomb-of-the-consort",
+    "areas": [
+      "g1_9"
+    ],
+    "objectives": {
+      "Defeat Asinia and pick up her key piece.": "asinia-key",
+      "Return to the Cemetery of the Eternals.": "return-from-asinia"
+    }
+  },
+  {
+    "page": "mausoleum-of-the-praetor",
+    "areas": [
+      "g1_8"
+    ],
+    "objectives": {
+      "Defeat Draven and pick up his key piece.": "draven-key",
+      "Return to the Cemetery of the Eternals.": "return-from-draven"
+    }
+  },
+  {
+    "page": "hunting-grounds",
+    "areas": [
+      "g1_11"
+    ],
+    "objectives": {
+      "Follow the outer edge to Freythorn for the Spirit reward, or to Ogham Farmlands to advance.": "choose-freythorn-or-farmlands",
+      "Defeat the Crowbell and use its Book of Specialisation.": "hunting-grounds-optional-reward"
+    }
+  },
+  {
+    "page": "freythorn",
+    "areas": [
+      "g1_12"
+    ],
+    "objectives": {
+      "Activate and clear three Ritual altars to open the King in the Mists encounter.": "clear-ritual-altars",
+      "Defeat the King in the Mists and take his skull.": "king-in-the-mists",
+      "Use the Gembloom Skull for +30 Spirit.": "freythorn-optional-reward"
+    }
+  },
+  {
+    "page": "ogham-farmlands",
+    "areas": [
+      "g1_13_1"
+    ],
+    "objectives": {
+      "Follow the road to Una's home and take her lute. Give it to Una for a passive-point book.": "unas-lute",
+      "Follow the road into Ogham Village.": "enter-ogham-village",
+      "Find Una's lute at her home and return it to her for a passive-point book.": "ogham-farmlands-optional-reward"
+    }
+  },
+  {
+    "page": "ogham-village",
+    "areas": [
+      "g1_13_2"
+    ],
+    "objectives": {
+      "Follow the road to Renly's workshop and collect his tools for the salvage bench.": "renlys-tools",
+      "Defeat the Executioner, then free Leitis. Speak to her in town if prompted.": "free-leitis",
+      "Continue to the Manor Ramparts.": "enter-manor-ramparts",
+      "Find Renly's tools and return them to him to unlock salvage.": "ogham-village-optional-reward"
+    }
+  },
+  {
+    "page": "manor-ramparts",
+    "areas": [
+      "g1_14"
+    ],
+    "objectives": {
+      "Follow the wall to the entrance of Ogham Manor.": "enter-ogham-manor"
+    }
+  },
+  {
+    "page": "ogham-manor",
+    "areas": [
+      "g1_15"
+    ],
+    "objectives": {
+      "Find Count Geonor on the third floor and defeat him.": "count-geonor",
+      "Return to town and speak to the Hooded One to travel to the Vastiri Outskirts.": "depart-for-vastiri",
+      "Defeat Candlemass on the first floor and use its essence for +20 maximum life.": "ogham-manor-optional-reward"
+    }
+  },
+  {
+    "page": "vastiri-outskirts",
+    "areas": [
+      "g2_1"
+    ],
+    "objectives": {
+      "Defeat Rathbreaker and check with Zarka.": "rathbreaker",
+      "Enter the Ardura Caravan.": "enter-ardura-caravan"
+    }
+  },
+  {
+    "page": "ardura-caravan",
+    "areas": [
+      "g2_town"
+    ],
+    "objectives": {
+      "Speak to Asala and use the desert map to reach Mawdun Quarry.": "depart-for-mawdun",
+      "Report Risu's rescue, then use the map to reach Traitor's Passage.": "report-risu-rescue",
+      "Bring the horn components to Zarka as you collect them.": "hand-in-horn-components",
+      "Give the Final Letter to Shambrin and claim the passive-point book.": "hand-in-final-letter"
+    }
+  },
+  {
+    "page": "mawdun-quarry",
+    "areas": [
+      "g2_10_1"
+    ],
+    "objectives": {
+      "Locate the entrance to Mawdun Mine and enter it.": "enter-mawdun-mine"
+    }
+  },
+  {
+    "page": "mawdun-mine",
+    "areas": [
+      "g2_10_2"
+    ],
+    "objectives": {
+      "Defeat Rudja and free Risu.": "rescue-risu",
+      "Return to the Ardura Caravan and speak to Risu there.": "report-to-risu"
+    }
+  },
+  {
+    "page": "traitors-passage",
+    "areas": [
+      "g2_2"
+    ],
+    "objectives": {
+      "At the intersection, take the route with blank walls toward the Halani Gates.": "find-halani-gates",
+      "For early Ascendancy, follow the parchment markers to Balbala and take her Barya.": "balbalas-barya"
+    }
+  },
+  {
+    "page": "halani-gates",
+    "areas": [
+      "g2_3a",
+      "g2_3"
+    ],
+    "objectives": {
+      "Face Jamanra with Asala, then use the stairs in the arena.": "face-jamanra",
+      "Return to the caravan for Zarka's horn quest.": "start-horn-quest"
+    }
+  },
+  {
+    "page": "mastodon-badlands",
+    "areas": [
+      "g2_5_1"
+    ],
+    "objectives": {
+      "Look for the Lightless Passage that leads to the Bone Pits.": "enter-bone-pits"
+    }
+  },
+  {
+    "page": "bone-pits",
+    "areas": [
+      "g2_5_2"
+    ],
+    "objectives": {
+      "Defeat Ekbab's encounter for the Mastodon Tusks.": "mastodon-tusks",
+      "Kill hyenas for the Sun Clan Relic if you want the Ancient Vows reward.": "sun-clan-relic",
+      "Collect the clan relic if you are completing Ancient Vows.": "bone-pits-optional-reward"
+    }
+  },
+  {
+    "page": "keth",
+    "areas": [
+      "g2_4_1"
+    ],
+    "objectives": {
+      "Follow serpent enemies toward Kabala's arena and look for the Kabala Clan Relic.": "kabala-clan-relic",
+      "The Lost City exit is at the far end of Keth.": "find-lost-city",
+      "Defeat Kabala for a passive-point book and look for the clan relic.": "keth-optional-reward"
+    }
+  },
+  {
+    "page": "lost-city",
+    "areas": [
+      "g2_4_2"
+    ],
+    "objectives": {
+      "Find the passage into the Buried Shrines.": "enter-buried-shrines"
+    }
+  },
+  {
+    "page": "buried-shrines",
+    "areas": [
+      "g2_4_3"
+    ],
+    "objectives": {
+      "Find the Heart of Keth arena and defeat Azarian.": "azarian",
+      "Free the goddess Halani, collect the cinder, and report to Zarka.": "free-halani"
+    }
+  },
+  {
+    "page": "valley-of-the-titans",
+    "areas": [
+      "g2_6"
+    ],
+    "objectives": {
+      "Bring both clan relics to the altar for Ancient Vows if you collected them.": "ancient-vows",
+      "Follow the canyons to the Titan Grotto.": "enter-titan-grotto",
+      "Bring both clan relics to the altar if completing Ancient Vows.": "valley-of-the-titans-optional-reward"
+    }
+  },
+  {
+    "page": "titan-grotto",
+    "areas": [
+      "g2_7"
+    ],
+    "objectives": {
+      "Defeat Zalmarath and take the Ruby back to Zarka.": "zalmaraths-ruby",
+      "With the completed horn, return to Traitor's Passage and sound it at the quest marker.": "sound-horn"
+    }
+  },
+  {
+    "page": "deshar",
+    "areas": [
+      "g2_8"
+    ],
+    "objectives": {
+      "Look for the Fallen Dekhara near the towers and collect the Final Letter.": "deshar-final-letter",
+      "Continue into the Path of Mourning.": "enter-path-of-mourning",
+      "Recover the Final Letter from the Fallen Dekhara and give it to Shambrin.": "deshar-optional-reward"
+    }
+  },
+  {
+    "page": "path-of-mourning",
+    "areas": [
+      "g2_9_1"
+    ],
+    "objectives": {
+      "Follow the route into the Spires of Deshar.": "enter-spires-of-deshar"
+    }
+  },
+  {
+    "page": "spires-of-deshar",
+    "areas": [
+      "g2_9_2"
+    ],
+    "objectives": {
+      "Find and activate the Sisters of Garukhan statue. Defeat Tor Gul.": "sisters-of-garukhan",
+      "Give the Final Letter to Shambrin, then use the desert map to reach the Dreadnought.": "depart-for-dreadnought",
+      "Activate the Sisters of Garukhan shrine for +10% lightning resistance.": "spires-of-deshar-optional-reward"
+    }
+  },
+  {
+    "page": "dreadnought",
+    "areas": [
+      "g2_12",
+      "g2_12_2",
+      "g2_12_1"
+    ],
+    "objectives": {
+      "Cross the Dreadnought toward the Vanguard and defeat Jamanra.": "cross-dreadnought",
+      "Return to the caravan, speak to the Hooded One, then travel with Asala into Act 3.": "depart-for-act-three"
+    }
+  },
+  {
+    "page": "trial-of-the-sekhemas",
+    "areas": [
+      "g2_13"
+    ],
+    "objectives": {
+      "Use Balbala's Barya to start the trial.": "start-sekhemas",
+      "Complete the trial and use the Ascendancy altar before leaving.": "claim-sekhemas-ascendancy"
+    }
+  },
+  {
+    "page": "sandswept-marsh",
+    "areas": [
+      "g3_1"
+    ],
+    "objectives": {
+      "Reach the Ziggurat Encampment.": "enter-ziggurat-encampment"
+    }
+  },
+  {
+    "page": "ziggurat-encampment",
+    "areas": [
+      "g3_town"
+    ],
+    "objectives": {
+      "Speak to Oswald on arrival, then head for the Jungle Ruins.": "oswald-arrival",
+      "Give the Corpse-Snake Venom to Servi.": "hand-in-corpse-snake-venom",
+      "After defeating Doryani, finish the town dialogue and travel to Kingsmarch.": "depart-for-kingsmarch"
+    }
+  },
+  {
+    "page": "infested-barrens",
+    "areas": [
+      "g3_2_1"
+    ],
+    "objectives": {
+      "Find the stone altar. Return with the large Soul Core from Jiquani's Sanctum.": "find-stone-altar",
+      "Power the altar and enter the Matlan Waterways.": "enter-matlan-waterways"
+    }
+  },
+  {
+    "page": "jungle-ruins",
+    "areas": [
+      "g3_3"
+    ],
+    "objectives": {
+      "Follow the waterways for the waypoint, then follow snakes toward the Venom Crypts.": "enter-venom-crypts",
+      "Look for Mighty Silverfist near the middle of the zone for the passive-point book.": "find-silverfist",
+      "Defeat Mighty Silverfist for a passive-point book.": "jungle-ruins-optional-reward"
+    }
+  },
+  {
+    "page": "venom-crypts",
+    "areas": [
+      "g3_4"
+    ],
+    "objectives": {
+      "Search the crypts for the corpse holding Corpse-Snake Venom.": "corpse-snake-venom",
+      "Return to the Jungle Ruins and take the venom to Servi when back in town.": "return-venom-to-town",
+      "Bring the venom to Servi to choose one permanent bonus.": "venom-crypts-optional-reward"
+    }
+  },
+  {
+    "page": "chimeral-wetlands",
+    "areas": [
+      "g3_5"
+    ],
+    "objectives": {
+      "Trace the edge of the zone to find Jiquani's Machinarium.": "enter-machinarium",
+      "For the Trial of Chaos, defeat Xyclucian and pick up its Inscribed Ultimatum.": "xyclucians-ultimatum",
+      "Xyclucian can drop an Ultimatum for the Trial of Chaos.": "chimeral-wetlands-optional-reward"
+    }
+  },
+  {
+    "page": "jiquanis-machinarium",
+    "areas": [
+      "g3_6_1"
+    ],
+    "objectives": {
+      "Collect Small Soul Cores and use the stone altars to unlock doors.": "open-machinarium-doors",
+      "Find the way into Jiquani's Sanctum.": "enter-jiquanis-sanctum",
+      "Defeat optional boss Blackjaw and use the Flame Core for +10% fire resistance.": "jiquanis-machinarium-optional-reward"
+    }
+  },
+  {
+    "page": "jiquanis-sanctum",
+    "areas": [
+      "g3_6_2"
+    ],
+    "objectives": {
+      "Find two cores to power the generators, then activate the large Soul Core.": "power-sanctum-generators",
+      "Defeat Zicoatl and take the core back to the stone altar in the Infested Barrens.": "zicoatls-soul-core"
+    }
+  },
+  {
+    "page": "matlan-waterways",
+    "areas": [
+      "g3_2_2"
+    ],
+    "objectives": {
+      "Reach and activate the mechanism at the far end to drain the city.": "drain-city",
+      "Take the Azak Bog branch if you want Ignagduk's Spirit reward.": "branch-to-azak-bog"
+    }
+  },
+  {
+    "page": "azak-bog",
+    "areas": [
+      "g3_7"
+    ],
+    "objectives": {
+      "Defeat Ignagduk and use her skull for +30 Spirit.": "ignagduks-spirit",
+      "Return to Servi for her quest turn-in.": "report-to-servi"
+    }
+  },
+  {
+    "page": "drowned-city",
+    "areas": [
+      "g3_8"
+    ],
+    "objectives": {
+      "Find the checkpoint leading into the Apex of Filth.": "find-apex-of-filth",
+      "For the Reforging Bench, take the separate branch into the Molten Vault.": "branch-to-molten-vault"
+    }
+  },
+  {
+    "page": "molten-vault",
+    "areas": [
+      "g3_9"
+    ],
+    "objectives": {
+      "Defeat Mektul, take the hammer, and talk to Oswald to unlock reforging.": "mektuls-hammer"
+    }
+  },
+  {
+    "page": "apex-of-filth",
+    "areas": [
+      "g3_11"
+    ],
+    "objectives": {
+      "Defeat the Queen of Filth and take her idol to the Ziggurat Encampment.": "queen-of-filth-idol"
+    }
+  },
+  {
+    "page": "temple-of-kopec",
+    "areas": [
+      "g3_12"
+    ],
+    "objectives": {
+      "Defeat Ketzuli. Speak to Alva and return to the Ziggurat Encampment.": "ketzuli-and-alva",
+      "Use the gateway and follow the stairs into Utzaal.": "enter-utzaal"
+    }
+  },
+  {
+    "page": "utzaal",
+    "areas": [
+      "g3_14"
+    ],
+    "objectives": {
+      "Kill Vaal Goliaths for the Sacrificial Heart and find Napuatzi's arena.": "find-sacrificial-heart",
+      "Continue into Aggorat.": "enter-aggorat"
+    }
+  },
+  {
+    "page": "aggorat",
+    "areas": [
+      "g3_16"
+    ],
+    "objectives": {
+      "Use the Sacrificial Heart at the blood altar for passive points.": "sacrifice-heart",
+      "Continue into the Black Chambers.": "enter-black-chambers"
+    }
+  },
+  {
+    "page": "black-chambers",
+    "areas": [
+      "g3_17"
+    ],
+    "objectives": {
+      "Find and defeat Doryani, then return to the Ziggurat Encampment.": "defeat-doryani"
+    }
+  },
+  {
+    "page": "temple-of-chaos",
+    "areas": [
+      "g3_10_airlock"
+    ],
+    "objectives": {
+      "Use an Inscribed Ultimatum to enter the Trial of Chaos.": "start-trial-of-chaos",
+      "Complete the trial and use the Ascendancy altar before leaving.": "claim-chaos-ascendancy"
+    }
+  },
+  {
+    "page": "kingsmarch",
+    "areas": [
+      "g4_town"
+    ],
+    "objectives": {
+      "Get the boat charter from Doryani or Alva and give it to Makoru.": "makorus-boat-charter",
+      "Sail to the marked islands for the Third Edict. Start at the Isle of Kin if following this route.": "sail-for-third-edict",
+      "Return to turn in island objectives before sailing to the next marked destination.": "hand-in-island-objectives"
+    }
+  },
+  {
+    "page": "isle-of-kin",
+    "areas": [
+      "g4_1_1"
+    ],
+    "objectives": {
+      "Search the boat for a Torn Map Piece.": "isle-of-kin-map-piece",
+      "Continue into the Volcanic Warrens.": "enter-volcanic-warrens",
+      "Defeat the Blind Beast and finish its quest for the +10% lightning resistance potion.": "isle-of-kin-optional-reward"
+    }
+  },
+  {
+    "page": "volcanic-warrens",
+    "areas": [
+      "g4_1_2"
+    ],
+    "objectives": {
+      "Follow the lava upstream to the quest objective.": "follow-lava-to-objective",
+      "Return to Makoru and sail to Kedge Bay.": "sail-to-kedge-bay"
+    }
+  },
+  {
+    "page": "kedge-bay",
+    "areas": [
+      "g4_2_1"
+    ],
+    "objectives": {
+      "Search the stash for a Torn Map Piece.": "kedge-bay-map-piece",
+      "Follow the beach to Journey's End.": "enter-journeys-end"
+    }
+  },
+  {
+    "page": "journeys-end",
+    "areas": [
+      "g4_2_2"
+    ],
+    "objectives": {
+      "Defeat Captain Hartlin for the ingots and bring them to Dannig for Verisium Spikes.": "hartlins-ingots",
+      "Return through the portal and finish Dark Mists for Tujen's passive-point reward.": "finish-dark-mists"
+    }
+  },
+  {
+    "page": "whakapanu-island",
+    "areas": [
+      "g4_3_1"
+    ],
+    "objectives": {
+      "Search the petrified pirate for the map piece. The Great White One drops Kaimana's fin.": "whakapanu-map-piece-and-fin",
+      "Continue into the Singing Caverns.": "enter-singing-caverns"
+    }
+  },
+  {
+    "page": "singing-caverns",
+    "areas": [
+      "g4_3_2"
+    ],
+    "objectives": {
+      "Follow the singing to Diamora's arena and defeat her.": "defeat-diamora",
+      "Speak to Ange and follow the quest marker before sailing onward.": "speak-to-ange"
+    }
+  },
+  {
+    "page": "eye-of-hinekora",
+    "areas": [
+      "g4_4_1"
+    ],
+    "objectives": {
+      "Complete the island tests and look for the Silent Hall near a checkpoint.": "find-silent-hall",
+      "Pay respects in Silent Hall for the mana bonus, then enter Halls of the Dead.": "pay-respects"
+    }
+  },
+  {
+    "page": "halls-of-the-dead",
+    "areas": [
+      "g4_4_2"
+    ],
+    "objectives": {
+      "Complete the three trials for tattoo choices. Defeat Yama for the Silver Coin.": "halls-of-the-dead-trials",
+      "Use the coin to reach the Trial of the Ancestors.": "enter-trial-of-ancestors"
+    }
+  },
+  {
+    "page": "trial-of-the-ancestors",
+    "areas": [
+      "g4_4_3"
+    ],
+    "objectives": {
+      "Give the Silver Coin to Navali for the Tattoo of Hinekora and use it for passive points.": "tattoo-of-hinekora"
+    }
+  },
+  {
+    "page": "abandoned-prison",
+    "areas": [
+      "g4_5_1"
+    ],
+    "objectives": {
+      "Choose a flask recovery bonus at the Goddess of Justice in the chapel.": "goddess-of-justice-flask",
+      "Continue into Solitary Confinement.": "enter-solitary-confinement"
+    }
+  },
+  {
+    "page": "solitary-confinement",
+    "areas": [
+      "g4_5_2"
+    ],
+    "objectives": {
+      "Reach the far end and complete the Prisoner encounter.": "defeat-prisoner",
+      "Return to Makoru to sail to Shrike Island.": "sail-to-shrike-island"
+    }
+  },
+  {
+    "page": "shrike-island",
+    "areas": [
+      "g4_7"
+    ],
+    "objectives": {
+      "Search the nest for a Torn Map Piece, then complete the marked island objective.": "shrike-island-map-piece",
+      "Return to Kingsmarch.": "return-from-shrike-island"
+    }
+  },
+  {
+    "page": "arastas",
+    "areas": [
+      "g4_8a",
+      "g4_8b"
+    ],
+    "objectives": {
+      "Follow Lorandis if his marker is active. Return when the ship route to hostile Arastas opens.": "follow-lorandis",
+      "In hostile Arastas, defeat Torvian and continue to the Excavation.": "defeat-torvian"
+    }
+  },
+  {
+    "page": "excavation",
+    "areas": [
+      "g4_10"
+    ],
+    "objectives": {
+      "Defeat Benedictus and enter the site to trigger the story event.": "defeat-benedictus",
+      "Return to Kingsmarch and speak to Rhodri for the next Ngakanu trip.": "prepare-ngakanu-trip"
+    }
+  },
+  {
+    "page": "ngakanu",
+    "areas": [
+      "g4_11_1a",
+      "g4_11_1b"
+    ],
+    "objectives": {
+      "Give Kaimana the Shark Fin if you have it.": "kaimanas-shark-fin",
+      "On the hostile visit, follow the route into the Heart of the Tribe.": "enter-heart-of-the-tribe"
+    }
+  },
+  {
+    "page": "heart-of-the-tribe",
+    "areas": [
+      "g4_11_2"
+    ],
+    "objectives": {
+      "Find and defeat Tavakai, then talk to him or return to Kingsmarch for the quest turn-in.": "defeat-tavakai"
+    }
+  },
+  {
+    "page": "plunders-point",
+    "areas": [
+      "g4_13"
+    ],
+    "objectives": {
+      "Use the completed map to follow the Plunder's Point expedition objective.": "complete-plunders-point"
+    }
+  }
+]

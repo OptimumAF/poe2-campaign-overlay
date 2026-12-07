@@ -4,10 +4,13 @@ use std::{
     path::Path,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{
     client_log::{Event, RewardSession, Update},
+    guide_progress::{
+        Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry, SessionProgress, Unresolved,
+    },
     reward_log::{BEIRA_EFFECT, Observations},
 };
 
@@ -16,11 +19,13 @@ const BEIRA_OBJECTIVE: &str = "beira-cold-resistance";
 
 #[derive(Deserialize)]
 pub struct Page {
+    #[serde(default)]
+    id: String,
     pub act: u8,
     pub areas: Vec<String>,
     pub title: String,
     pub steps: Vec<Step>,
-    pub reward: Option<String>,
+    pub reward: Option<Step>,
     #[serde(default)]
     act_exit: bool,
     next: Option<String>,
@@ -33,10 +38,11 @@ pub enum Step {
     WithRules(ObjectiveRules),
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct ObjectiveRules {
     text: String,
-    id: Option<String>,
+    #[serde(default)]
+    id: String,
     enter: Option<String>,
     after: Option<String>,
     hide_after: Option<String>,
@@ -59,27 +65,64 @@ impl Step {
             Self::WithRules(rules) => Some(rules),
         }
     }
+
+    fn id(&self) -> &str {
+        &self.rules().expect("route IDs are resolved during load").id
+    }
+
+    fn resolve_id(&mut self, area: &str, legacy: bool) -> io::Result<()> {
+        if !legacy {
+            return match self.rules() {
+                Some(rules) if valid_id(&rules.id) => Ok(()),
+                _ => Err(io::Error::other(format!(
+                    "Missing or invalid objective ID in {area}"
+                ))),
+            };
+        }
+        let fallback = format!("{area}:{}", self.text());
+        match self {
+            Self::Text(text) => {
+                *self = Self::WithRules(ObjectiveRules {
+                    text: std::mem::take(text),
+                    id: fallback,
+                    ..ObjectiveRules::default()
+                });
+            }
+            Self::WithRules(rules) if rules.id.is_empty() => rules.id = fallback,
+            Self::WithRules(_) => {}
+        }
+        Ok(())
+    }
 }
 
 impl Page {
-    pub fn objectives(&self) -> impl Iterator<Item = &str> {
-        self.steps
-            .iter()
-            .map(Step::text)
-            .chain(self.reward.as_deref())
+    fn objectives(&self) -> impl Iterator<Item = &Step> {
+        self.steps.iter().chain(&self.reward)
+    }
+
+    fn objective(&self, index: usize) -> Option<&Step> {
+        self.steps.get(index).or_else(|| {
+            (index == self.steps.len())
+                .then_some(self.reward.as_ref())
+                .flatten()
+        })
     }
 }
 
 #[derive(Deserialize)]
 struct RouteFile {
+    family: Option<String>,
+    edition: Option<String>,
     version: String,
     pages: Vec<Page>,
 }
 
 pub struct Guide {
     pub pages: Vec<Page>,
+    route: RouteIdentity,
     index: HashMap<String, usize>,
-    objective_ids: HashMap<String, String>,
+    page_ids: HashMap<String, usize>,
+    objective_ids: HashMap<String, (usize, usize)>,
 }
 
 impl Guide {
@@ -92,18 +135,49 @@ impl Guide {
             }
             None => DEFAULT_ROUTE,
         };
-        Ok(Self::parse(source)?)
+        let guide = Self::parse(source)?;
+        if path.is_none() && guide.route != RouteIdentity::bundled() {
+            return Err(io::Error::other("The bundled route has the wrong identity").into());
+        }
+        Ok(guide)
     }
 
     fn parse(source: &str) -> io::Result<Self> {
-        let route: RouteFile = serde_json::from_str(source.trim_start_matches('\u{feff}'))?;
+        let source = source.trim_start_matches('\u{feff}');
+        let route: RouteFile = serde_json::from_str(source)?;
         if route.version.trim().is_empty() || route.pages.is_empty() {
             return Err(io::Error::other(
                 "Route requires a version and at least one page",
             ));
         }
-        let mut index = HashMap::new();
-        for (position, page) in route.pages.iter().enumerate() {
+        let legacy = route.family.is_none() && route.edition.is_none();
+        let route_identity = match (route.family, route.edition) {
+            (None, None) => legacy_identity(source)?,
+            (Some(family), Some(edition))
+                if valid_id(&family) && valid_id(&edition) && family != "legacy-custom" =>
+            {
+                RouteIdentity { family, edition }
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Route requires a valid family and edition",
+                ));
+            }
+        };
+        let mut guide = Self {
+            pages: route.pages,
+            route: route_identity,
+            index: HashMap::new(),
+            page_ids: HashMap::new(),
+            objective_ids: HashMap::new(),
+        };
+        guide.index_pages(legacy)?;
+        guide.validate_links()?;
+        Ok(guide)
+    }
+
+    fn index_pages(&mut self, legacy: bool) -> io::Result<()> {
+        for (position, page) in self.pages.iter_mut().enumerate() {
             if page.act == 0
                 || page.title.trim().is_empty()
                 || page.areas.is_empty()
@@ -112,10 +186,10 @@ impl Guide {
                     .steps
                     .iter()
                     .any(|step| step.text().trim().is_empty() || step.text().chars().count() > 132)
-                || page
-                    .reward
-                    .as_ref()
-                    .is_some_and(|reward| reward.chars().count() > 101)
+                || page.reward.as_ref().is_some_and(|reward| {
+                    reward.text().chars().count() > 101
+                        || !legacy && reward.text().trim().is_empty()
+                })
                 || page.title.chars().count() > 38
             {
                 return Err(io::Error::other(format!(
@@ -126,98 +200,145 @@ impl Guide {
             for area in &page.areas {
                 let valid = !area.is_empty()
                     && area.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
-                if !valid || index.insert(area.to_ascii_lowercase(), position).is_some() {
+                if !valid
+                    || self
+                        .index
+                        .insert(area.to_ascii_lowercase(), position)
+                        .is_some()
+                {
                     return Err(io::Error::other(format!(
                         "Invalid or duplicate area ID: {area}"
                     )));
                 }
             }
+            let primary_area = page.areas[0].to_ascii_lowercase();
+            if legacy {
+                page.id.clone_from(&primary_area);
+            }
+            if !valid_id(&page.id) || self.page_ids.insert(page.id.clone(), position).is_some() {
+                return Err(io::Error::other(format!(
+                    "Missing, invalid or duplicate page ID on {}",
+                    page.title
+                )));
+            }
+            for (index, step) in page.steps.iter_mut().chain(&mut page.reward).enumerate() {
+                step.resolve_id(&primary_area, legacy)?;
+                if self
+                    .objective_ids
+                    .insert(step.id().to_owned(), (position, index))
+                    .is_some()
+                {
+                    return Err(io::Error::other(format!(
+                        "Duplicate objective ID {}",
+                        step.id()
+                    )));
+                }
+            }
         }
-        let mut objective_ids = HashMap::new();
-        for page in &route.pages {
+        for (id, &page) in &self.page_ids {
+            if self
+                .index
+                .get(id)
+                .is_some_and(|&alias_page| alias_page != page)
+            {
+                return Err(io::Error::other(format!(
+                    "Page ID {id} conflicts with an area alias"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_links(&self) -> io::Result<()> {
+        for (position, page) in self.pages.iter().enumerate() {
             if let Some(next) = &page.next
-                && !index.contains_key(&next.to_ascii_lowercase())
+                && self.find_reference(next).is_none()
             {
                 return Err(io::Error::other(format!(
                     "Invalid next area {next} on {}",
                     page.title
                 )));
             }
-            for rules in page.steps.iter().filter_map(Step::rules) {
-                if let Some(id) = &rules.id
-                    && (id.is_empty()
-                        || objective_ids
-                            .insert(id.clone(), objective_key(page, &rules.text))
-                            .is_some())
-                {
-                    return Err(io::Error::other(format!(
-                        "Invalid or duplicate objective ID {id}"
-                    )));
-                }
-                if let Some(destination) = &rules.destination
-                    && !index.contains_key(&destination.to_ascii_lowercase())
-                {
-                    return Err(io::Error::other(format!(
-                        "Invalid destination {destination} on {}",
-                        page.title
-                    )));
-                }
-                if let Some(enter) = &rules.enter
-                    && (!index.contains_key(&enter.to_ascii_lowercase())
-                        || page
-                            .areas
-                            .iter()
-                            .any(|area| area.eq_ignore_ascii_case(enter)))
-                {
-                    return Err(io::Error::other(format!(
-                        "Invalid destination {enter} on {}",
-                        page.title
-                    )));
-                }
-            }
-        }
-        for page in &route.pages {
-            for rules in page.steps.iter().filter_map(Step::rules) {
-                for id in [&rules.after, &rules.hide_after].into_iter().flatten() {
-                    if !objective_ids.contains_key(id) || rules.id.as_ref() == Some(id) {
+            for rules in page.objectives().filter_map(Step::rules) {
+                for destination in [&rules.destination, &rules.enter].into_iter().flatten() {
+                    let target = self.find_reference(destination);
+                    if target.is_none()
+                        || rules.enter.as_ref() == Some(destination) && target == Some(position)
+                    {
                         return Err(io::Error::other(format!(
-                            "Invalid objective dependency {id} on {}",
+                            "Invalid destination {destination} on {}",
                             page.title
                         )));
                     }
                 }
+                if let Some(id) = &rules.hide_after
+                    && (id == &rules.id || self.objective(id).is_none())
+                {
+                    return Err(io::Error::other(format!(
+                        "Invalid objective dependency {id} on {}",
+                        page.title
+                    )));
+                }
+                let mut seen = BTreeSet::from([rules.id.as_str()]);
+                let mut after = rules.after.as_deref();
+                while let Some(id) = after {
+                    if !seen.insert(id) || rules.hide_after.as_deref() == Some(id) {
+                        return Err(io::Error::other(format!(
+                            "Conflicting objective dependency {id} on {}",
+                            page.title
+                        )));
+                    }
+                    let Some(prerequisite) = self.objective(id).and_then(Step::rules) else {
+                        return Err(io::Error::other(format!(
+                            "Missing objective dependency {id} on {}",
+                            page.title
+                        )));
+                    };
+                    after = prerequisite.after.as_deref();
+                }
             }
         }
-        Ok(Self {
-            pages: route.pages,
-            index,
-            objective_ids,
-        })
+        Ok(())
     }
 
     pub fn find(&self, area: &str) -> Option<usize> {
         self.index.get(&area.to_ascii_lowercase()).copied()
     }
+
+    fn zone_page(&self, zone: Option<&str>, saved_page: &str) -> Option<usize> {
+        zone.and_then(|zone| self.find(zone))
+            .or_else(|| self.page_ids.get(saved_page).copied())
+    }
+
+    fn find_reference(&self, id: &str) -> Option<usize> {
+        self.page_ids.get(id).copied().or_else(|| self.find(id))
+    }
+
+    fn objective(&self, id: &str) -> Option<&Step> {
+        let &(page, objective) = self.objective_ids.get(id)?;
+        self.pages[page].objective(objective)
+    }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-pub struct Progress {
-    area: String,
-    follow: bool,
-    #[serde(default)]
-    tasks_locked: bool,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    completed: BTreeMap<String, BTreeSet<String>>,
-    #[serde(default, skip_serializing_if = "Observations::is_empty")]
-    pub observed_rewards: Observations,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    sessions: BTreeMap<String, SessionProgress>,
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-struct SessionProgress {
-    area: String,
-    recent: Vec<String>,
+fn legacy_identity(source: &str) -> io::Result<RouteIdentity> {
+    // Older custom routes have no author-provided identity. Canonical JSON keeps
+    // whitespace-only edits in the same scope. Other edits require explicit IDs.
+    let canonical = serde_json::to_vec(&serde_json::from_str::<serde_json::Value>(source)?)?;
+    let mut fingerprint = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in canonical {
+        fingerprint = (fingerprint ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+    }
+    Ok(RouteIdentity {
+        family: "legacy-custom".into(),
+        edition: format!("{fingerprint:016x}"),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +361,7 @@ pub struct Tracker {
     pub follow: bool,
     pub tasks_locked: bool,
     pub zone: Option<String>,
+    pub upgraded: bool,
     profile: String,
     profile_name: String,
     linked_character: String,
@@ -248,6 +370,8 @@ pub struct Tracker {
     observed_rewards: Observations,
     reward_session: RewardSession,
     sessions: BTreeMap<String, SessionProgress>,
+    other_routes: Vec<RouteProgress>,
+    unresolved: BTreeSet<Unresolved>,
     selected_for_session: bool,
     resume: Option<Resume>,
     review_act: Option<u8>,
@@ -255,29 +379,46 @@ pub struct Tracker {
 
 impl Tracker {
     pub fn new(guide: Guide, progress: Option<Progress>) -> Self {
-        let page = progress
-            .as_ref()
-            .and_then(|record| guide.find(&record.area))
-            .unwrap_or(0);
-        let follow = progress.as_ref().is_none_or(|record| record.follow);
-        let tasks_locked = progress.as_ref().is_some_and(|record| record.tasks_locked);
-        let (completed, observed_rewards, sessions) = progress
-            .map(|record| (record.completed, record.observed_rewards, record.sessions))
+        let (mut progress, upgraded) = match progress {
+            Some(mut progress) => {
+                let upgraded = progress.upgrade();
+                (progress, upgraded)
+            }
+            None => (Progress::current(), false),
+        };
+        let state = progress
+            .routes
+            .iter()
+            .position(|entry| entry.route == guide.route)
+            .map(|index| progress.routes.remove(index).state)
             .unwrap_or_default();
+        let page = guide.page_ids.get(&state.area).copied();
+        if page.is_none() && !state.area.is_empty() {
+            progress.unresolved.insert(Unresolved {
+                route: Some(guide.route.clone()),
+                character: None,
+                kind: SavedEntry::GuidePage,
+                value: state.area,
+                recent_index: None,
+            });
+        }
         Self {
             guide,
-            page,
-            follow,
-            tasks_locked,
+            page: page.unwrap_or(0),
+            follow: state.follow,
+            tasks_locked: progress.tasks_locked,
             zone: None,
+            upgraded,
             profile: String::new(),
             profile_name: String::new(),
             linked_character: String::new(),
             transition_ready: false,
-            completed,
-            observed_rewards,
+            completed: state.completed,
+            observed_rewards: progress.observed_rewards,
             reward_session: RewardSession::default(),
-            sessions,
+            sessions: state.sessions,
+            other_routes: progress.routes,
+            unresolved: progress.unresolved,
             selected_for_session: false,
             resume: None,
             review_act: None,
@@ -351,10 +492,9 @@ impl Tracker {
                                 .is_none_or(|recipient| recipient.eq_ignore_ascii_case(name))
                         })
                         .map(str::to_owned)
-                        && let Some(key) = self.guide.objective_ids.get(BEIRA_OBJECTIVE).cloned()
-                        && self.beira_observed(&key)
+                        && self.beira_observed(BEIRA_OBJECTIVE)
                     {
-                        changed |= self.remember_confirmed(&name, &key);
+                        changed |= self.remember_confirmed(&name, BEIRA_OBJECTIVE);
                     }
                 }
                 Event::Reward { .. } => {}
@@ -401,17 +541,17 @@ impl Tracker {
     }
 
     fn complete_beira(&mut self) -> bool {
-        let Some(key) = self.guide.objective_ids.get(BEIRA_OBJECTIVE).cloned() else {
+        if !self.guide.objective_ids.contains_key(BEIRA_OBJECTIVE) {
             return false;
-        };
-        let profile = self.profile_for_objective(&key).to_owned();
+        }
+        let profile = self.profile_for_objective(BEIRA_OBJECTIVE).to_owned();
         let inserted = self
             .completed
             .entry(profile)
             .or_default()
-            .insert(key.clone());
+            .insert(BEIRA_OBJECTIVE.to_owned());
         if inserted && let Some(name) = self.session_character().map(str::to_owned) {
-            self.remember_confirmed(&name, &key);
+            self.remember_confirmed(&name, BEIRA_OBJECTIVE);
         }
         inserted
     }
@@ -461,13 +601,12 @@ impl Tracker {
         {
             let page = &self.guide.pages[page];
             let matching = page
-                .steps
-                .iter()
+                .objectives()
                 .filter(|step| self.step_visible(step))
                 .filter_map(|step| {
                     let enter = step.rules()?.enter.as_deref()?;
-                    (self.guide.find(entered) == self.guide.find(enter))
-                        .then(|| objective_key(page, step.text()))
+                    (self.guide.find(entered) == self.guide.find_reference(enter))
+                        .then(|| step.id().to_owned())
                 })
                 .collect::<Vec<_>>();
             for key in matching {
@@ -547,10 +686,20 @@ impl Tracker {
         let Some(index) = self.guide.find(area) else {
             return false;
         };
-        let area = &self.guide.pages[index].areas[0];
-        let session = self.sessions.entry(name.to_lowercase()).or_default();
+        let area = &self.guide.pages[index].id;
+        let character = name.to_lowercase();
+        let session = self.sessions.entry(character.clone()).or_default();
         if session.area == *area {
             return false;
+        }
+        if !session.area.is_empty() && !self.guide.page_ids.contains_key(&session.area) {
+            self.unresolved.insert(Unresolved {
+                route: Some(self.guide.route.clone()),
+                character: Some(character),
+                kind: SavedEntry::SessionPage,
+                value: session.area.clone(),
+                recent_index: None,
+            });
         }
         session.area.clone_from(area);
         true
@@ -571,24 +720,17 @@ impl Tracker {
         let session = self.sessions.get(&key)?;
         let page = self
             .guide
-            .find(self.zone.as_deref().unwrap_or(&session.area))
-            .or_else(|| self.guide.find(&session.area))
+            .zone_page(self.zone.as_deref(), &session.area)
             .map(|index| &self.guide.pages[index]);
         let checked = |id: &str| {
             self.completed
                 .get(&key)
                 .is_some_and(|items| items.contains(id))
         };
-        let id_checked = |id: &str| {
-            self.guide
-                .objective_ids
-                .get(id)
-                .is_some_and(|id| checked(id))
-        };
-        let pending = |page: &Page, rules: &ObjectiveRules| {
-            rules.after.as_deref().is_none_or(id_checked)
-                && !rules.hide_after.as_deref().is_some_and(id_checked)
-                && !checked(&objective_key(page, &rules.text))
+        let pending = |rules: &ObjectiveRules| {
+            rules.after.as_deref().is_none_or(checked)
+                && !rules.hide_after.as_deref().is_some_and(checked)
+                && !checked(&rules.id)
         };
         let town = self
             .guide
@@ -597,35 +739,34 @@ impl Tracker {
             .filter(|candidate| page.is_some_and(|page| page.act == candidate.act))
             .find_map(|candidate| {
                 candidate
-                    .steps
-                    .iter()
+                    .objectives()
                     .filter_map(Step::rules)
-                    .find(|rules| rules.town_errand && pending(candidate, rules))
+                    .find(|rules| rules.town_errand && pending(rules))
                     .map(|rules| (candidate, rules))
             });
         let next = if let Some((town_page, _)) =
-            town.filter(|(town, _)| page.is_none_or(|page| page.areas != town.areas))
+            town.filter(|(town, _)| page.is_none_or(|page| page.id != town.id))
         {
             Some(town_page.title.clone())
         } else {
             page.and_then(|page| {
-                page.steps
-                    .iter()
+                page.objectives()
                     .filter_map(Step::rules)
-                    .filter(|rules| pending(page, rules))
+                    .filter(|rules| pending(rules))
                     .find_map(|rules| rules.destination.as_deref().or(rules.enter.as_deref()))
                     .or(page.next.as_deref())
             })
-            .and_then(|area| self.guide.find(area))
+            .and_then(|area| self.guide.find_reference(area))
             .map(|index| self.guide.pages[index].title.clone())
         };
         Some(Resume {
             character: name.to_owned(),
             last: session
                 .recent
-                .last()
-                .and_then(|key| key.split_once(':'))
-                .map(|(_, text)| text.to_owned()),
+                .iter()
+                .rev()
+                .find_map(|id| self.guide.objective(id))
+                .map(|step| step.text().to_owned()),
             next,
             errand: town.map(|(_, rules)| rules.text.clone()),
         })
@@ -636,29 +777,19 @@ impl Tracker {
             rules
                 .after
                 .as_deref()
-                .is_none_or(|id| self.completed_id(id))
+                .is_none_or(|id| self.completed_key(id))
                 && !rules
                     .hide_after
                     .as_deref()
-                    .is_some_and(|id| self.completed_id(id))
+                    .is_some_and(|id| self.completed_key(id))
         })
-    }
-
-    fn completed_id(&self, id: &str) -> bool {
-        self.guide
-            .objective_ids
-            .get(id)
-            .is_some_and(|key| self.completed_key(key))
     }
 
     fn profile_for_objective(&self, key: &str) -> &str {
         let profile = self.route_profile();
         if profile.is_empty()
-            && self
-                .guide
-                .objective_ids
-                .get(BEIRA_OBJECTIVE)
-                .is_some_and(|beira| beira == key)
+            && self.guide.objective_ids.contains_key(BEIRA_OBJECTIVE)
+            && key == BEIRA_OBJECTIVE
         {
             &self.linked_character
         } else {
@@ -675,10 +806,8 @@ impl Tracker {
     }
 
     fn beira_observed(&self, key: &str) -> bool {
-        self.guide
-            .objective_ids
-            .get(BEIRA_OBJECTIVE)
-            .is_some_and(|beira| beira == key)
+        key == BEIRA_OBJECTIVE
+            && self.guide.objective_ids.contains_key(BEIRA_OBJECTIVE)
             && self
                 .observed_rewards
                 .get(self.profile_for_objective(key))
@@ -689,15 +818,11 @@ impl Tracker {
         let page = &self.guide.pages[self.page];
         page.objectives()
             .enumerate()
-            .filter(move |(index, _)| {
-                page.steps
-                    .get(*index)
-                    .is_none_or(|step| self.step_visible(step))
-            })
-            .map(move |(index, text)| VisibleObjective {
+            .filter(move |(_, step)| self.step_visible(step))
+            .map(move |(index, step)| VisibleObjective {
                 index,
-                text,
-                checked: self.completed_key(&objective_key(page, text)),
+                text: step.text(),
+                checked: self.completed_key(step.id()),
             })
     }
 
@@ -706,20 +831,22 @@ impl Tracker {
             .objectives()
             .find(|objective| objective.index == index)?;
         let page = &self.guide.pages[self.page];
-        let key = objective_key(page, objective.text);
-        if self.beira_observed(&key) {
+        let step = page.objective(index)?;
+        if self.beira_observed(step.id()) {
             return Some(
                 "The game log confirmed the +10% Cold Resistance grant for this character.".into(),
             );
         }
-        let rules = page.steps.get(index).and_then(Step::rules);
+        let rules = step.rules();
         let mut explanation = match rules
             .and_then(|rules| rules.after.as_deref())
-            .and_then(|id| self.guide.objective_ids.get(id))
-            .and_then(|key| key.split_once(':'))
+            .and_then(|id| self.guide.objective(id))
         {
-            Some((_, prerequisite)) => {
-                format!("Shown after this step was confirmed: {prerequisite}")
+            Some(prerequisite) => {
+                format!(
+                    "Shown after this step was confirmed: {}",
+                    prerequisite.text()
+                )
             }
             None if index >= page.steps.len() => {
                 format!("Optional campaign reward listed for {}.", page.title)
@@ -734,7 +861,7 @@ impl Tracker {
         };
         if let Some(destination) = rules
             .and_then(|rules| rules.enter.as_deref())
-            .and_then(|area| self.guide.find(area))
+            .and_then(|area| self.guide.find_reference(area))
         {
             explanation.push_str(&format!(
                 " The guide can confirm travel to {}.",
@@ -754,10 +881,10 @@ impl Tracker {
 
     pub fn toggle_objective(&mut self, index: usize) -> bool {
         let page = &self.guide.pages[self.page];
-        let Some(objective) = self.objectives().find(|objective| objective.index == index) else {
+        let Some(step) = page.objective(index).filter(|step| self.step_visible(step)) else {
             return false;
         };
-        let key = objective_key(page, objective.text);
+        let key = step.id().to_owned();
         if self.beira_observed(&key) {
             return false;
         }
@@ -800,24 +927,347 @@ impl Tracker {
     }
 
     pub fn progress(&self) -> Progress {
-        Progress {
-            area: self.guide.pages[self.page].areas[0].clone(),
-            follow: self.follow,
-            tasks_locked: self.tasks_locked,
-            completed: self.completed.clone(),
-            observed_rewards: self.observed_rewards.clone(),
-            sessions: self.sessions.clone(),
+        let mut progress = Progress::current();
+        progress.tasks_locked = self.tasks_locked;
+        progress.observed_rewards.clone_from(&self.observed_rewards);
+        progress.unresolved.clone_from(&self.unresolved);
+        progress.routes.clone_from(&self.other_routes);
+        progress.routes.push(RouteProgress {
+            route: self.guide.route.clone(),
+            state: RouteState {
+                area: self.guide.pages[self.page].id.clone(),
+                follow: self.follow,
+                completed: self.completed.clone(),
+                sessions: self.sessions.clone(),
+            },
+        });
+        progress
+    }
+
+    pub fn progress_review(&self) -> String {
+        let mut entries = self.unresolved.clone();
+        let mut missing = |character: &str, kind: SavedEntry, value: &str| {
+            if !value.is_empty() && !self.entry_exists(kind, value) {
+                entries.insert(Unresolved {
+                    route: Some(self.guide.route.clone()),
+                    character: Some(character.to_owned()),
+                    kind,
+                    value: value.to_owned(),
+                    recent_index: None,
+                });
+            }
+        };
+        for (character, checked) in &self.completed {
+            for id in checked {
+                missing(character, SavedEntry::CheckedObjective, id);
+            }
+        }
+        for (character, session) in &self.sessions {
+            missing(character, SavedEntry::SessionPage, &session.area);
+            for id in &session.recent {
+                missing(character, SavedEntry::RecentObjective, id);
+            }
+        }
+        let mut report = format!(
+            "Active route: {} / {}",
+            self.guide.route.family, self.guide.route.edition
+        );
+        let mut other_routes = self
+            .other_routes
+            .iter()
+            .map(|entry| &entry.route)
+            .collect::<Vec<_>>();
+        other_routes.sort();
+        for route in other_routes {
+            report.push_str(&format!(
+                "\r\nOther saved route: {} / {}",
+                route.family, route.edition
+            ));
+        }
+        let mut entries = entries
+            .into_iter()
+            .filter(|entry| {
+                entry.route.as_ref() != Some(&self.guide.route)
+                    || !self.entry_exists(entry.kind, &entry.value)
+            })
+            .peekable();
+        if entries.peek().is_none() {
+            report.push_str("\r\n\r\nNo unmatched campaign entries require review for this route.");
+        }
+        for entry in entries {
+            let route = entry.route.map_or_else(
+                || "Unidentified legacy route".into(),
+                |route| format!("{} / {}", route.family, route.edition),
+            );
+            let character = match entry.character.as_deref() {
+                Some("") => "Shared progress",
+                Some(character) => character,
+                None => "Guide",
+            };
+            let kind = match entry.kind {
+                SavedEntry::GuidePage => "Saved guide page",
+                SavedEntry::SessionPage => "Last zone",
+                SavedEntry::CheckedObjective => "Checked objective",
+                SavedEntry::RecentObjective => "Recent objective",
+            };
+            report.push_str(&format!(
+                "\r\n\r\n{route} • {character} • {kind}\r\n{}",
+                entry.value
+            ));
+        }
+        report
+    }
+
+    fn entry_exists(&self, kind: SavedEntry, value: &str) -> bool {
+        match kind {
+            SavedEntry::GuidePage | SavedEntry::SessionPage => {
+                self.guide.page_ids.contains_key(value)
+            }
+            SavedEntry::CheckedObjective | SavedEntry::RecentObjective => {
+                self.guide.objective_ids.contains_key(value)
+            }
         }
     }
-}
-
-fn objective_key(page: &Page, text: &str) -> String {
-    format!("{}:{}", page.areas[0].to_ascii_lowercase(), text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    const V010_SAVE: &str = r#"{
+        "area": "g1_town",
+        "follow": false,
+        "tasks_locked": true,
+        "completed": {
+            "": ["g1_11:Defeat the Crowbell and use its Book of Specialisation."],
+            "test_ranger": ["g1_5:Activate all three obelisks and collect the runes from their encounters."],
+            "test_monk": ["g1_2:Find the Grelwood exit along the edge of Clearfell."]
+        },
+        "sessions": {
+            "test_ranger": {
+                "area": "g1_5",
+                "recent": [
+                    "g1_5:Activate all three obelisks and collect the runes from their encounters.",
+                    "old_custom_zone:Unmatched recent objective."
+                ]
+            },
+            "test_monk": {
+                "area": "g1_2",
+                "recent": ["g1_2:Find the Grelwood exit along the edge of Clearfell."]
+            }
+        }
+    }"#;
+
+    fn active_objective(tracker: &Tracker, id: &str) -> Option<(String, bool)> {
+        tracker.objectives().find_map(|objective| {
+            let page = &tracker.guide.pages[tracker.page];
+            (page.objective(objective.index)?.id() == id)
+                .then(|| (objective.text.to_owned(), objective.checked))
+        })
+    }
+
+    #[test]
+    fn legacy_progress_survives_translated_copy_reordered_pages_and_replaced_aliases() {
+        let mut route: Value = serde_json::from_str(DEFAULT_ROUTE).unwrap();
+        let pages = route["pages"].as_array_mut().unwrap();
+        pages.swap(0, 1);
+        pages[0]["title"] = json!("Campement de Clairière");
+        pages[0]["areas"] = json!(["town_new"]);
+        pages[0]["steps"].as_array_mut().unwrap().swap(0, 1);
+        pages[0]["steps"][0]["text"] = json!("Rapporter les runes à Renly.");
+        pages[2]["title"] = json!("Clairière");
+        pages[2]["areas"] = json!(["clearfell_new"]);
+        pages[2]["steps"][0]["text"] = json!("Trouver la sortie vers les bois.");
+        pages[5]["areas"] = json!(["red_vale_new"]);
+        pages[5]["steps"][0]["text"] = json!("Ramasser les runes des trois obélisques.");
+        pages[5]["steps"].as_array_mut().unwrap().swap(0, 1);
+        pages[10]["reward"]["text"] = json!("Vaincre Clochecorbeau et lire son livre.");
+        let updated = || Guide::parse(&route.to_string()).unwrap();
+
+        let mut tracker = Tracker::new(updated(), serde_json::from_str(V010_SAVE).unwrap());
+        assert!(tracker.upgraded);
+        assert!(tracker.tasks_locked);
+        assert!(!tracker.follow);
+        assert_eq!(tracker.guide.pages[tracker.page].id, "clearfell-encampment");
+        assert!(active_objective(&tracker, "hand-in-red-vale-runes").is_none());
+        tracker.select_profile(Some("Test_Ranger".into()));
+        assert_eq!(
+            active_objective(&tracker, "hand-in-red-vale-runes"),
+            Some(("Rapporter les runes à Renly.".into(), false))
+        );
+        assert!(
+            tracker
+                .objective_explanation(0)
+                .unwrap()
+                .contains("Ramasser les runes"),
+            "prerequisites should resolve to the current translation"
+        );
+        let resume = tracker.take_resume().unwrap();
+        assert_eq!(
+            resume.last.as_deref(),
+            Some("Ramasser les runes des trois obélisques.")
+        );
+        assert_eq!(resume.next.as_deref(), Some("Campement de Clairière"));
+        assert_eq!(
+            resume.errand.as_deref(),
+            Some("Rapporter les runes à Renly.")
+        );
+        tracker.page = tracker.guide.find("red_vale_new").unwrap();
+        assert_eq!(
+            active_objective(&tracker, "red-vale-runes"),
+            Some(("Ramasser les runes des trois obélisques.".into(), true))
+        );
+        tracker.select_profile(Some("Test_Monk".into()));
+        assert_eq!(
+            tracker.take_resume().unwrap().last.as_deref(),
+            Some("Trouver la sortie vers les bois.")
+        );
+        assert!(!active_objective(&tracker, "red-vale-runes").unwrap().1);
+        tracker.toggle_follow();
+        tracker.on_zone(Some("clearfell_new".into()));
+        assert!(active_objective(&tracker, "find-grelwood-exit").unwrap().1);
+        assert!(
+            !active_objective(&tracker, "beira-cold-resistance")
+                .unwrap()
+                .1
+        );
+        tracker.on_zone(Some("g1_11".into()));
+        assert!(
+            !active_objective(&tracker, "hunting-grounds-optional-reward")
+                .unwrap()
+                .1
+        );
+        tracker.select_profile(None);
+        assert_eq!(
+            active_objective(&tracker, "hunting-grounds-optional-reward"),
+            Some(("Vaincre Clochecorbeau et lire son livre.".into(), true))
+        );
+        assert!(
+            tracker
+                .progress_review()
+                .contains("Unmatched recent objective.")
+        );
+
+        let upgraded = serde_json::to_vec(&tracker.progress()).unwrap();
+        let restored = Tracker::new(updated(), serde_json::from_slice(&upgraded).unwrap());
+        assert!(!restored.upgraded);
+        assert_eq!(serde_json::to_vec(&restored.progress()).unwrap(), upgraded);
+        assert_eq!(restored.progress_review(), tracker.progress_review());
+    }
+
+    #[test]
+    fn editions_and_custom_routes_keep_separate_saves_and_restore_retired_ids() {
+        let bundled = || Guide::load(None).unwrap();
+        let mut route: Value = serde_json::from_str(DEFAULT_ROUTE).unwrap();
+        route["edition"] = json!("alternate");
+        let mut alternate = Tracker::new(
+            Guide::parse(&route.to_string()).unwrap(),
+            serde_json::from_str(V010_SAVE).unwrap(),
+        );
+        assert_eq!(alternate.guide.pages[alternate.page].id, "riverbank");
+        assert!(!alternate.checked(0));
+        assert!(alternate.toggle_objective(0));
+        let legacy = r#"{"version":"custom","pages":[{"act":1,"areas":["G1_1"],"title":"Test","steps":["Pick up a weapon."]}]}"#;
+        let mut custom = Tracker::new(Guide::parse(legacy).unwrap(), Some(alternate.progress()));
+        assert!(!custom.checked(0));
+        assert!(custom.toggle_objective(0));
+        let custom_edit = legacy.replace("a weapon", "the weapon");
+        let edited = Tracker::new(Guide::parse(&custom_edit).unwrap(), Some(custom.progress()));
+        assert!(!edited.checked(0));
+        let custom = Tracker::new(Guide::parse(legacy).unwrap(), Some(edited.progress()));
+        assert!(custom.checked(0));
+        let alternate = Tracker::new(
+            Guide::parse(&route.to_string()).unwrap(),
+            Some(custom.progress()),
+        );
+        assert!(alternate.checked(0));
+
+        let mut original = Tracker::new(bundled(), Some(alternate.progress()));
+        assert_eq!(
+            original.guide.pages[original.page].id,
+            "clearfell-encampment"
+        );
+        original.page = original.guide.find("g1_11").unwrap();
+        assert!(
+            active_objective(&original, "hunting-grounds-optional-reward")
+                .unwrap()
+                .1
+        );
+        route["edition"] = json!("early-access");
+        route["pages"][10].as_object_mut().unwrap().remove("reward");
+        let removed = Tracker::new(
+            Guide::parse(&route.to_string()).unwrap(),
+            Some(original.progress()),
+        );
+        assert!(
+            removed
+                .progress_review()
+                .contains("Shared progress • Checked objective")
+        );
+        assert!(
+            removed
+                .progress_review()
+                .contains("hunting-grounds-optional-reward")
+        );
+        let restored = Tracker::new(bundled(), Some(removed.progress()));
+        assert!(
+            active_objective(&restored, "hunting-grounds-optional-reward")
+                .unwrap()
+                .1
+        );
+        assert!(
+            !restored
+                .progress_review()
+                .contains("hunting-grounds-optional-reward")
+        );
+    }
+
+    #[test]
+    fn route_validation_rejects_missing_ids_and_broken_references() {
+        let route = json!({
+            "family": "test-campaign",
+            "edition": "test-edition",
+            "version": "1",
+            "pages": [{
+                "act": 1, "id": "test-page", "areas": ["TEST_AREA"], "title": "Test",
+                "steps": [{"id": "a", "text": "First"}, {"id": "b", "text": "Second", "after": "a"}],
+                "reward": {"id": "c", "text": "Optional"}
+            }]
+        });
+        assert!(Guide::parse(&route.to_string()).is_ok());
+        for (field, invalid) in [
+            ("/pages/0/id", json!("")),
+            ("/pages/0/steps/0", json!("missing ID")),
+            (
+                "/pages/0/steps/0",
+                json!({"id":"a","text":"First","after":"b"}),
+            ),
+            ("/pages/0/steps/1/after", json!("missing")),
+            ("/pages/0/steps/1/id", json!("a")),
+            ("/pages/0/reward/id", json!("b")),
+            (
+                "/pages/0/reward",
+                json!({"id":"c","text":"Optional","hide_after":"missing"}),
+            ),
+            (
+                "/pages/0/reward",
+                json!({"id":"c","text":"Optional","enter":"missing"}),
+            ),
+        ] {
+            let mut broken = route.clone();
+            *broken.pointer_mut(field).unwrap() = invalid;
+            assert!(
+                Guide::parse(&broken.to_string()).is_err(),
+                "accepted {broken}"
+            );
+        }
+        let mut duplicate = route.clone();
+        let mut page = route["pages"][0].clone();
+        page["areas"] = json!(["OTHER_AREA"]);
+        duplicate["pages"].as_array_mut().unwrap().push(page);
+        assert!(Guide::parse(&duplicate.to_string()).is_err());
+    }
 
     #[test]
     fn resumes_the_returning_characters_checkpoint_and_pending_errand() {

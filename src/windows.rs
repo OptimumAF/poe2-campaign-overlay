@@ -177,6 +177,16 @@ pub fn show_error(error: &str) {
     };
 }
 
+pub fn active_progress_review(preview: bool) -> Option<String> {
+    OVERLAY.with(|state| {
+        let state = state.try_borrow().ok()?;
+        let overlay = state
+            .as_ref()
+            .filter(|overlay| overlay.preview == preview)?;
+        Some(overlay.tracker.progress_review())
+    })
+}
+
 pub fn run(
     preview: bool,
     state_path: Option<PathBuf>,
@@ -319,6 +329,9 @@ pub fn run(
                 app.task_window = tasks;
                 if !preview {
                     app.status_window = Some(StatusWindow::create(window)?);
+                    if app.tracker.upgraded {
+                        app.persist();
+                    }
                     app.poll_log(window);
                     app.poll_window(window);
                 }

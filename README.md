@@ -16,6 +16,8 @@ The app runs on Windows 10 22H2 or Windows 11 with x64 compatibility. It needs n
 
 Close the overlay before updating and choose the same folder. Existing saves beside the executable are used in place. Setup preserves `progress.json`, `rewards.json`, `overlay-settings.json`, `build-link.json`, and `log-settings.json`. Uninstall using Windows Settings to remove the application and its Start menu entries. Player files stay in the installation folder so you can reinstall or back them up.
 
+Campaign checkmarks and resume history follow stable IDs through route edits and translations. **Settings → Saved Progress** lists old entries the overlay could not match. These entries remain in your local save for review.
+
 The overlay reads the English game log for zones, character identity when available, and recognized reward grants. The app saves progress locally and has no telemetry or game account login. Never attach your live log, save files, or build exports to an issue. The optional Build Guidance beta takes a screenshot on a manual scan request and checks locally available PoB2 data. Screen pixels stay in memory for the scan. The separate **Add to Build Planner** action writes a local build file through the game's documented format. [Build Planner format](https://www.pathofexile.com/developer/docs)
 
 ## Windows signing

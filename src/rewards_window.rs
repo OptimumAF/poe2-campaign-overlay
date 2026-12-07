@@ -35,13 +35,14 @@ use windows_sys::{
 
 use crate::{
     build::{self, Build, Link},
-    guide::Progress,
+    guide::{Guide, Tracker},
+    guide_progress::Progress,
     open_pob,
     preferences::{Backdrop, Preferences},
     reward_log::Observations,
     rewards::{Checklist, GROUPS},
     storage,
-    windows::{Font, box_at, draw_text, fill, rgb},
+    windows::{Font, active_progress_review, box_at, draw_text, fill, rgb},
 };
 
 const CHARACTER: u16 = 101;
@@ -66,6 +67,8 @@ const CLEAR_BUILD: u16 = 142;
 const OPEN_POB: u16 = 143;
 const EXPORT_PLANNER: u16 = 144;
 const SCREEN_GUIDANCE_BETA: u16 = 145;
+const PROGRESS_NAV: u16 = 146;
+const PROGRESS_REPORT: u16 = 147;
 const REWARD_TIMER: usize = 1;
 const TBM_GETPOS: u32 = WM_USER;
 const CONTENT: u32 = rgb(25, 28, 34);
@@ -84,6 +87,7 @@ enum Section {
     Rewards,
     Overlay,
     Build,
+    Progress,
 }
 
 thread_local! {
@@ -102,6 +106,7 @@ struct Dialog {
     reward_fields: [HWND; 3],
     settings_fields: [HWND; 4],
     build_fields: [HWND; 9],
+    progress_report: HWND,
     export_control: HWND,
     beta_control: HWND,
     log_path: PathBuf,
@@ -362,6 +367,25 @@ impl Dialog {
             BUILD_NAV,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
+        control(
+            window,
+            w!("BUTTON"),
+            "Saved Progress",
+            (16, 242, 158, 38),
+            PROGRESS_NAV,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let progress_report = control(
+            window,
+            w!("EDIT"),
+            "",
+            (222, 125, 595, 442),
+            PROGRESS_REPORT,
+            WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+        )?;
         let source = control(
             window,
             w!("EDIT"),
@@ -570,6 +594,7 @@ impl Dialog {
                 export_control,
                 beta_control,
             ],
+            progress_report,
             export_control,
             beta_control,
             log_path,
@@ -591,6 +616,13 @@ impl Dialog {
         self.page = page;
         if page == Section::Rewards {
             self.update_observed();
+        }
+        if page == Section::Progress {
+            let report = active_progress_review(self.preview).unwrap_or_else(|| {
+                self.saved_progress_report()
+                    .unwrap_or_else(|error| format!("Could not read campaign progress. {error}"))
+            });
+            label(self.progress_report, &report);
         }
         self.refresh(None);
         unsafe { InvalidateRect(self.window, null(), 0) };
@@ -614,7 +646,18 @@ impl Dialog {
             Section::Rewards => self.selector,
             Section::Overlay => self.settings_fields[0],
             Section::Build => self.build_fields[0],
+            Section::Progress => self.progress_report,
         }
+    }
+
+    fn saved_progress_report(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let progress = self
+            .prefs_path
+            .as_deref()
+            .map(|path| storage::read(&path.with_file_name("progress.json")))
+            .transpose()?
+            .flatten();
+        Ok(Tracker::new(Guide::load(None)?, progress).progress_review())
     }
 
     fn build_with_character_details(&self) -> io::Result<Link> {
@@ -814,6 +857,10 @@ impl Dialog {
                 "Build Guidance",
                 "Connect a PoB2 build to guide skill gems, supports, and passives.",
             ),
+            Section::Progress => (
+                "Saved Progress",
+                "Review checkmarks and resume entries that no longer match the route.",
+            ),
         };
         draw_text(
             dc,
@@ -907,7 +954,7 @@ impl Dialog {
                 Font::Body,
                 DT_WORDBREAK,
             );
-        } else {
+        } else if self.page == Section::Overlay {
             draw_text(
                 dc,
                 box_at(222, 120, 817, 143),
@@ -981,6 +1028,7 @@ impl Dialog {
             REWARDS_NAV => ("Permanent Rewards", self.page == Section::Rewards),
             SETTINGS_NAV => ("Overlay Settings", self.page == Section::Overlay),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
+            PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
             USE_CHARACTER => ("Use character", false),
             BROWSE_BUILD => ("Browse…", false),
             LINK_BUILD => ("Connect build", false),
@@ -1091,6 +1139,7 @@ impl Dialog {
                 REWARDS_NAV => Some(Section::Rewards),
                 SETTINGS_NAV => Some(Section::Overlay),
                 BUILD_NAV => Some(Section::Build),
+                PROGRESS_NAV => Some(Section::Progress),
                 _ => None,
             };
             if let Some(page) = page {
@@ -1106,6 +1155,9 @@ impl Dialog {
         }
         if self.page == Section::Overlay {
             return self.update_setting(id, notification);
+        }
+        if self.page == Section::Progress {
+            return None;
         }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
@@ -1147,6 +1199,7 @@ impl Dialog {
         for handle in self.build_fields {
             set_visible(handle, self.page == Section::Build);
         }
+        set_visible(self.progress_report, self.page == Section::Progress);
         unsafe {
             EnableWindow(
                 self.export_control,
@@ -1245,6 +1298,8 @@ impl Dialog {
                 "Overlay settings save as you change them."
             }
             .to_owned()
+        } else if self.page == Section::Progress {
+            "Saved entries stay on this computer.".to_owned()
         } else if self.preview {
             "Preview only • Checks are discarded when you close this window.".to_owned()
         } else {
@@ -1335,7 +1390,9 @@ unsafe extern "system" fn window_proc(
             };
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
-            let field = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX;
+            let field = message == WM_CTLCOLOREDIT
+                || message == WM_CTLCOLORLISTBOX
+                || unsafe { GetDlgCtrlID(lp as HWND) == i32::from(PROGRESS_REPORT) };
             let brush = DIALOG.with(|slot| {
                 slot.try_borrow().ok().and_then(|state| {
                     state
@@ -1397,6 +1454,7 @@ unsafe extern "system" fn window_proc(
                     dialog.navigate(match wp {
                         0 => Section::Rewards,
                         2 => Section::Build,
+                        3 => Section::Progress,
                         _ => Section::Overlay,
                     });
                 }
@@ -1643,6 +1701,15 @@ mod tests {
                     "+30 to [Spirit|Spirit].",
                     Some("G1_12")
                 ));
+                progress
+                    .unresolved
+                    .insert(crate::guide_progress::Unresolved {
+                        route: None,
+                        character: Some("test_monk".into()),
+                        kind: crate::guide_progress::SavedEntry::CheckedObjective,
+                        value: "test_area:Retired test objective.".into(),
+                        recent_index: None,
+                    });
                 storage::write(&path.with_file_name("progress.json"), &progress)?;
                 assert!(!window.checked(2));
                 unsafe { SendMessageW(window.0, WM_TIMER, REWARD_TIMER, 0) };
@@ -1657,6 +1724,16 @@ mod tests {
                 assert!(!window.checked(0));
                 assert!(window.checked(1));
                 assert!(window.checked(2));
+                window.click(PROGRESS_NAV);
+                let report = window.item(PROGRESS_REPORT);
+                let text = window_text(report);
+                assert!(text.contains("Unidentified legacy route • test_monk • Checked objective"));
+                assert!(text.contains("test_area:Retired test objective."));
+                assert_ne!(
+                    unsafe { GetWindowLongW(report, GWL_STYLE) } & ES_READONLY,
+                    0
+                );
+                window.click(REWARDS_NAV);
                 let filter = "Test_Ranger";
                 let data = COPYDATASTRUCT {
                     dwData: FILTER_REWARDS + 1,

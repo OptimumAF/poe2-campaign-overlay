@@ -5,6 +5,7 @@ mod build;
 mod build_screen;
 mod client_log;
 mod guide;
+mod guide_progress;
 #[cfg(windows)]
 mod log_setup;
 #[cfg(windows)]
@@ -128,6 +129,46 @@ fn main() {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn upgrades_a_v010_file_after_an_interrupted_write_and_keeps_unmatched_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!("campaign-migration-{stamp}"));
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("progress.json");
+        let unfinished = dir.join("progress-interrupted.tmp");
+        let original = r#"{
+            "area":"G4_8B",
+            "follow":false,
+            "completed":{"":["test_area:Unmatched check."]},
+            "sessions":{"test_ranger":{"area":"old_test_area"}}
+        }"#;
+        std::fs::write(&path, original)?;
+        std::fs::write(&unfinished, r#"{"schema":1,"routes":["#)?;
+        let migrate = || -> Result<Tracker, Box<dyn std::error::Error>> {
+            Ok(Tracker::new(Guide::load(None)?, storage::read(&path)?))
+        };
+        let tracker = migrate()?;
+        assert!(tracker.upgraded);
+        assert_eq!(tracker.guide.pages[tracker.page].title, "Arastas");
+        assert!(!tracker.follow);
+        assert!(tracker.progress_review().contains("old_test_area"));
+        assert!(tracker.progress_review().contains("Unmatched check."));
+        assert_eq!(std::fs::read_to_string(&path)?, original);
+        let retry = migrate()?;
+        assert_eq!(retry.progress_review(), tracker.progress_review());
+        storage::write(&path, &retry.progress())?;
+        let restarted = migrate()?;
+        assert!(!restarted.upgraded);
+        assert_eq!(restarted.progress_review(), tracker.progress_review());
+        assert_eq!(restarted.page, tracker.page);
+        assert!(unfinished.is_file());
+        std::fs::remove_file(path)?;
+        std::fs::remove_file(unfinished)?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn saves_latest_page_and_follow_mode_on_windows() -> Result<(), Box<dyn std::error::Error>> {
