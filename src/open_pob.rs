@@ -27,6 +27,14 @@ const MAX_SETTINGS: u64 = 1024 * 1024;
 const MAX_CHARACTER_EXPORT: u64 = 16 * 1024 * 1024;
 
 pub fn selected_build() -> io::Result<Build> {
+    let (path, runtime) = selected_save()?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| invalid("This build file path is not valid Unicode."))?;
+    Build::import(path, Some(&runtime))
+}
+
+pub fn selected_save() -> io::Result<(PathBuf, PathBuf)> {
     let windows = pob_windows();
     let mut open = windows
         .iter()
@@ -53,10 +61,7 @@ pub fn selected_build() -> io::Result<Build> {
         }
     }
     let path = find_saved(&folders, &names)?;
-    let path = path
-        .to_str()
-        .ok_or_else(|| invalid("This build file path is not valid Unicode."))?;
-    Build::import(path, Some(runtime))
+    Ok((path, runtime.clone()))
 }
 
 fn pob_windows() -> Vec<PobWindow> {

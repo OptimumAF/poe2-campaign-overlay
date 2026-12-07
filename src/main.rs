@@ -4,6 +4,8 @@ mod build;
 #[cfg(windows)]
 mod build_screen;
 mod campaign_edition;
+#[cfg(windows)]
+mod character_review;
 mod client_log;
 mod craft_check;
 #[cfg(windows)]

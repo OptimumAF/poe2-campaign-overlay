@@ -578,7 +578,7 @@ impl Tracker {
             {
                 continue;
             }
-            let prior = matches!(&event, Event::Character(_))
+            let prior = matches!(&event, Event::Character(..))
                 .then(|| self.session_character().map(str::to_owned))
                 .flatten();
             changed |= self
@@ -617,17 +617,17 @@ impl Tracker {
                     }
                 }
                 Event::Reward { .. } => {}
-                Event::Character(_) if update.replay => {}
-                Event::Character(_) => {
+                Event::Character(..) if update.replay => {}
+                Event::Character(..) => {
                     if self.handle_character_change(prior.as_deref()) {
                         changed |= self.remember_zone();
                     }
                 }
                 Event::Area(area) => {
                     if update.replay {
-                        replay_zone = Some(Some(area));
+                        replay_zone = Some(Some(area.id));
                     } else {
-                        changed |= self.on_zone(Some(area));
+                        changed |= self.on_zone(Some(area.id));
                     }
                 }
                 Event::Login => {
@@ -768,6 +768,10 @@ impl Tracker {
 
     pub fn logged_character(&self) -> Option<&str> {
         self.reward_session.character()
+    }
+
+    pub fn logged_level(&self) -> Option<u8> {
+        self.reward_session.character_level()
     }
 
     pub fn session_character(&self) -> Option<&str> {
@@ -1763,8 +1767,11 @@ mod tests {
         apply(
             &mut tracker,
             vec![
-                Event::Character("Ranger_One".into()),
-                Event::Area("G1_5".into()),
+                Event::Character("Ranger_One".into(), 24),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_5".into(),
+                    level: 4,
+                }),
             ],
         );
         assert!(tracker.take_resume().is_none());
@@ -1780,8 +1787,11 @@ mod tests {
             &mut tracker,
             vec![
                 Event::Login,
-                Event::Area("G1_2".into()),
-                Event::Character("Monk_Two".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_2".into(),
+                    level: 4,
+                }),
+                Event::Character("Monk_Two".into(), 24),
             ],
         );
         assert!(tracker.take_resume().is_none());
@@ -1796,8 +1806,11 @@ mod tests {
             &mut tracker,
             vec![
                 Event::Login,
-                Event::Area("G1_5".into()),
-                Event::Character("Ranger_One".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_5".into(),
+                    level: 4,
+                }),
+                Event::Character("Ranger_One".into(), 24),
             ],
         );
         let resume = tracker
@@ -1807,7 +1820,10 @@ mod tests {
         assert!(resume.last.unwrap().contains("Clearfell Encampment"));
         assert_eq!(resume.next.as_deref(), Some("Clearfell Encampment"));
         assert!(resume.errand.unwrap().contains("Runed Spikes"));
-        apply(&mut tracker, vec![Event::Character("Ranger_One".into())]);
+        apply(
+            &mut tracker,
+            vec![Event::Character("Ranger_One".into(), 24)],
+        );
         assert!(
             tracker.take_resume().is_none(),
             "level-ups must not repeat a resume"
@@ -1816,8 +1832,11 @@ mod tests {
             &mut tracker,
             vec![
                 Event::Login,
-                Event::Area("G1_2".into()),
-                Event::Character("Monk_Two".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_2".into(),
+                    level: 4,
+                }),
+                Event::Character("Monk_Two".into(), 24),
             ],
         );
         let monk = tracker.take_resume().unwrap();
@@ -1843,7 +1862,13 @@ mod tests {
         assert_eq!(tracker.review_act(), None);
         tracker.apply_log(Update {
             replay: false,
-            events: vec![Event::Login, Event::Area("G4_11_2".into())],
+            events: vec![
+                Event::Login,
+                Event::Area(crate::client_log::Area {
+                    id: "G4_11_2".into(),
+                    level: 4,
+                }),
+            ],
         });
         assert_eq!(
             tracker.review_act(),
@@ -1918,7 +1943,10 @@ mod tests {
         let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
         let events = || {
             vec![
-                Event::Area("G1_2".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_2".into(),
+                    level: 4,
+                }),
                 Event::Reward {
                     character: None,
                     effect: crate::reward_log::BEIRA_EFFECT,
@@ -1928,7 +1956,10 @@ mod tests {
                     effect: crate::reward_log::BEIRA_EFFECT,
                 },
                 Event::Login,
-                Event::Area("G1_2".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_2".into(),
+                    level: 4,
+                }),
             ]
         };
         assert!(tracker.apply_log(Update {
@@ -1964,7 +1995,10 @@ mod tests {
         assert!(tracker.apply_log(Update {
             replay: false,
             events: vec![
-                Event::Area("G1_2".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_2".into(),
+                    level: 4
+                }),
                 Event::Reward {
                     character: Some("Linked_Ranger".into()),
                     effect: BEIRA_EFFECT,
@@ -2014,7 +2048,10 @@ mod tests {
                     character: None,
                     effect: crate::reward_log::BEIRA_EFFECT
                 },
-                Event::Area("G1_4".into())
+                Event::Area(crate::client_log::Area {
+                    id: "G1_4".into(),
+                    level: 4
+                })
             ],
         }));
         tracker.manual(-2);

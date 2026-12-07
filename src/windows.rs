@@ -39,7 +39,7 @@ use crate::{
     build::Link,
     build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
     campaign_edition::{Selection as CampaignSelection, paired_file},
-    client_log::{ClientLog, Event, Update, reward_history},
+    client_log::{Area, ClientLog, Event, Update, reward_history},
     guide::{Resume, Tracker},
     log_setup::{self, Status, StatusWindow, TrackingStatus},
     passive::PassivePath,
@@ -156,7 +156,7 @@ struct Overlay {
     body_end: i32,
     status_window: Option<StatusWindow>,
     log: ClientLog,
-    last_detected_zone: Option<String>,
+    last_detected_zone: Option<Area>,
     reminders: Vec<Reminder>,
     next_log_detection: Instant,
     reward_history: Option<Receiver<io::Result<Observations>>>,
@@ -985,9 +985,9 @@ impl Overlay {
     }
 
     fn tracking_status(&self) -> TrackingStatus {
-        let zone = self.last_detected_zone.as_deref().map(|area| {
-            self.tracker.guide.find(area).map_or_else(
-                || area.to_owned(),
+        let zone = self.last_detected_zone.as_ref().map(|area| {
+            self.tracker.guide.find(&area.id).map_or_else(
+                || area.id.clone(),
                 |index| self.tracker.guide.pages[index].title.clone(),
             )
         });
@@ -996,7 +996,9 @@ impl Overlay {
             log: (!self.log.path.as_os_str().is_empty())
                 .then(|| self.log.path.display().to_string()),
             zone,
+            area_level: self.last_detected_zone.as_ref().map(|area| area.level),
             character: self.tracker.logged_character().map(ToOwned::to_owned),
+            character_level: self.tracker.logged_level(),
         }
     }
 
@@ -1137,11 +1139,12 @@ impl Overlay {
             match self.log.poll() {
                 Ok(update) => {
                     self.readable = true;
-                    if let Some(area) = update.events.iter().rev().find_map(|event| match event {
-                        Event::Area(area) => Some(area),
-                        _ => None,
-                    }) {
-                        self.last_detected_zone = Some(area.clone());
+                    for event in &update.events {
+                        match event {
+                            Event::Area(area) => self.last_detected_zone = Some(area.clone()),
+                            Event::Login => self.last_detected_zone = None,
+                            _ => {}
+                        }
                     }
                     completed = self.tracker.apply_log(update);
                 }

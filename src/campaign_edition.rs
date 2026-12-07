@@ -530,7 +530,10 @@ mod tests {
         tracker.apply_log(Update {
             replay: false,
             events: vec![
-                Event::Area("P1_5".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "P1_5".into(),
+                    level: 4,
+                }),
                 Event::Reward {
                     character: Some("Test_Oracle".into()),
                     effect: "2 Weapon Set Passive Skill Points.",

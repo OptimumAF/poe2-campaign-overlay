@@ -20,7 +20,7 @@ The app runs on Windows 10 22H2 or Windows 11 with x64 compatibility. It needs n
 
 ## Updates and player data
 
-Close the overlay before updating and choose the same folder. Existing saves beside the executable are used in place. Setup preserves `progress.json`, `rewards.json`, `overlay-settings.json`, `build-link.json`, `quest-choices.json`, `waystone-profiles.json`, `item-tools.json`, `trade-searches.json`, and `log-settings.json`. Uninstall using Windows Settings to remove the application and its Start menu entries. Player files stay in the installation folder so you can reinstall or back them up.
+Close the overlay before updating and choose the same folder. Existing saves beside the executable are used in place. Setup preserves `progress.json`, `rewards.json`, `overlay-settings.json`, `build-link.json`, `character-review.json`, `quest-choices.json`, `waystone-profiles.json`, `item-tools.json`, `trade-searches.json`, and `log-settings.json`. Uninstall using Windows Settings to remove the application and its Start menu entries. Player files stay in the installation folder so you can reinstall or back them up.
 
 Campaign checkmarks and resume history follow stable IDs through route edits and translations. **Settings → Saved Progress** lists old entries the overlay could not match. These entries remain in your local save for review.
 
@@ -31,6 +31,8 @@ The optional [Craft Check](docs/craft-check.md) uses separate Check and Roll sho
 Open **Item Tools** from Start, Settings, or the waiting screen. [Search, favorite tools, and pin one result to the campaign HUD](docs/item-tools.md). [Inspect Item](docs/item-inspection.md) shows a copied English item beside its parsed fields. [Compare Gear](docs/gear-comparison.md) previews a swap offline and can copy either item into PoB2. [Waystone Check](docs/waystone-check.md) compares a Waystone and any pasted Tablets against your saved rules. [Loot Filter Trace](docs/loot-filter-trace.md) explains which rules a local filter applies to a drop. [Spirit Check](docs/spirit-check.md) explains skill activation and reservation for each weapon set.
 
 [Trade Search](docs/trade-search.md) turns a copied rare item or a wanted upgrade into a brief you can take to official trade. Save required and optional affixes, roll bounds, and manually recorded comparables. In Solo Self-Found it works as a wanted-item checklist.
+
+[Character Review](docs/character-review.md) watches a separate PoB2 save for each character and shows the area level from your game log. Use **Low damage** or **Taking too much damage** to focus the gear and support suggestions.
 
 The overlay reads the English game log for zones, character identity when available, and recognized reward grants. The app saves progress locally and has no telemetry or game account login. Never attach your live log, save files, or build exports to an issue. The optional Build Guidance beta takes a screenshot on a manual scan request and checks locally available PoB2 data. Screen pixels stay in memory for the scan. The separate **Add to Build Planner** action writes a local build file through the game's documented format. [Build Planner format](https://www.pathofexile.com/developer/docs)
 

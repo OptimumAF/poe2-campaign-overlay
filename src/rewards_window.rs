@@ -70,6 +70,9 @@ use gear_controls::CompareControls;
 #[path = "hub_controls.rs"]
 mod hub_controls;
 use hub_controls::{CLEAR_PIN, HubControls, INSPECT_RESULT, OPEN_TOOL, PIN_RESULT, TOOL_DETAILS};
+#[path = "review_controls.rs"]
+mod review_controls;
+use review_controls::ReviewControls;
 #[path = "spirit_controls.rs"]
 mod spirit_controls;
 use spirit_controls::SpiritControls;
@@ -133,6 +136,7 @@ const TOOL_WAYSTONE_TAB: u16 = 173;
 const TOOL_FILTER_TAB: u16 = 174;
 const TOOL_SPIRIT_TAB: u16 = 175;
 const TOOL_TRADE_TAB: u16 = 176;
+const REVIEW_NAV: u16 = 177;
 const QUEST_NAV: u16 = 210;
 const QUEST_PICK: u16 = 211;
 const REWARD_PICK: u16 = 212;
@@ -169,6 +173,7 @@ enum Section {
     Spirit,
     Tools,
     Trade,
+    Review,
 }
 
 impl Section {
@@ -238,6 +243,7 @@ struct Dialog {
     tool_context: String,
     tool_tabs: [HWND; 6],
     trade: TradeControls,
+    review: ReviewControls,
     quest_fields: [HWND; 4],
     quest_group: usize,
     quest_key: Option<String>,
@@ -1007,6 +1013,20 @@ impl Dialog {
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
         let craft = CraftControls::new(window)?;
+        let review = ReviewControls::new(
+            window,
+            prefs_path
+                .as_ref()
+                .map(|path| path.with_file_name(crate::character_review::FILE)),
+        )?;
+        control(
+            window,
+            w!("BUTTON"),
+            "Character Review",
+            (16, 462, 158, 38),
+            REVIEW_NAV,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         control(
             window,
             w!("BUTTON"),
@@ -1349,6 +1369,7 @@ impl Dialog {
             tool_context: String::new(),
             tool_tabs,
             trade,
+            review,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_group: 0,
             quest_key: None,
@@ -1382,6 +1403,9 @@ impl Dialog {
             dialog.update_tool_context();
         } else if dialog.page == Section::Trade {
             dialog.trade.enter();
+        } else if dialog.page == Section::Review {
+            dialog.review.enter();
+            dialog.request_tracking();
         }
         dialog.refresh(None);
         Ok(dialog)
@@ -1398,6 +1422,10 @@ impl Dialog {
         }
         if page == Section::Trade {
             self.trade.enter();
+        }
+        if page == Section::Review {
+            self.review.enter();
+            self.request_tracking();
         }
         if let Some(tool) = page.tool() {
             self.hub.select_tool(tool);
@@ -1436,10 +1464,14 @@ impl Dialog {
         }
     }
 
-    fn request_tracking(&self) {
+    fn request_tracking(&mut self) {
         let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
         if self.preview || overlay.is_null() {
-            self.update_tracking(None);
+            if self.page == Section::Review {
+                self.review.update_tracking(None);
+            } else {
+                self.update_tracking(None);
+            }
         } else {
             unsafe { PostMessageW(overlay, TRACKING_REQUEST, self.window as usize, 0) };
         }
@@ -1592,6 +1624,7 @@ impl Dialog {
             Section::Filter => self.filter.first(),
             Section::Spirit => self.spirit.first(),
             Section::Trade => self.trade.first(),
+            Section::Review => self.review.first(),
             Section::Tools => self.hub.first(),
         }
     }
@@ -2033,6 +2066,10 @@ impl Dialog {
                 "Trade Search",
                 "Choose the stats that matter and review manually recorded listings.",
             ),
+            Section::Review => (
+                "Character Review",
+                "Review your saved gear and supports for the area you’re in.",
+            ),
             Section::Tools => ("Item Tools", "Search by tool or task, or choose a tab."),
         };
         draw_text(
@@ -2345,6 +2382,7 @@ impl Dialog {
             EDITION_PREVIEW => ("Preview selection", false),
             EDITION_SAVE => ("Save for next launch", false),
             QUEST_NAV => ("Quest Choices", self.page == Section::Choices),
+            REVIEW_NAV => ("Character Review", self.page == Section::Review),
             USE_CHARACTER => ("Use character", false),
             BROWSE_BUILD => ("Browse…", false),
             LINK_BUILD => ("Connect build", false),
@@ -2353,14 +2391,18 @@ impl Dialog {
             CLEAR_BUILD => ("Disconnect build", false),
             SAVE_CHOICE => ("Save choice", false),
             PREVIEW_OVERLAY => ("Preview overlay", false),
-            id => match self.trade.button(id).or_else(|| {
-                gear_controls::button_title(id)
-                    .or_else(|| waystone_controls::button_title(id))
-                    .or_else(|| filter_controls::button_title(id))
-                    .or_else(|| self.spirit.button_title(id))
-                    .or_else(|| self.hub.button_title(id))
-                    .map(|title| (title, false))
-            }) {
+            id => match self
+                .review
+                .button(id)
+                .or_else(|| self.trade.button(id))
+                .or_else(|| {
+                    gear_controls::button_title(id)
+                        .or_else(|| waystone_controls::button_title(id))
+                        .or_else(|| filter_controls::button_title(id))
+                        .or_else(|| self.spirit.button_title(id))
+                        .or_else(|| self.hub.button_title(id))
+                        .map(|title| (title, false))
+                }) {
                 Some(button) => button,
                 None => return false,
             },
@@ -2395,7 +2437,8 @@ impl Dialog {
             || filter_controls::button_title(item.CtlID as u16).is_some()
             || self.spirit.button_title(item.CtlID as u16).is_some()
             || self.hub.button_title(item.CtlID as u16).is_some()
-            || self.trade.button(item.CtlID as u16).is_some();
+            || self.trade.button(item.CtlID as u16).is_some()
+            || self.review.button(item.CtlID as u16).is_some();
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -2495,6 +2538,7 @@ impl Dialog {
                 CRAFT_NAV => Some(Section::Craft),
                 INSPECT_NAV => Some(Section::Tools),
                 QUEST_NAV => Some(Section::Choices),
+                REVIEW_NAV => Some(Section::Review),
                 _ => None,
             };
             if let Some(page) = page {
@@ -2630,6 +2674,12 @@ impl Dialog {
             unsafe { InvalidateRect(self.window, null(), 0) };
             return Some(());
         }
+        if self.page == Section::Review {
+            self.review.command(id, notification)?;
+            label(self.status, self.review.status());
+            unsafe { InvalidateRect(self.window, null(), 0) };
+            return Some(());
+        }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
             match self.checklist.switch(&name) {
@@ -2756,6 +2806,7 @@ impl Dialog {
             self.inspect.item.current().is_some(),
         );
         self.spirit.show(self.page == Section::Spirit);
+        self.review.show(self.page == Section::Review);
         self.trade.show(
             self.page == Section::Trade,
             self.inspect.item.current().is_some(),
@@ -2870,6 +2921,8 @@ impl Dialog {
             self.spirit.status.clone()
         } else if self.page == Section::Trade {
             self.trade.status.clone()
+        } else if self.page == Section::Review {
+            self.review.status().into()
         } else if self.page == Section::Build {
             self.build_status
                 .clone()
@@ -2969,6 +3022,10 @@ unsafe extern "system" fn window_proc(
                             dialog.update_observed();
                             dialog.request_tracking();
                         }
+                        Section::Review => {
+                            dialog.request_tracking();
+                            dialog.review.tick();
+                        }
                         _ => {}
                     }
                 }
@@ -3024,6 +3081,8 @@ unsafe extern "system" fn window_proc(
                         i32::from(spirit_controls::BREAKDOWN),
                         i32::from(trade_controls::STAT_TEXT),
                         i32::from(trade_controls::REPORT),
+                        i32::from(review_controls::REPORT),
+                        i32::from(review_controls::SOURCE),
                     ]
                     .contains(&GetDlgCtrlID(lp as HWND))
                 };
@@ -3079,6 +3138,11 @@ unsafe extern "system" fn window_proc(
                         };
                         if dialog.page == Section::Overlay {
                             dialog.update_tracking(Some(&tracking));
+                        } else if dialog.page == Section::Review {
+                            dialog.review.update_tracking(Some(tracking));
+                            if window_text(dialog.status) != dialog.review.status() {
+                                label(dialog.status, dialog.review.status());
+                            }
                         } else if dialog.page.has_tool_context() {
                             dialog.refresh_tool_context(tracking.character.as_deref());
                             unsafe { InvalidateRect(window, null(), 0) };
@@ -3132,6 +3196,7 @@ unsafe extern "system" fn window_proc(
                         11 => Section::Spirit,
                         12 => Section::Tools,
                         13 => Section::Trade,
+                        14 => Section::Review,
                         _ => Section::Overlay,
                     });
                 }
@@ -3310,6 +3375,7 @@ mod tests {
         let trade_path = path.with_file_name(crate::trade_search::FILE);
         fs::remove_file(trade_path.with_extension("lock"))?;
         fs::remove_file(trade_path)?;
+        fs::remove_file(path.with_file_name(crate::character_review::FILE))?;
         fs::remove_file(path)?;
         fs::remove_dir(dir)
     }
@@ -3444,7 +3510,9 @@ mod tests {
                         state: Status::Waiting,
                         log: Some(r"W:\Fixture Steam\logs\Client.txt".into()),
                         zone: Some("The Grelwood".into()),
+                        area_level: Some(8),
                         character: Some("Test_Monk".into()),
+                        character_level: Some(24),
                     }));
                     assert_eq!(
                         window_text(window.item(TRACKING_LOG)),
@@ -3894,6 +3962,72 @@ mod tests {
                 assert!(!visible(reopened.item(trade::OPEN_TRADE)));
                 reopened.click(trade::RETIRE);
                 assert_eq!(window_text(reopened.item(trade::RETIRE)), "Retire brief");
+
+                use crate::character_review::tests::FIXTURE as POB_FIXTURE;
+                use review_controls as review;
+                let ranger = path.with_file_name("fixture-ranger.xml");
+                let monk = path.with_file_name("fixture-monk.xml");
+                fs::write(&ranger, POB_FIXTURE)?;
+                fs::write(
+                    &monk,
+                    POB_FIXTURE
+                        .replace("Ranger", "Monk")
+                        .replace("Fixture Bow", "Fixture Staff"),
+                )?;
+                reopened.click(REVIEW_NAV);
+                label(reopened.item(review::NAME), "Test_Ranger");
+                reopened.click(review::USE_NAME);
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .review
+                        .link(ranger.clone())
+                })?;
+                let active = |name: &str, level| TrackingStatus {
+                    state: Status::Attached,
+                    log: None,
+                    zone: Some("Fixture Coast".into()),
+                    area_level: Some(level),
+                    character: Some(name.into()),
+                    character_level: Some(24),
+                };
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .review
+                        .update_tracking(Some(active("Test_Ranger", 35)))
+                });
+                let read_review = || window_text(reopened.item(review::REPORT));
+                assert!(window_text(reopened.item(review::AREA_LABEL)).contains("Area level 35"));
+                reopened.click(review::DAMAGE);
+                assert!(read_review().contains("Fixture Bow"));
+                assert!(read_review().contains("area is 11 levels above"));
+                assert!(!read_review().contains("Cold resistance is"));
+                reopened.click(review::SURVIVAL);
+                assert!(read_review().contains("Cold resistance is 12%"));
+                assert!(!read_review().contains("Compare the next usable gem level"));
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let review = &mut slot.as_mut().unwrap().review;
+                    review.update_tracking(Some(active("Test_Monk", 42)));
+                    assert!(!read_review().contains("Fixture Bow"));
+                    review.link(monk.clone())
+                })?;
+                assert!(read_review().contains("Fixture Staff"));
+                assert!(window_text(reopened.item(review::AREA_LABEL)).contains("Area level 42"));
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .review
+                        .update_tracking(Some(active("Test_Ranger", 35)))
+                });
+                assert!(read_review().contains("Fixture Bow"));
+                assert!(!read_review().contains("Fixture Staff"));
+                fs::remove_file(ranger)?;
+                fs::remove_file(monk)?;
                 drop(reopened);
 
                 let full = TestWindow(

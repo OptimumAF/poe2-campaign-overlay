@@ -11,13 +11,19 @@ const ANCHOR_BYTES: u64 = 64;
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
-    Area(String),
+    Area(Area),
     Login,
-    Character(String),
+    Character(String, u8),
     Reward {
         character: Option<String>,
         effect: &'static str,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub id: String,
+    pub level: u16,
 }
 
 pub struct Update {
@@ -51,19 +57,22 @@ fn event(line: &[u8]) -> Option<Event> {
             .then_some(())
             .and_then(|()| {
                 level_message(line.as_bytes())
-                    .map(|(name, _)| Event::Character(name.to_owned()))
+                    .map(|(name, level)| Event::Character(name.to_owned(), level))
                     .or_else(|| reward(message))
             });
     }
     let (level, after_level) = payload
         .strip_prefix("Generating level ")?
         .split_once(" area \"")?;
-    level.parse::<u16>().ok()?;
+    let level = level.parse::<u16>().ok().filter(|level| *level > 0)?;
     let (area, _) = after_level.split_once('"')?;
     if area.is_empty() || !area.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return None;
     }
-    Some(Event::Area(area.to_owned()))
+    Some(Event::Area(Area {
+        id: area.to_owned(),
+        level,
+    }))
 }
 
 fn level_message(line: &[u8]) -> Option<(&str, u8)> {
@@ -107,7 +116,7 @@ pub(crate) fn character_name(name: &str) -> bool {
 #[derive(Default)]
 pub struct RewardSession {
     area: Option<String>,
-    character: Option<(String, String)>,
+    character: Option<(String, String, u8)>,
 }
 
 impl RewardSession {
@@ -120,18 +129,24 @@ impl RewardSession {
     }
 
     pub fn character(&self) -> Option<&str> {
-        self.character.as_ref().map(|(name, _)| name.as_str())
+        self.character.as_ref().map(|(name, _, _)| name.as_str())
     }
 
     pub fn character_key(&self) -> Option<&str> {
-        self.character.as_ref().map(|(_, key)| key.as_str())
+        self.character.as_ref().map(|(_, key, _)| key.as_str())
+    }
+
+    pub fn character_level(&self) -> Option<u8> {
+        self.character.as_ref().map(|(_, _, level)| *level)
     }
 
     pub fn observe(&mut self, event: &Event, observations: &mut Observations) -> bool {
         match event {
-            Event::Area(area) => self.area = Some(area.clone()),
+            Event::Area(area) => self.area = Some(area.id.clone()),
             Event::Login => *self = Self::default(),
-            Event::Character(name) => self.character = Some((name.clone(), name.to_lowercase())),
+            Event::Character(name, level) => {
+                self.character = Some((name.clone(), name.to_lowercase(), *level))
+            }
             Event::Reward { character, effect } => {
                 // First-person grants can only reuse a name the client established
                 // with its local level-up notice after the last login boundary.
@@ -301,7 +316,13 @@ mod tests {
 
     #[test]
     fn parses_real_shaped_data_and_ignores_lookalike_chat() {
-        assert_eq!(event(ENTRY.as_bytes()), Some(Event::Area("G1_4".into())));
+        assert_eq!(
+            event(ENTRY.as_bytes()),
+            Some(Event::Area(crate::client_log::Area {
+                id: "G1_4".into(),
+                level: 4
+            }))
+        );
         assert_eq!(event(CHAT.as_bytes()), None);
         assert_eq!(event(b"Generating level 4 area \"G1_4\""), None);
     }
@@ -417,7 +438,10 @@ mod tests {
         assert_eq!(
             update.events,
             [
-                Event::Area("G1_4".into()),
+                Event::Area(crate::client_log::Area {
+                    id: "G1_4".into(),
+                    level: 4
+                }),
                 Event::Reward {
                     character: Some("Ranger_One".into()),
                     effect: crate::reward_log::BEIRA_EFFECT
@@ -435,7 +459,13 @@ mod tests {
         assert!(replacement.replay);
         assert_eq!(
             replacement.events,
-            [Event::Login, Event::Area("G1_5".into())]
+            [
+                Event::Login,
+                Event::Area(crate::client_log::Area {
+                    id: "G1_5".into(),
+                    level: 4
+                })
+            ]
         );
         fs::write(&path, "")?;
         assert_eq!(log.poll()?.events, [Event::Login]);
@@ -454,13 +484,25 @@ mod tests {
         assert!(log.poll()?.events.is_empty());
         let mut writer = fs::OpenOptions::new().append(true).open(&path)?;
         writeln!(writer, "\n{}", ENTRY.replace("G1_4", "G1_2"))?;
-        assert_eq!(log.poll()?.events, [Event::Area("G1_2".into())]);
+        assert_eq!(
+            log.poll()?.events,
+            [Event::Area(crate::client_log::Area {
+                id: "G1_2".into(),
+                level: 4
+            })]
+        );
         drop(writer);
         fs::write(&path, format!("{RECEIPT}\n"))?;
         assert_eq!(log.poll()?.events, [Event::Login]);
         let mut writer = fs::OpenOptions::new().append(true).open(&path)?;
         writeln!(writer, "{ENTRY}")?;
-        assert_eq!(log.poll()?.events, [Event::Area("G1_4".into())]);
+        assert_eq!(
+            log.poll()?.events,
+            [Event::Area(crate::client_log::Area {
+                id: "G1_4".into(),
+                level: 4
+            })]
+        );
         drop(writer);
         fs::remove_file(path)
     }
