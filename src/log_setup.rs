@@ -41,7 +41,11 @@ use crate::windows::{Font, box_at, draw_text, fill, font_handle, rgb};
 
 pub const ACTION: u32 = WM_APP + 4;
 pub const TRACKING_REQUEST: u32 = WM_APP + 5;
+pub const TRACKING_CONTROL: u32 = WM_APP + 6;
 pub const TRACKING_RESPONSE: usize = 0x4361_5400;
+pub const RESUME_FOLLOWING: LPARAM = 1;
+pub const LOCK_OBJECTIVES: LPARAM = 2;
+pub const UNLOCK_OBJECTIVES: LPARAM = 3;
 pub const BROWSE: usize = 201;
 pub const EXIT: usize = 202;
 pub const EDITION: usize = 203;
@@ -175,6 +179,8 @@ pub struct TrackingStatus {
     pub area_is_town: bool,
     pub character: Option<String>,
     pub character_level: Option<u8>,
+    pub following: Option<bool>,
+    pub objectives_locked: Option<bool>,
 }
 
 impl TrackingStatus {

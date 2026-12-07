@@ -381,11 +381,13 @@ impl Filter {
         let mut running = Some(DEFAULTS.map(|text| Value::known(text, None)));
         let mut stopped = None;
         let mut log = TraceLog::default();
+        let mut first_gap = None;
         for entry in &self.0 {
             let Some(state) = running else { break };
             match entry {
                 Entry::Note(at, note) => log.record(true, format!("{at} · {note}")),
                 Entry::Gap(at, reason) => {
+                    first_gap.get_or_insert((at, reason));
                     log.record(true, format!("{at} · Unresolved · {reason}"));
                     let unknown = [Value::Unknown; FIELDS];
                     running = Some(unknown);
@@ -469,6 +471,12 @@ impl Filter {
                 Value::Unknown => result.push_str("Unknown"),
             }
             result.push('\n');
+            if *label == "Visibility"
+                && let Some((at, reason)) = first_gap
+            {
+                let _ = writeln!(result, "Check filter · {at} · {reason}");
+                result.push_str("Fix the reported rule or import, or choose another filter. Then trace again.\n\n");
+            }
         }
         result.push_str("\nRule order · evaluated using the given drop facts\n");
         log.write(&mut result);
@@ -1085,6 +1093,13 @@ mod tests {
         assert!(result.contains("fixture.filter:2 · Import · exceptions.filter"));
         let unknown = fixture.main("Import \"absent.filter\"\nHide").trace(&facts);
         assert!(unknown.starts_with("Visibility · Unknown"));
+        assert!(
+            unknown
+                .lines()
+                .nth(1)
+                .unwrap_or_default()
+                .contains("Import unavailable · absent.filter")
+        );
         let blocked = fixture
             .main("Import \"../outside.filter\" Optional\nHide")
             .trace(&facts);

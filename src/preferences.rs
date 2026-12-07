@@ -102,6 +102,13 @@ pub struct BracketKeys {
 }
 
 impl BracketKeys {
+    pub fn event(&mut self, index: usize, down: bool, active: bool) -> isize {
+        let mut keys = self.previous.unwrap_or([false; 2]);
+        keys[index] = down;
+        let offset = self.update(Some(keys));
+        if active { offset } else { 0 }
+    }
+
     pub fn update(&mut self, keys: Option<[bool; 2]>) -> isize {
         let previous = std::mem::replace(&mut self.previous, keys);
         match (previous, keys) {
@@ -120,6 +127,18 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn raw_bracket_edges_respect_focus_modifiers_and_repeats() {
+        let mut keys = BracketKeys::default();
+        assert_eq!(keys.update(Some([false, false])), 0);
+        assert_eq!(keys.event(1, true, false), 0);
+        assert_eq!(keys.event(1, true, true), 0);
+        assert_eq!(keys.event(1, false, true), 0);
+        assert_eq!(keys.event(1, true, true), 1);
+        assert_eq!(keys.event(1, true, true), 0);
+        assert_eq!(keys.event(0, true, true), -1);
+    }
 
     #[test]
     fn brackets_fire_once_and_do_not_act_on_held_keys_when_focus_returns() {

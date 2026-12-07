@@ -168,6 +168,7 @@ struct Overlay {
     save_failed: bool,
     prefs: Preferences,
     keys: BracketKeys,
+    raw_brackets: bool,
     anchor: Option<(i32, i32)>,
     moving: bool,
     hover: bool,
@@ -338,6 +339,7 @@ pub fn run(
             save_failed: false,
             prefs,
             keys: BracketKeys::default(),
+            raw_brackets: false,
             anchor: None,
             moving: false,
             hover: false,
@@ -436,6 +438,12 @@ pub fn run(
             if let Some(app) = state.borrow_mut().as_mut() {
                 app.task_window = tasks;
                 if !preview {
+                    app.raw_brackets = register_overlay_input(window, 6, true);
+                    app.keys
+                        .update(Some([key_down(VK_OEM_4), key_down(VK_OEM_6)]));
+                    if prefs.screen_guidance_beta {
+                        register_overlay_input(window, 2, true);
+                    }
                     app.status_window = Some(StatusWindow::create(window)?);
                     if app.tracker.upgraded {
                         app.persist();
@@ -447,9 +455,6 @@ pub fn run(
             }
             Ok::<(), io::Error>(())
         })?;
-        if !preview && prefs.screen_guidance_beta {
-            register_guidance_input(window, true);
-        }
         if SetTimer(window, LOG_TIMER, 350, None) == 0
             || SetTimer(window, WINDOW_TIMER, 24, None) == 0
         {
@@ -593,12 +598,22 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     }
                     Some(0)
                 }
-                log_setup::TRACKING_REQUEST if !app.preview => {
+                log_setup::TRACKING_REQUEST | log_setup::TRACKING_CONTROL if !app.preview => {
                     let path = app
                         .state_path
                         .as_deref()
                         .map(|path| paired_file(path, "rewards"));
                     if rewards_window::is_active_settings_window(path.as_deref(), wp as HWND) {
+                        if msg == log_setup::TRACKING_CONTROL {
+                            match lp {
+                                log_setup::RESUME_FOLLOWING if !app.tracker.follow => {
+                                    app.change_follow()
+                                }
+                                log_setup::LOCK_OBJECTIVES => app.set_objectives_locked(true),
+                                log_setup::UNLOCK_OBJECTIVES => app.set_objectives_locked(false),
+                                _ => {}
+                            }
+                        }
                         app.tracking_status().reply(window, wp as HWND);
                     }
                     Some(0)
@@ -606,9 +621,14 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                 WM_COPYDATA if lp != 0 => {
                     let data = &*(lp as *const COPYDATASTRUCT);
                     let length = data.cbData as usize;
+                    let path = app
+                        .state_path
+                        .as_deref()
+                        .map(|path| paired_file(path, "rewards"));
                     if data.dwData != tool_hub::PIN_MESSAGE
                         || data.lpData.is_null()
                         || !(1..=tool_hub::MAX_PIN_BYTES).contains(&length)
+                        || !rewards_window::is_active_settings_window(path.as_deref(), wp as HWND)
                     {
                         return Some(0);
                     }
@@ -617,13 +637,26 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                         tool_hub::read_pin(bytes).is_some_and(|pin| app.set_tool_pin(window, pin));
                     Some(LRESULT::from(result))
                 }
-                WM_INPUT if app.prefs.screen_guidance_beta => {
-                    match guidance_input(lp) {
-                        Some(GuidanceInput::PassiveKey(pressed)) => {
+                WM_INPUT if !app.preview => {
+                    match overlay_input(lp) {
+                        Some(OverlayInput::Bracket(index, down)) if app.raw_brackets => {
+                            let offset = app.keys.event(
+                                index,
+                                down,
+                                game_window() == Some(GetForegroundWindow()) && unmodified(),
+                            );
+                            if offset != 0 {
+                                app.move_page(offset);
+                            }
+                        }
+                        Some(OverlayInput::PassiveKey(pressed))
+                            if app.prefs.screen_guidance_beta =>
+                        {
                             app.dirty |= app.guidance.passive_key(pressed);
                         }
-                        Some(GuidanceInput::Scroll)
-                            if game_window() == Some(GetForegroundWindow()) =>
+                        Some(OverlayInput::Scroll)
+                            if app.prefs.screen_guidance_beta
+                                && game_window() == Some(GetForegroundWindow()) =>
                         {
                             app.guidance.clear_target();
                         }
@@ -933,21 +966,28 @@ impl Overlay {
                 self.dirty = true;
             }
         } else if in_control(&follow) {
-            self.tracker.toggle_follow();
-            self.persist();
-            self.dirty = true;
+            self.change_follow();
         } else if in_control(&PREVIOUS) {
             self.move_page(-1);
         } else if in_control(&NEXT) {
             self.move_page(1);
         } else if in_control(&LOCK) {
-            let locked = !self.tracker.tasks_locked;
-            if set_task_lock(self.task_window, locked) {
-                self.tracker.tasks_locked = locked;
-                self.cursor = None;
-                self.persist();
-                self.dirty = true;
-            }
+            self.set_objectives_locked(!self.tracker.tasks_locked);
+        }
+    }
+
+    fn change_follow(&mut self) {
+        self.tracker.toggle_follow();
+        self.persist();
+        self.dirty = true;
+    }
+
+    fn set_objectives_locked(&mut self, locked: bool) {
+        if locked != self.tracker.tasks_locked && set_task_lock(self.task_window, locked) {
+            self.tracker.tasks_locked = locked;
+            self.cursor = None;
+            self.persist();
+            self.dirty = true;
         }
     }
 
@@ -994,10 +1034,14 @@ impl Overlay {
                 self.place(window, game.filter(|_| self.readable), foreground);
             }
         }
-        let active = !self.preview && game == Some(foreground);
-        let keys = (active && !key_down(VK_CONTROL) && !key_down(VK_MENU) && !key_down(VK_SHIFT))
-            .then(|| [key_down(VK_OEM_4), key_down(VK_OEM_6)]);
-        let offset = self.keys.update(keys);
+        if !self.preview && !self.raw_brackets {
+            let keys = (game == Some(foreground) && unmodified())
+                .then(|| [key_down(VK_OEM_4), key_down(VK_OEM_6)]);
+            let offset = self.keys.update(keys);
+            if offset != 0 {
+                self.move_page(offset);
+            }
+        }
         if self.prefs.screen_guidance_beta && self.guidance.poll(game, foreground) {
             if self
                 .details
@@ -1007,9 +1051,6 @@ impl Overlay {
                 self.clear_hover();
             }
             self.dirty = true;
-        }
-        if offset != 0 {
-            self.move_page(offset);
         }
 
         let visible = unsafe { IsWindowVisible(window) != 0 };
@@ -1069,6 +1110,8 @@ impl Overlay {
             area_is_town: self.last_detected_zone.as_ref().is_some_and(Area::is_town),
             character: self.tracker.logged_character().map(ToOwned::to_owned),
             character_level: self.tracker.logged_level(),
+            following: (!self.tracker.atlas()).then_some(self.tracker.follow),
+            objectives_locked: Some(self.tracker.tasks_locked),
         }
     }
 
@@ -1149,7 +1192,7 @@ impl Overlay {
         {
             if prefs.screen_guidance_beta != self.prefs.screen_guidance_beta {
                 if !self.preview {
-                    register_guidance_input(window, prefs.screen_guidance_beta);
+                    register_overlay_input(window, 2, prefs.screen_guidance_beta);
                 }
                 if !prefs.screen_guidance_beta {
                     self.guidance.stop();
@@ -1483,8 +1526,7 @@ impl Overlay {
             page.title.clone()
         };
         let title_line = measure_text(dc, "A", WIDTH, Font::Label, 17);
-        let separate_title =
-            measure_text(dc, &title, self.fold_control().left - 195, Font::Label, 17) > title_line;
+        let separate_title = measure_text(dc, &title, WIDTH - 204, Font::Label, 17) > title_line;
         let title_height = if separate_title {
             measure_text(dc, &title, WIDTH - 35, Font::Label, 17).min(54)
         } else {
@@ -1492,11 +1534,14 @@ impl Overlay {
         };
         self.header_height = HEADER_HEIGHT + title_height;
         let compact = self.prefs.compact;
-        let primary = self
-            .tracker
-            .next_objective()
-            .map(|objective| objective.index);
+        let next = self.tracker.next_objective();
+        let primary = next.as_ref().map(|objective| objective.index);
         let destination = primary.and_then(|index| self.tracker.objective_destination(index));
+        let route_destination = next
+            .as_ref()
+            .is_none_or(|objective| objective.optional)
+            .then(|| self.tracker.completed_page_destination())
+            .flatten();
         let body_limit = MAX_HEIGHT - PIN_HEIGHT - 26;
         let mut action_end = self.header_height;
         let mut resume_lines = Vec::new();
@@ -1557,6 +1602,36 @@ impl Overlay {
             .objectives()
             .filter(|objective| !compact || Some(objective.index) == primary)
             .collect();
+        let next_line = if self.tracker.atlas() {
+            Some(("Campaign guide paused".into(), false))
+        } else if let Some(zone) = route_destination {
+            Some((format!("Continue to {zone}"), true))
+        } else if primary.is_none() {
+            let count = self.tracker.guide.pages.len();
+            let state = if objectives.is_empty() && self.tracker.objectives().next().is_none() {
+                "No objectives on this page"
+            } else {
+                "All objectives checked"
+            };
+            Some((
+                if self.tracker.page + 1 < count {
+                    format!("{state} · ] View next guide page")
+                } else {
+                    state.into()
+                },
+                false,
+            ))
+        } else if compact {
+            destination.map(|zone| (format!("Destination · {zone}"), false))
+        } else {
+            None
+        };
+        let travel = next_line.as_ref().filter(|(_, is_travel)| *is_travel);
+        let travel_bounds = travel.map(|_| {
+            let bounds = box_at(16, y + 3, WIDTH - 16, y + 27);
+            y += 27;
+            bounds
+        });
         for objective in &objectives {
             let width =
                 WIDTH - objective_text_x(objective.optional, Some(objective.index) == primary) - 18;
@@ -1568,22 +1643,14 @@ impl Overlay {
                 .push((objective.index, box_at(10, y, WIDTH - 10, y + height)));
             y += height;
         }
-        let next_line = if self.rows.is_empty() {
-            Some(if self.tracker.atlas() {
-                "Campaign guide paused".into()
-            } else {
-                "Page complete · ] Next page".into()
-            })
-        } else if compact {
-            destination.map(|zone| format!("Destination · {zone}"))
-        } else {
-            None
-        };
-        let next_bounds = next_line.as_ref().map(|_| {
-            let top = y;
-            y += 22;
-            box_at(16, top, WIDTH - 16, y)
-        });
+        let next_bounds = next_line
+            .as_ref()
+            .filter(|(_, is_travel)| !*is_travel)
+            .map(|_| {
+                let top = y;
+                y += 22;
+                box_at(16, top, WIDTH - 16, y)
+            });
         let mut choices = Vec::new();
         for reminder in &self.reminders {
             let start = y + 3;
@@ -1756,8 +1823,14 @@ impl Overlay {
         for (bounds, notice) in coverage {
             draw_label(dc, bounds, notice, MUTED, 12, Font::Body, line);
         }
-        if let (Some(bounds), Some(next)) = (next_bounds, next_line) {
-            draw_label(dc, bounds, &next, MUTED, 13, Font::Body, line);
+        if let (Some(bounds), Some((next, is_travel))) = (travel_bounds.or(next_bounds), next_line)
+        {
+            let (color, size, font) = if is_travel {
+                (ACCENT, 15, Font::Label)
+            } else {
+                (MUTED, 13, Font::Body)
+            };
+            draw_label(dc, bounds, &next, color, size, font, line);
         }
         if let Some(pin) = &self.pin {
             fill(
@@ -1998,10 +2071,10 @@ impl Overlay {
     }
 }
 
-fn register_guidance_input(window: HWND, enable: bool) {
-    let keyboard = RAWINPUTDEVICE {
+fn register_overlay_input(window: HWND, usage: u16, enable: bool) -> bool {
+    let device = RAWINPUTDEVICE {
         usUsagePage: 1,
-        usUsage: 6,
+        usUsage: usage,
         dwFlags: if enable {
             RIDEV_INPUTSINK
         } else {
@@ -2009,20 +2082,7 @@ fn register_guidance_input(window: HWND, enable: bool) {
         },
         hwndTarget: if enable { window } else { null_mut() },
     };
-    let devices = [
-        keyboard,
-        RAWINPUTDEVICE {
-            usUsage: 2,
-            ..keyboard
-        },
-    ];
-    unsafe {
-        RegisterRawInputDevices(
-            devices.as_ptr(),
-            devices.len() as u32,
-            size_of::<RAWINPUTDEVICE>() as u32,
-        );
-    }
+    unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
 }
 
 impl Guidance {
@@ -2668,6 +2728,10 @@ fn key_down(key: u16) -> bool {
     unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
 }
 
+fn unmodified() -> bool {
+    !key_down(VK_CONTROL) && !key_down(VK_MENU) && !key_down(VK_SHIFT)
+}
+
 fn draw_label(
     dc: HDC,
     rect: RECT,
@@ -2809,12 +2873,13 @@ pub(crate) const fn box_at(left: i32, top: i32, right: i32, bottom: i32) -> RECT
     }
 }
 
-enum GuidanceInput {
+enum OverlayInput {
+    Bracket(usize, bool),
     PassiveKey(bool),
     Scroll,
 }
 
-fn guidance_input(lp: LPARAM) -> Option<GuidanceInput> {
+fn overlay_input(lp: LPARAM) -> Option<OverlayInput> {
     let mut input = RAWINPUT::default();
     let mut size = size_of::<RAWINPUT>() as u32;
     let length = unsafe {
@@ -2832,14 +2897,18 @@ fn guidance_input(lp: LPARAM) -> Option<GuidanceInput> {
     match input.header.dwType {
         RIM_TYPEKEYBOARD => {
             let key = unsafe { input.data.keyboard };
-            (key.VKey == u16::from(b'P')).then_some(GuidanceInput::PassiveKey(
-                (u32::from(key.Flags) & RI_KEY_BREAK) == 0,
-            ))
+            let down = (u32::from(key.Flags) & RI_KEY_BREAK) == 0;
+            match key.VKey {
+                VK_OEM_4 => Some(OverlayInput::Bracket(0, down)),
+                VK_OEM_6 => Some(OverlayInput::Bracket(1, down)),
+                key if key == u16::from(b'P') => Some(OverlayInput::PassiveKey(down)),
+                _ => None,
+            }
         }
         RIM_TYPEMOUSE => {
             let buttons = unsafe { input.data.mouse.Anonymous.Anonymous.usButtonFlags };
             (u32::from(buttons) & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0)
-                .then_some(GuidanceInput::Scroll)
+                .then_some(OverlayInput::Scroll)
         }
         _ => None,
     }
@@ -2888,6 +2957,7 @@ mod tests {
             save_failed: false,
             prefs: Preferences::default(),
             keys: BracketKeys::default(),
+            raw_brackets: false,
             anchor: None,
             moving: false,
             hover: false,

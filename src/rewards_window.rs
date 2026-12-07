@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    hash::{DefaultHasher, Hash, Hasher},
     io,
     path::PathBuf,
     ptr::{null, null_mut},
@@ -47,7 +48,10 @@ use crate::{
     guide_progress::Progress,
     item_clipboard::Clipboard as ItemClipboard,
     item_inspection::{Inspection, ItemKind, ItemSnapshot},
-    log_setup::{Status, TRACKING_REQUEST, TRACKING_RESPONSE, TrackingStatus},
+    log_setup::{
+        LOCK_OBJECTIVES, RESUME_FOLLOWING, Status, TRACKING_CONTROL, TRACKING_REQUEST,
+        TRACKING_RESPONSE, TrackingStatus, UNLOCK_OBJECTIVES,
+    },
     native_layout::{AccessibleNames, NativeLayout, PerMonitorDpi},
     open_pob,
     preferences::{Backdrop, Preferences},
@@ -149,6 +153,9 @@ const CHOICE_REASON: u16 = 213;
 const SAVE_CHOICE: u16 = 214;
 const PREVIEW_OVERLAY: u16 = 215;
 const TRACKING_LOG: u16 = 216;
+const TRACKING_RESUME: u16 = 219;
+const TRACKING_LOCK: u16 = 233;
+const QUEST_OPEN_BUILD: u16 = 234;
 const REWARD_TIMER: usize = 1;
 const TBM_GETPOS: u32 = WM_USER;
 const CONTENT: u32 = rgb(25, 28, 34);
@@ -247,7 +254,7 @@ struct Dialog {
     preferences: Preferences,
     reward_fields: [HWND; 3],
     settings_fields: [HWND; 6],
-    tracking_fields: [HWND; 5],
+    tracking_fields: [HWND; 7],
     build_fields: [HWND; 9],
     progress_report: HWND,
     edition: EditionControls,
@@ -264,6 +271,7 @@ struct Dialog {
     trade: TradeControls,
     review: ReviewControls,
     quest_fields: [HWND; 4],
+    quest_open_build: HWND,
     quest_group: usize,
     quest_key: Option<String>,
     quest_status: Option<String>,
@@ -661,13 +669,21 @@ pub fn show_tools(path: Option<PathBuf>, log_path: PathBuf) -> io::Result<()> {
 }
 
 fn settings_class(path: Option<&std::path::Path>) -> Vec<u16> {
-    match path {
-        None => wide("CampaignRewardsPreview"),
-        Some(path) => match path.file_name().and_then(|name| name.to_str()) {
-            Some(name) if name != "rewards.json" => wide(&format!("CampaignRewards.{name}")),
-            _ => wide("CampaignRewards"),
-        },
-    }
+    let Some(path) = path else {
+        return wide("CampaignRewardsPreview");
+    };
+    let canonical = path
+        .parent()
+        .zip(path.file_name())
+        .and_then(|(parent, name)| parent.canonicalize().ok().map(|parent| parent.join(name)));
+    let identity = canonical
+        .as_deref()
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_lowercase();
+    let mut hash = DefaultHasher::new();
+    identity.hash(&mut hash);
+    wide(&format!("CampaignRewards.{:016x}", hash.finish()))
 }
 
 pub fn is_active_settings_window(path: Option<&std::path::Path>, target: HWND) -> bool {
@@ -986,6 +1002,14 @@ impl Dialog {
             SAVE_CHOICE,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
+        let quest_open_build = control(
+            window,
+            w!("BUTTON"),
+            "Open Build Guidance",
+            (625, 144, 192, 33),
+            QUEST_OPEN_BUILD,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         let source = control(
             window,
             w!("EDIT"),
@@ -1182,11 +1206,27 @@ impl Dialog {
         )?;
         let tracking_zone = control(window, w!("STATIC"), "", (323, 492, 478, 20), 0, 0)?;
         let tracking_character = control(window, w!("STATIC"), "", (323, 516, 478, 20), 0, 0)?;
+        let resume_following = control(
+            window,
+            w!("BUTTON"),
+            "Resume following",
+            (239, 540, 169, 27),
+            TRACKING_RESUME,
+            WS_TABSTOP | WS_DISABLED | BS_OWNERDRAW as u32,
+        )?;
+        let click_through = control(
+            window,
+            w!("BUTTON"),
+            "Pass clicks through objectives",
+            (419, 540, 226, 27),
+            TRACKING_LOCK,
+            WS_TABSTOP | WS_DISABLED | BS_AUTOCHECKBOX as u32,
+        )?;
         let launch_preview = control(
             window,
             w!("BUTTON"),
             "Preview overlay",
-            (652, 546, 149, 30),
+            (652, 540, 149, 27),
             PREVIEW_OVERLAY,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
@@ -1212,6 +1252,8 @@ impl Dialog {
                 tracking_zone,
                 tracking_character,
                 launch_preview,
+                resume_following,
+                click_through,
             ],
             build_fields: [
                 source,
@@ -1239,6 +1281,7 @@ impl Dialog {
             trade,
             review,
             quest_fields: [quest, reward_choice, reason, save_choice],
+            quest_open_build,
             quest_group: 0,
             quest_key: None,
             quest_status: None,
@@ -1449,6 +1492,28 @@ impl Dialog {
             if window_text(control) != value {
                 label(control, value);
             }
+        }
+        let following = tracking.and_then(|status| status.following);
+        let locked = tracking.and_then(|status| status.objectives_locked);
+        let [resume, click_through] = [self.tracking_fields[5], self.tracking_fields[6]];
+        let title = if following == Some(true) {
+            "Following zones"
+        } else {
+            "Resume following"
+        };
+        if window_text(resume) != title {
+            label(resume, title);
+            unsafe { InvalidateRect(resume, null(), 0) };
+        }
+        unsafe {
+            EnableWindow(resume, i32::from(following == Some(false)));
+            EnableWindow(click_through, i32::from(locked.is_some()));
+            SendMessageW(
+                click_through,
+                BM_SETCHECK,
+                usize::from(locked == Some(true)),
+                0,
+            );
         }
     }
 
@@ -2291,7 +2356,7 @@ impl Dialog {
             }
             draw_text(
                 dc,
-                box_at(240, 553, 649, 578),
+                box_at(240, 570, 800, 587),
                 "[  Previous page       ]  Next page",
                 MUTED,
                 14,
@@ -2333,7 +2398,16 @@ impl Dialog {
             EXPORT_PLANNER => ("Add to Build Planner", false),
             CLEAR_BUILD => ("Disconnect build", false),
             SAVE_CHOICE => ("Save choice", false),
+            QUEST_OPEN_BUILD => ("Open Build Guidance", false),
             PREVIEW_OVERLAY => ("Preview overlay", false),
+            TRACKING_RESUME => (
+                if window_text(self.tracking_fields[5]) == "Following zones" {
+                    "Following zones"
+                } else {
+                    "Resume following"
+                },
+                false,
+            ),
             RESET_HUD_POSITION => ("Reset HUD position", false),
             id => match self
                 .review
@@ -2374,7 +2448,9 @@ impl Dialog {
             TOOL_SPIRIT_TAB,
             TOOL_TRADE_TAB,
             SAVE_CHOICE,
+            QUEST_OPEN_BUILD,
             PREVIEW_OVERLAY,
+            TRACKING_RESUME,
             RESET_HUD_POSITION,
         ]
         .contains(&(item.CtlID as u16))
@@ -2561,12 +2637,34 @@ impl Dialog {
                 }
                 return Some(());
             }
+            if self.page == Section::Overlay && matches!(id, TRACKING_RESUME | TRACKING_LOCK) {
+                let action = if id == TRACKING_RESUME {
+                    RESUME_FOLLOWING
+                } else if unsafe { SendMessageW(source, BM_GETCHECK, 0, 0) } != 0 {
+                    LOCK_OBJECTIVES
+                } else {
+                    UNLOCK_OBJECTIVES
+                };
+                let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+                if overlay.is_null()
+                    || unsafe {
+                        PostMessageW(overlay, TRACKING_CONTROL, self.window as usize, action)
+                    } == 0
+                {
+                    self.update_tracking(None);
+                }
+                return Some(());
+            }
             if self.page == Section::Choices && id == SAVE_CHOICE {
                 self.quest_status = Some(match self.save_quest_choice() {
                     Ok(()) => "Choice saved for this build.".into(),
                     Err(error) => format!("Could not save the choice. {error}"),
                 });
                 self.refresh(None);
+                return Some(());
+            }
+            if self.page == Section::Choices && id == QUEST_OPEN_BUILD {
+                self.navigate(Section::Build);
                 return Some(());
             }
         }
@@ -2731,7 +2829,7 @@ impl Dialog {
             }
             Tool::Compare => self.compare.pin_summary()?,
             Tool::Waystone => self.waystone.pin_summary()?,
-            Tool::Filter => self.filter.summary.clone()?,
+            Tool::Filter => self.filter.pin_summary()?,
             Tool::Spirit => self.spirit.pin_summary()?,
             Tool::Trade => self.trade.pin_summary()?,
         };
@@ -2790,6 +2888,10 @@ impl Dialog {
         for handle in self.quest_fields {
             set_visible(handle, self.page == Section::Choices);
         }
+        set_visible(
+            self.quest_open_build,
+            self.page == Section::Choices && self.linked.build.is_none(),
+        );
         unsafe {
             EnableWindow(
                 GetDlgItem(self.window, i32::from(CLEAR_BUILD)),
@@ -3321,6 +3423,18 @@ fn wide(value: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_windows_distinguish_same_profile_in_separate_installs() {
+        let base = std::env::temp_dir();
+        let installed = base.join("example-installed").join("rewards.json");
+        let portable = base.join("example-portable").join("rewards.json");
+        assert_ne!(
+            settings_class(Some(&installed)),
+            settings_class(Some(&portable))
+        );
+        assert_ne!(settings_class(None), settings_class(Some(&installed)));
+    }
     use std::{
         fs,
         time::{SystemTime, UNIX_EPOCH},
@@ -3515,6 +3629,8 @@ mod tests {
                         area_is_town: false,
                         character: Some("Test_Monk".into()),
                         character_level: Some(24),
+                        following: Some(false),
+                        objectives_locked: Some(true),
                     }));
                     assert_eq!(
                         window_text(window.item(TRACKING_LOG)),
@@ -3522,6 +3638,14 @@ mod tests {
                     );
                     assert_eq!(window_text(dialog.tracking_fields[2]), "The Grelwood");
                     assert_eq!(window_text(dialog.tracking_fields[3]), "Test_Monk");
+                    assert_eq!(
+                        window_text(window.item(TRACKING_RESUME)),
+                        "Resume following"
+                    );
+                    assert_eq!(
+                        unsafe { SendMessageW(window.item(TRACKING_LOCK), BM_GETCHECK, 0, 0) },
+                        1
+                    );
                 });
                 window.click(REWARDS_NAV);
                 assert_eq!(window_text(window.item(CHARACTER)), "Test_Monk");
@@ -4050,6 +4174,8 @@ mod tests {
                     area_is_town: false,
                     character: Some(name.into()),
                     character_level: Some(24),
+                    following: Some(true),
+                    objectives_locked: Some(true),
                 };
                 DIALOG.with(|slot| {
                     slot.borrow_mut()

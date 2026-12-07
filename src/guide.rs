@@ -52,6 +52,8 @@ pub struct ObjectiveRules {
     destination: Option<String>,
     #[serde(default)]
     town_errand: bool,
+    #[serde(default)]
+    optional: bool,
 }
 
 impl Step {
@@ -979,7 +981,8 @@ impl Tracker {
                 index,
                 text: step.text(),
                 checked: self.completed_key(step.id()),
-                optional: index >= page.steps.len(),
+                optional: index >= page.steps.len()
+                    || step.rules().is_some_and(|rules| rules.optional),
             })
     }
 
@@ -994,6 +997,20 @@ impl Tracker {
         let reference = rules.destination.as_deref().or(rules.enter.as_deref())?;
         let page = self.guide.find_reference(reference)?;
         Some(&self.guide.pages[page].title)
+    }
+
+    pub fn completed_page_destination(&self) -> Option<&str> {
+        let page = &self.guide.pages[self.page];
+        page.next
+            .as_deref()
+            .and_then(|reference| self.guide.find_reference(reference))
+            .map(|index| self.guide.pages[index].title.as_str())
+            .or_else(|| {
+                self.objectives()
+                    .filter(|objective| objective.checked && !objective.optional)
+                    .filter_map(|objective| self.objective_destination(objective.index))
+                    .last()
+            })
     }
 
     pub fn objective_explanation(&self, index: usize) -> Option<String> {
@@ -2073,6 +2090,25 @@ mod tests {
         assert_eq!(tracker.guide.pages[tracker.page].title, "Clearfell");
         assert!(tracker.checked(0));
         assert!(tracker.checked(1));
+    }
+
+    #[test]
+    fn checked_town_page_keeps_its_travel_destination_visible() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.on_zone(Some("G1_town".into()));
+        assert_eq!(
+            tracker.next_objective().unwrap().text,
+            "Claim Renly's skill gem when you first arrive, then take the exit to Clearfell."
+        );
+        tracker.on_zone(Some("G1_2".into()));
+        tracker.on_zone(Some("G1_town".into()));
+        assert!(tracker.next_objective().is_none());
+        assert_eq!(tracker.completed_page_destination(), Some("Clearfell"));
+        tracker.on_zone(Some("G1_2".into()));
+        tracker.on_zone(Some("G1_4".into()));
+        tracker.on_zone(Some("G1_2".into()));
+        assert!(tracker.next_objective().unwrap().optional);
+        assert_eq!(tracker.completed_page_destination(), Some("The Grelwood"));
     }
 
     #[test]

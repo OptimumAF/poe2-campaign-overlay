@@ -866,9 +866,8 @@ impl TradeControls {
             self.set_text(STAT_TEXT, &stat.details());
             self.check(REQUIRED, stat.required);
             for (index, amount) in stat.fact.values().into_iter().enumerate() {
-                let value =
-                    amount.map_or_else(|| "unspecified".into(), |amount| amount.to_string());
-                combo_add(combo, &format!("Value {} · {value}", index + 1));
+                let value = amount.map_or_else(|| "Not set".into(), |amount| amount.to_string());
+                combo_add(combo, &format!("{} · {value}", index + 1));
             }
             self.set_index(ROLL, 0);
         } else {

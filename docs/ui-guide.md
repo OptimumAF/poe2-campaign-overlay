@@ -9,6 +9,7 @@ Settings and tools share the dark canvas, grouped navigation, owner-drawn button
 - **Entry and task** · Choose Overlay & Tracking in Settings or launch Overlay Settings from Start. The page separates appearance from the current log and checklist.
 - **Immediate changes** · Changing the background, opacity or compact mode updates the sample on the page and applies to the HUD. The status explains that these changes save automatically. Disable the opacity slider unless Dimmed is selected.
 - **Recovery** · Reset HUD position restores top-center placement. Preview overlay opens a safe preview. Missing-log setup offers the Client.txt picker. A save error appears beside the settings.
+- **While tracking** · Resume following returns manual browsing to the last detected zone. Pass clicks through objectives controls the read-only HUD body. Both reflect the running HUD's state.
 - **Implementation** · `Dialog::apply_appearance`, `Dialog::update_tracking` and `Preferences::update` own these interactions. Change one persisted preference at a time so a HUD action and a Settings action can retain one another’s values.
 
 ## Tool example · Waystone Check

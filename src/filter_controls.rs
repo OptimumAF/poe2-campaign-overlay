@@ -29,13 +29,13 @@ pub(super) struct FilterControls {
     pub(super) status: String,
     selection: Option<PathBuf>,
     pub(super) source: Option<Arc<ItemSnapshot>>,
-    pub(super) summary: Option<String>,
+    summary: Option<String>,
     window: HWND,
     buttons: [HWND; BUTTONS.len()],
     path: HWND,
     facts: HWND,
     report: HWND,
-    headings: [HWND; 2],
+    headings: [HWND; 3],
 }
 
 impl FilterControls {
@@ -55,7 +55,7 @@ impl FilterControls {
             window,
             w!("EDIT"),
             "",
-            (222, 196, 595, 27),
+            (222, 215, 595, 25),
             PATH,
             WS_TABSTOP | WS_BORDER | (ES_READONLY | ES_AUTOHSCROLL) as u32,
         )?;
@@ -74,19 +74,20 @@ impl FilterControls {
                 WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | mode) as u32,
             )
         };
-        let facts = pane(FACTS, (222, 259, 207, 316), false)?;
+        let facts = pane(FACTS, (222, 268, 222, 307), false)?;
         unsafe { SendMessageW(facts, EM_SETLIMITTEXT, FACT_LIMIT, 0) };
         label(facts, &EMPTY_FACTS.replace('\n', "\r\n"));
-        let report = pane(REPORT, (443, 259, 374, 316), true)?;
+        let report = pane(REPORT, (457, 268, 360, 307), true)?;
         let heading =
-            |title, x, width| control(window, w!("STATIC"), title, (x, 232, width, 23), 0, 0);
+            |title, x, y, width| control(window, w!("STATIC"), title, (x, y, width, 20), 0, 0);
         let headings = [
-            heading("Drop facts · ? if unknown", 222, 210)?,
-            heading("Visibility, style and rule order", 443, 374)?,
+            heading("Local filter file", 222, 194, 595)?,
+            heading("Drop facts · ? if unknown", 222, 247, 222)?,
+            heading("Visibility, style and rule evidence", 457, 247, 360)?,
         ];
         label(
             report,
-            "Choose a local .filter file and enter the facts about one drop.",
+            "Select Open filter to choose a local .filter file.\r\n\r\nPaste a copied item or enter what you know about the drop. Leave ? for unknown values, then select Trace filter.",
         );
         Ok(Self {
             status: "Use values from when the item was on the ground.".into(),
@@ -106,6 +107,15 @@ impl FilterControls {
         self.buttons[0]
     }
 
+    pub(super) fn pin_summary(&self) -> Option<String> {
+        let summary = self.summary.as_deref()?;
+        let item = self
+            .source
+            .as_ref()
+            .map_or("Entered drop facts", |source| source.name.value.as_str());
+        Some(format!("{summary} · {item}"))
+    }
+
     pub(super) fn show(&self, visible: bool, inspected: bool) {
         for handle in self.headings.into_iter().chain(self.buttons).chain([
             self.path,
@@ -121,6 +131,11 @@ impl FilterControls {
     }
 
     pub(super) fn select_file(&mut self, path: PathBuf) {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        label(self.headings[0], &format!("Local filter file · {name}"));
         label(self.path, &path.to_string_lossy());
         self.selection = Some(path);
         self.trace();
@@ -133,17 +148,36 @@ impl FilterControls {
         );
         self.source = Some(item);
         self.summary = None;
-        self.status =
-            "Copied details loaded. Confirm the drop facts and enter the area level.".into();
+        self.status = self.pending_status();
         label(
             self.report,
-            "Select Trace filter to evaluate the copied item.",
+            "Confirm the drop facts and enter the area level if you know it.",
         );
+    }
+
+    fn pending_status(&self) -> String {
+        let next = if self.selection.is_some() {
+            "Select Trace filter to check these facts."
+        } else {
+            "Select Open filter to choose a filter first."
+        };
+        self.source.as_ref().map_or_else(
+            || next.into(),
+            |item| format!("{} · {next}", item.name.value),
+        )
     }
 
     fn trace(&mut self) {
         self.summary = None;
         let Some(path) = &self.selection else { return };
+        let filter = match Filter::load(path) {
+            Ok(filter) => filter,
+            Err(error) => {
+                label(self.report, &format!("Could not read this filter. {error}"));
+                self.status = "Select Open filter to choose a readable .filter file, or fix this file and retry.".into();
+                return;
+            }
+        };
         let facts = match Facts::parse(&window_text(self.facts)) {
             Ok(facts) => facts,
             Err(error) => {
@@ -152,18 +186,13 @@ impl FilterControls {
                 return;
             }
         };
-        match Filter::load(path) {
-            Ok(filter) => {
-                let report = filter.trace(&facts);
-                self.summary = report.lines().next().map(ToOwned::to_owned);
-                label(self.report, &report.replace('\n', "\r\n"));
-                self.status = "Checked the selected filter and its available local imports.".into();
-            }
-            Err(error) => {
-                label(self.report, &format!("Could not read the filter. {error}"));
-                self.status = "Select a readable local .filter file.".into();
-            }
-        }
+        let report = filter.trace(&facts);
+        self.summary = report.lines().next().map(ToOwned::to_owned);
+        label(self.report, &report.replace('\n', "\r\n"));
+        self.status = self.source.as_ref().map_or_else(
+            || "Trace based on the entered drop facts.".into(),
+            |item| format!("{} · Trace based on the drop facts shown.", item.name.value),
+        );
     }
 
     pub(super) fn command(
@@ -175,7 +204,7 @@ impl FilterControls {
         match (id, notification) {
             (FACTS, EN_CHANGE) => {
                 self.summary = None;
-                self.status = "Select Trace filter to check these facts.".into();
+                self.status = self.pending_status();
                 label(self.report, "Drop facts changed.");
             }
             (OPEN, BN_CLICKED) => {

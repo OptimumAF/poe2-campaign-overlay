@@ -81,6 +81,7 @@
         },
         {
           "id": "beira-cold-resistance",
+          "optional": true,
           "text": "Defeat Beira and use the Head of the Winter Wolf for +10% cold resistance."
         }
       ]
