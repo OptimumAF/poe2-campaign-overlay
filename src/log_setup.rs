@@ -27,6 +27,7 @@ use windows_sys::{
 pub const ACTION: u32 = WM_APP + 4;
 pub const BROWSE: usize = 201;
 pub const EXIT: usize = 202;
+pub const EDITION: usize = 203;
 const STEAM_LOG: &str = r"steamapps\common\Path of Exile 2\logs\Client.txt";
 const STANDALONE_LOG: &str = r"Grinding Gear Games\Path of Exile 2\logs\Client.txt";
 
@@ -196,8 +197,16 @@ impl StatusWindow {
             control(
                 handle,
                 w!("BUTTON"),
+                w!("Campaign Edition…"),
+                (167, 97, 147, 31),
+                EDITION,
+                WS_TABSTOP,
+            );
+            control(
+                handle,
+                w!("BUTTON"),
                 w!("Exit"),
-                (167, 97, 68, 31),
+                (324, 97, 68, 31),
                 EXIT,
                 WS_TABSTOP,
             );
@@ -304,7 +313,7 @@ unsafe extern "system" fn status_proc(
     lp: LPARAM,
 ) -> LRESULT {
     let id = wp & 0xffff;
-    if message == WM_CLOSE || message == WM_COMMAND && (id == BROWSE || id == EXIT) {
+    if message == WM_CLOSE || message == WM_COMMAND && matches!(id, BROWSE | EXIT | EDITION) {
         let command = if message == WM_CLOSE { EXIT } else { id };
         unsafe {
             PostMessageW(

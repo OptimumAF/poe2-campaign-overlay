@@ -225,6 +225,28 @@ pub fn selected_character(path: &Path) -> io::Result<Option<Selection>> {
     }))
 }
 
+pub fn has_character(path: &Path, key: &str) -> io::Result<bool> {
+    Ok(storage::read::<Saved>(path)?.is_some_and(|saved| saved.characters.contains_key(key)))
+}
+
+pub fn legacy_interlude_claims(
+    path: &Path,
+    key: &str,
+    observed: Option<&BTreeSet<String>>,
+) -> io::Result<Vec<&'static str>> {
+    let saved = storage::read::<Saved>(path)?;
+    let manual = saved.as_ref().and_then(|saved| saved.characters.get(key));
+    Ok(GROUPS[4..]
+        .iter()
+        .flat_map(|(_, rewards)| *rewards)
+        .filter(|reward| {
+            manual.is_some_and(|character| character.claimed.contains(reward.id))
+                || observed.is_some_and(|claims| claims.contains(reward.id))
+        })
+        .map(|reward| reward.source)
+        .collect())
+}
+
 pub fn unconfirmed(
     path: Option<&Path>,
     observed: &Observations,

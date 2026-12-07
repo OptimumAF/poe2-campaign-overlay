@@ -1,8 +1,13 @@
 .build/
 target/
 progress.json
+progress.*.json
 rewards.json
+rewards.*.json
 rewards.lock
+rewards.*.lock
+campaign-edition.json
+campaign-edition.lock
 overlay-settings.json
 build-link.json
 log-settings.json

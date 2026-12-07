@@ -7,6 +7,7 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
+    campaign_edition::{Edition, Start},
     client_log::{Event, RewardSession, Update},
     guide_progress::{
         Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry, SessionProgress, Unresolved,
@@ -97,6 +98,10 @@ impl Step {
 }
 
 impl Page {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     fn objectives(&self) -> impl Iterator<Item = &Step> {
         self.steps.iter().chain(&self.reward)
     }
@@ -130,19 +135,51 @@ pub struct Guide {
 
 impl Guide {
     pub fn load(path: Option<&Path>) -> Result<Self, Box<dyn std::error::Error>> {
-        let route;
-        let source = match path {
-            Some(path) => {
-                route = fs::read_to_string(path)?;
-                &route
+        if let Some(path) = path {
+            return Ok(Self::parse(&fs::read_to_string(path)?)?);
+        }
+        Ok(Self::bundled(Edition::EarlyAccess)?)
+    }
+
+    pub fn bundled(edition: Edition) -> io::Result<Self> {
+        let mut guide = Self::parse(DEFAULT_ROUTE)?;
+        if guide.route != RouteIdentity::bundled() {
+            return Err(io::Error::other("The bundled route has the wrong identity"));
+        }
+        if edition == Edition::FullRelease {
+            guide.route = RouteIdentity::full_release();
+            guide.coverage_notice = Some("Full Release 1.0 · Acts 1–4 provisional".into());
+            if let Some(&index) = guide.page_ids.get("heart-of-the-tribe") {
+                for step in &mut guide.pages[index].steps {
+                    if let Step::WithRules(rules) = step
+                        && rules.id == "defeat-tavakai"
+                    {
+                        rules.text = "Defeat Tavakai and follow the in-game story dialogue back to Kingsmarch.".into();
+                    }
+                }
             }
-            None => DEFAULT_ROUTE,
-        };
-        let guide = Self::parse(source)?;
-        if path.is_none() && guide.route != RouteIdentity::bundled() {
-            return Err(io::Error::other("The bundled route has the wrong identity").into());
         }
         Ok(guide)
+    }
+
+    pub fn identity(&self) -> &RouteIdentity {
+        &self.route
+    }
+
+    pub fn page_with_id(&self, id: &str) -> Option<&Page> {
+        self.page_ids.get(id).map(|&index| &self.pages[index])
+    }
+
+    pub fn has_objective(&self, id: &str) -> bool {
+        self.objective_ids.contains_key(id)
+    }
+
+    pub fn objective_text(&self, id: &str) -> Option<&str> {
+        self.objective(id).map(Step::text)
+    }
+
+    pub fn full_release(&self) -> bool {
+        self.route.family == "poe2" && self.route.edition == "full-release"
     }
 
     fn parse(source: &str) -> io::Result<Self> {
@@ -382,6 +419,8 @@ pub struct Tracker {
     observed_rewards: Observations,
     reward_session: RewardSession,
     sessions: BTreeMap<String, SessionProgress>,
+    starts: BTreeMap<String, Start>,
+    live_only: bool,
     other_routes: Vec<RouteProgress>,
     unresolved: BTreeSet<Unresolved>,
     selected_for_session: bool,
@@ -429,12 +468,58 @@ impl Tracker {
             observed_rewards: progress.observed_rewards,
             reward_session: RewardSession::default(),
             sessions: state.sessions,
+            starts: state.starts,
+            live_only: false,
             other_routes: progress.routes,
             unresolved: progress.unresolved,
             selected_for_session: false,
             resume: None,
             review_act: None,
         }
+    }
+
+    pub fn use_live_log(&mut self) {
+        self.live_only = true;
+    }
+
+    pub fn live_log(&self) -> bool {
+        self.live_only
+    }
+
+    pub fn atlas(&self) -> bool {
+        self.starts.get(self.route_profile()) == Some(&Start::Atlas)
+    }
+
+    pub fn campaign_notice(&self) -> Option<&'static str> {
+        if self.atlas() {
+            return Some("Atlas retained · Choose the new story in Campaign Edition");
+        }
+        if self.guide.full_release() {
+            if self
+                .zone
+                .as_deref()
+                .is_some_and(|area| self.guide.find(area).is_none())
+            {
+                return Some("Area outside provisional coverage · Check Campaign Edition");
+            }
+            if self.guide.pages[self.page].id == "kingsmarch"
+                && matches!(
+                    self.starts.get(self.route_profile()),
+                    Some(Start::Interludes | Start::NewStory)
+                )
+            {
+                return Some("Act 5 handoff · Follow the story quest in Kingsmarch");
+            }
+            if self.starts.get(self.route_profile()) == Some(&Start::Campaign)
+                && self
+                    .sessions
+                    .get(self.route_profile())
+                    .is_some_and(|session| session.area.is_empty())
+            {
+                return Some("Saved area unavailable · Enter a zone or browse Acts 1–4");
+            }
+        }
+        None
     }
 
     pub fn select_profile(&mut self, profile: Option<String>) -> bool {
@@ -472,6 +557,15 @@ impl Tracker {
             self.zone = None;
         }
         for event in update.events {
+            if self.live_only
+                && matches!(event, Event::Reward { .. })
+                && (update.replay
+                    || self.reward_session.area().is_none_or(|area| {
+                        self.guide.full_release() && self.guide.find(area).is_none()
+                    }))
+            {
+                continue;
+            }
             let prior = matches!(&event, Event::Character(_))
                 .then(|| self.session_character().map(str::to_owned))
                 .flatten();
@@ -483,6 +577,7 @@ impl Tracker {
                     character: None,
                     effect: BEIRA_EFFECT,
                 } if !update.replay
+                    && !self.live_only
                     && !self.reward_session.has_character()
                     && self
                         .zone
@@ -524,7 +619,9 @@ impl Tracker {
                     }
                 }
                 Event::Login => {
-                    self.selected_for_session = false;
+                    if !self.live_only {
+                        self.selected_for_session = false;
+                    }
                     self.review_act = None;
                     self.resume = None;
                     if update.replay {
@@ -569,6 +666,10 @@ impl Tracker {
     }
 
     pub fn on_zone(&mut self, zone: Option<String>) -> bool {
+        if self.atlas() {
+            self.zone = zone;
+            return false;
+        }
         let mut changed = false;
         let previous = self.zone.as_deref().and_then(|area| self.guide.find(area));
         let next = zone.as_deref().and_then(|area| self.guide.find(area));
@@ -587,6 +688,7 @@ impl Tracker {
                 (_, Some(to)) if self.guide.pages[to].act_exit => Some(self.guide.pages[to].act),
                 (Some(from), None)
                     if self.guide.pages[from].act == 4
+                        && !self.guide.full_release()
                         && zone.as_deref().is_some_and(|area| {
                             ["P1_", "P2_", "P3_"]
                                 .iter()
@@ -677,13 +779,26 @@ impl Tracker {
     }
 
     fn handle_character_change(&mut self, previous: Option<&str>) -> bool {
-        let Some(name) = self.session_character() else {
+        let Some(name) = self.session_character().map(str::to_owned) else {
             return false;
         };
-        if previous.is_some_and(|previous| previous.eq_ignore_ascii_case(name)) {
+        if previous.is_some_and(|previous| previous.eq_ignore_ascii_case(&name)) {
             return false;
         }
-        self.resume = self.resume_for(name);
+        let key = name.to_lowercase();
+        if (self.live_only || self.starts.contains_key(&key))
+            && let Some(page) = self
+                .sessions
+                .get(&key)
+                .and_then(|session| self.guide.page_ids.get(&session.area))
+        {
+            self.page = *page;
+        }
+        self.resume = if self.atlas() || self.campaign_notice().is_some() {
+            None
+        } else {
+            self.resume_for(&name)
+        };
         self.transition_ready = false;
         if previous.is_some() {
             self.review_act = None;
@@ -692,6 +807,9 @@ impl Tracker {
     }
 
     fn remember_zone(&mut self) -> bool {
+        if self.atlas() {
+            return false;
+        }
         let Some((name, area)) = self.session_character().zip(self.zone.as_deref()) else {
             return false;
         };
@@ -830,7 +948,7 @@ impl Tracker {
         let page = &self.guide.pages[self.page];
         page.objectives()
             .enumerate()
-            .filter(move |(_, step)| self.step_visible(step))
+            .filter(move |(_, step)| !self.atlas() && self.step_visible(step))
             .map(move |(index, step)| VisibleObjective {
                 index,
                 text: step.text(),
@@ -892,6 +1010,9 @@ impl Tracker {
     }
 
     pub fn toggle_objective(&mut self, index: usize) -> bool {
+        if self.atlas() {
+            return false;
+        }
         let page = &self.guide.pages[self.page];
         let Some(step) = page.objective(index).filter(|step| self.step_visible(step)) else {
             return false;
@@ -915,6 +1036,9 @@ impl Tracker {
     }
 
     pub fn manual(&mut self, offset: isize) {
+        if self.atlas() {
+            return;
+        }
         let new_page = self
             .page
             .saturating_add_signed(offset)
@@ -933,6 +1057,9 @@ impl Tracker {
     }
 
     fn sync_zone(&mut self) {
+        if self.atlas() {
+            return;
+        }
         if let Some(page) = self.zone.as_deref().and_then(|zone| self.guide.find(zone)) {
             self.page = page;
         }
@@ -951,6 +1078,7 @@ impl Tracker {
                 follow: self.follow,
                 completed: self.completed.clone(),
                 sessions: self.sessions.clone(),
+                starts: self.starts.clone(),
             },
         });
         progress

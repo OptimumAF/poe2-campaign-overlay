@@ -35,6 +35,10 @@ use windows_sys::{
 
 use crate::{
     build::{self, Build, Link},
+    campaign_edition::{
+        Config as EditionConfig, Edition, Selection as EditionSelection, Start, is_full_release,
+        paired_file,
+    },
     guide::{Guide, Tracker},
     guide_progress::Progress,
     open_pob,
@@ -69,6 +73,14 @@ const EXPORT_PLANNER: u16 = 144;
 const SCREEN_GUIDANCE_BETA: u16 = 145;
 const PROGRESS_NAV: u16 = 146;
 const PROGRESS_REPORT: u16 = 147;
+const EDITION_NAV: u16 = 148;
+const CAMPAIGN_EDITION: u16 = 149;
+const LEAGUE_PROFILE: u16 = 150;
+const EDITION_CHARACTER: u16 = 151;
+const EDITION_START: u16 = 152;
+const EDITION_PREVIEW: u16 = 153;
+const EDITION_SAVE: u16 = 154;
+const EDITION_REVIEW: u16 = 155;
 const REWARD_TIMER: usize = 1;
 const TBM_GETPOS: u32 = WM_USER;
 const CONTENT: u32 = rgb(25, 28, 34);
@@ -88,6 +100,7 @@ enum Section {
     Overlay,
     Build,
     Progress,
+    Edition,
 }
 
 thread_local! {
@@ -100,13 +113,16 @@ struct Dialog {
     standalone: bool,
     preview: bool,
     group: usize,
+    group_limit: usize,
     page: Section,
     prefs_path: Option<PathBuf>,
+    progress_path: Option<PathBuf>,
     preferences: Preferences,
     reward_fields: [HWND; 3],
     settings_fields: [HWND; 4],
     build_fields: [HWND; 9],
     progress_report: HWND,
+    edition: EditionControls,
     export_control: HWND,
     beta_control: HWND,
     log_path: PathBuf,
@@ -118,6 +134,141 @@ struct Dialog {
     header: HWND,
     status: HWND,
     rows: [HWND; ROWS],
+}
+
+struct EditionControls {
+    edition: HWND,
+    league: HWND,
+    character: HWND,
+    start: HWND,
+    preview: HWND,
+    save: HWND,
+    review: HWND,
+    previewed: Option<(EditionSelection, String)>,
+}
+
+impl EditionControls {
+    fn new(window: HWND) -> io::Result<Self> {
+        let combo = |id, bounds| {
+            control(
+                window,
+                w!("COMBOBOX"),
+                "",
+                bounds,
+                id,
+                WS_TABSTOP | CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+            )
+        };
+        let edit = |id, bounds| {
+            control(
+                window,
+                w!("EDIT"),
+                "",
+                bounds,
+                id,
+                WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+            )
+        };
+        let button = |id, text, bounds| {
+            control(
+                window,
+                w!("BUTTON"),
+                text,
+                bounds,
+                id,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            )
+        };
+        let edition = combo(CAMPAIGN_EDITION, (222, 139, 287, 137))?;
+        let league = edit(LEAGUE_PROFILE, (530, 139, 287, 28))?;
+        let character = edit(EDITION_CHARACTER, (222, 215, 287, 28))?;
+        let start = combo(EDITION_START, (530, 215, 287, 153))?;
+        let preview = button(EDITION_PREVIEW, "Preview selection", (222, 272, 169, 32))?;
+        let save = button(EDITION_SAVE, "Save for next launch", (407, 272, 186, 32))?;
+        let review = control(
+            window,
+            w!("EDIT"),
+            "",
+            (222, 324, 595, 245),
+            EDITION_REVIEW,
+            WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+        )?;
+        for (_, title) in Edition::CHOICES {
+            combo_add(edition, title);
+        }
+        for (_, title) in Start::CHOICES {
+            combo_add(start, title);
+        }
+        unsafe {
+            SendMessageW(league, EM_SETLIMITTEXT, 32, 0);
+            SendMessageW(character, EM_SETLIMITTEXT, 80, 0);
+            EnableWindow(save, 0);
+        }
+        Ok(Self {
+            edition,
+            league,
+            character,
+            start,
+            preview,
+            save,
+            review,
+            previewed: None,
+        })
+    }
+
+    fn handles(&self) -> [HWND; 7] {
+        [
+            self.edition,
+            self.league,
+            self.character,
+            self.start,
+            self.preview,
+            self.save,
+            self.review,
+        ]
+    }
+
+    fn selection(&self) -> io::Result<EditionSelection> {
+        let edition = unsafe { SendMessageW(self.edition, CB_GETCURSEL, 0, 0) } as usize;
+        let start = unsafe { SendMessageW(self.start, CB_GETCURSEL, 0, 0) } as usize;
+        let (Some(&(edition, _)), Some(&(start, _))) =
+            (Edition::CHOICES.get(edition), Start::CHOICES.get(start))
+        else {
+            return Err(io::Error::other("Choose an edition and starting point."));
+        };
+        EditionSelection::new(
+            edition,
+            &window_text(self.league),
+            &window_text(self.character),
+            start,
+        )
+    }
+
+    fn set_selection(&mut self, value: &EditionSelection) {
+        let edition = Edition::CHOICES
+            .iter()
+            .position(|(edition, _)| *edition == value.edition)
+            .unwrap_or(0);
+        let start = Start::CHOICES
+            .iter()
+            .position(|(start, _)| *start == value.start)
+            .unwrap_or(0);
+        unsafe {
+            SendMessageW(self.edition, CB_SETCURSEL, edition, 0);
+            SendMessageW(self.start, CB_SETCURSEL, start, 0);
+        }
+        label(self.league, &value.league);
+        label(self.character, &value.character);
+        self.clear_preview();
+    }
+
+    fn clear_preview(&mut self) {
+        self.previewed = None;
+        unsafe { EnableWindow(self.save, 0) };
+    }
 }
 
 pub fn run(path: PathBuf, log_path: PathBuf) -> io::Result<()> {
@@ -151,6 +302,10 @@ pub fn show_settings(path: Option<PathBuf>, group: usize, log_path: PathBuf) -> 
 
 pub fn show_build(path: Option<PathBuf>, group: usize, log_path: PathBuf) -> io::Result<()> {
     open(path, false, group, true, Section::Build, log_path, None).map(|_| ())
+}
+
+pub fn show_edition(path: Option<PathBuf>, log_path: PathBuf) -> io::Result<()> {
+    open(path, false, 0, true, Section::Edition, log_path, None).map(|_| ())
 }
 
 pub fn show_filtered(
@@ -194,8 +349,16 @@ fn open(
     filter: Option<(&str, &Observations)>,
 ) -> io::Result<Option<HWND>> {
     let preview = path.is_none();
+    let scoped_class = path
+        .as_deref()
+        .and_then(std::path::Path::file_name)
+        .and_then(|name| name.to_str())
+        .filter(|name| *name != "rewards.json")
+        .map(|name| wide(&format!("CampaignRewards.{name}")));
     let class = if preview {
         w!("CampaignRewardsPreview")
+    } else if let Some(class) = &scoped_class {
+        class.as_ptr()
     } else {
         w!("CampaignRewards")
     };
@@ -242,6 +405,7 @@ fn open(
         let prefs_path = path
             .as_ref()
             .map(|path| path.with_file_name("overlay-settings.json"));
+        let progress_path = path.as_deref().map(|path| paired_file(path, "progress"));
         let checklist = Checklist::open(path)?;
         let module = GetModuleHandleW(null());
         let mut registered = WNDCLASSW::default();
@@ -302,6 +466,7 @@ fn open(
             (group, page),
             prefs_path,
             log_path,
+            progress_path,
         )
         .and_then(|mut dialog| {
             if let Some((character, observed)) = filter {
@@ -339,9 +504,15 @@ impl Dialog {
         entry: (usize, Section),
         prefs_path: Option<PathBuf>,
         log_path: PathBuf,
+        progress_path: Option<PathBuf>,
     ) -> io::Result<Self> {
         let preview = prefs_path.is_none();
-        let group = entry.0.min(GROUPS.len() - 1);
+        let group_limit = if progress_path.as_deref().is_some_and(is_full_release) {
+            4
+        } else {
+            GROUPS.len()
+        };
+        let group = entry.0.min(group_limit - 1);
         let preferences = Preferences::load(prefs_path.as_deref()).unwrap_or_default();
         control(
             window,
@@ -386,6 +557,15 @@ impl Dialog {
                 | WS_VSCROLL
                 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
         )?;
+        control(
+            window,
+            w!("BUTTON"),
+            "Campaign Edition",
+            (16, 286, 158, 38),
+            EDITION_NAV,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let edition = EditionControls::new(window)?;
         let source = control(
             window,
             w!("EDIT"),
@@ -509,7 +689,7 @@ impl Dialog {
             SECTION,
             WS_TABSTOP | CBS_DROPDOWNLIST as u32,
         )?;
-        for (title, _) in GROUPS {
+        for (title, _) in &GROUPS[..group_limit] {
             combo_add(section, title);
         }
         unsafe {
@@ -577,7 +757,9 @@ impl Dialog {
             standalone,
             preview,
             group,
+            group_limit,
             prefs_path,
+            progress_path,
             preferences,
             selector,
             page: entry.1,
@@ -595,6 +777,7 @@ impl Dialog {
                 beta_control,
             ],
             progress_report,
+            edition,
             export_control,
             beta_control,
             log_path,
@@ -608,6 +791,9 @@ impl Dialog {
         };
         dialog.read_observed();
         dialog.reload_names(None);
+        if entry.1 == Section::Edition {
+            dialog.load_edition();
+        }
         dialog.refresh(None);
         Ok(dialog)
     }
@@ -624,6 +810,9 @@ impl Dialog {
             });
             label(self.progress_report, &report);
         }
+        if page == Section::Edition {
+            self.load_edition();
+        }
         self.refresh(None);
         unsafe { InvalidateRect(self.window, null(), 0) };
         let first = self.focus_field();
@@ -633,6 +822,12 @@ impl Dialog {
     }
 
     fn show_filtered(&mut self, group: usize, character: &str) -> io::Result<()> {
+        if group >= self.group_limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "That reward section is for Early Access.",
+            ));
+        }
         self.checklist.filter_to(character)?;
         self.group = group;
         unsafe { SendMessageW(self.reward_fields[2], CB_SETCURSEL, group, 0) };
@@ -647,17 +842,113 @@ impl Dialog {
             Section::Overlay => self.settings_fields[0],
             Section::Build => self.build_fields[0],
             Section::Progress => self.progress_report,
+            Section::Edition => self.edition.edition,
         }
     }
 
     fn saved_progress_report(&self) -> Result<String, Box<dyn std::error::Error>> {
         let progress = self
-            .prefs_path
+            .progress_path
             .as_deref()
-            .map(|path| storage::read(&path.with_file_name("progress.json")))
+            .map(storage::read)
             .transpose()?
             .flatten();
-        Ok(Tracker::new(Guide::load(None)?, progress).progress_review())
+        let edition = if self.progress_path.as_deref().is_some_and(is_full_release) {
+            Edition::FullRelease
+        } else {
+            Edition::EarlyAccess
+        };
+        Ok(Tracker::new(Guide::bundled(edition)?, progress).progress_review())
+    }
+
+    fn load_edition(&mut self) {
+        let Some(root) = self.prefs_path.as_deref().and_then(std::path::Path::parent) else {
+            label(
+                self.edition.review,
+                "Campaign Edition is available in the installed overlay.",
+            );
+            return;
+        };
+        let config = match EditionConfig::load(root) {
+            Ok(config) => config,
+            Err(error) => {
+                label(
+                    self.edition.review,
+                    &format!("Could not read campaign selection. {error}"),
+                );
+                return;
+            }
+        };
+        let current = config.active.as_ref().cloned().unwrap_or_default();
+        let mut draft = config
+            .pending
+            .as_ref()
+            .map_or_else(|| current.clone(), |pending| pending.selection.clone());
+        if config.pending.is_none() {
+            draft.start = Start::Saved;
+        }
+        self.edition.set_selection(&draft);
+        let title = Edition::CHOICES
+            .iter()
+            .find(|(edition, _)| *edition == current.edition)
+            .map_or("", |(_, title)| title);
+        let profile = if current.league.is_empty() {
+            "Default"
+        } else {
+            &current.league
+        };
+        let mut status = format!(
+            "Current profile: {title} / {profile}\r\n{}",
+            current.edition.coverage()
+        );
+        if config.pending.is_some() {
+            status.push_str("\r\n\r\nA selection is saved for the next overlay launch.");
+        } else if config.active.is_none() {
+            status.push_str("\r\n\r\nChoose an edition and starting point. The game log does not establish these.");
+        }
+        label(self.edition.review, &status);
+    }
+
+    fn edition_command(&mut self, id: u16, notification: u32) -> Option<()> {
+        if [
+            CAMPAIGN_EDITION,
+            LEAGUE_PROFILE,
+            EDITION_CHARACTER,
+            EDITION_START,
+        ]
+        .contains(&id)
+        {
+            self.edition.clear_preview();
+            label(
+                self.edition.review,
+                "Preview the selection to check the destination and saved progress.",
+            );
+            return Some(());
+        }
+        if notification != BN_CLICKED || ![EDITION_PREVIEW, EDITION_SAVE].contains(&id) {
+            return None;
+        }
+        let root = self.prefs_path.as_deref()?.parent()?;
+        let result = self.edition.selection().and_then(|selection| {
+            if id == EDITION_PREVIEW {
+                let review = selection.preview(root)?;
+                self.edition.previewed = Some((selection, review.clone()));
+                unsafe { EnableWindow(self.edition.save, 1) };
+                Ok(review)
+            } else {
+                let Some((_, reviewed)) = self.edition.previewed.as_ref().filter(|(draft, _)| draft == &selection) else {
+                    return Err(io::Error::other("Review the preview before saving."));
+                };
+                EditionConfig::stage(root, selection, reviewed)?;
+                self.edition.clear_preview();
+                Ok("Selection saved. Close the overlay and Settings, then reopen the overlay to switch profiles.".into())
+            }
+        });
+        label(
+            self.edition.review,
+            &result.unwrap_or_else(|error| error.to_string()),
+        );
+        Some(())
     }
 
     fn build_with_character_details(&self) -> io::Result<Link> {
@@ -861,6 +1152,10 @@ impl Dialog {
                 "Saved Progress",
                 "Review checkmarks and resume entries that no longer match the route.",
             ),
+            Section::Edition => (
+                "Campaign Edition",
+                "Choose a route and a local profile for the character you plan to play.",
+            ),
         };
         draw_text(
             dc,
@@ -954,6 +1249,23 @@ impl Dialog {
                 Font::Body,
                 DT_WORDBREAK,
             );
+        } else if self.page == Section::Edition {
+            for (text, x, top) in [
+                ("Game edition", 222, 115),
+                ("League profile (blank for Default)", 530, 115),
+                ("Character name", 222, 190),
+                ("Starting point", 530, 190),
+            ] {
+                draw_text(
+                    dc,
+                    box_at(x, top, 817, top + 21),
+                    text,
+                    BODY,
+                    14,
+                    Font::Label,
+                    DT_SINGLELINE,
+                );
+            }
         } else if self.page == Section::Overlay {
             draw_text(
                 dc,
@@ -1029,6 +1341,9 @@ impl Dialog {
             SETTINGS_NAV => ("Overlay Settings", self.page == Section::Overlay),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
+            EDITION_NAV => ("Campaign Edition", self.page == Section::Edition),
+            EDITION_PREVIEW => ("Preview selection", false),
+            EDITION_SAVE => ("Save for next launch", false),
             USE_CHARACTER => ("Use character", false),
             BROWSE_BUILD => ("Browse…", false),
             LINK_BUILD => ("Connect build", false),
@@ -1044,6 +1359,8 @@ impl Dialog {
             CLEAR_BUILD,
             OPEN_POB,
             EXPORT_PLANNER,
+            EDITION_PREVIEW,
+            EDITION_SAVE,
         ]
         .contains(&(item.CtlID as u16));
         let pressed = item.itemState & ODS_SELECTED != 0;
@@ -1092,10 +1409,10 @@ impl Dialog {
     }
 
     fn read_observed(&mut self) -> bool {
-        let Some(path) = self.prefs_path.as_ref() else {
+        let Some(path) = self.progress_path.as_deref() else {
             return false;
         };
-        let Ok(progress) = storage::read::<Progress>(&path.with_file_name("progress.json")) else {
+        let Ok(progress) = storage::read::<Progress>(path) else {
             return false;
         };
         let linked = Link::load(Some(&path.with_file_name("build-link.json")))
@@ -1103,6 +1420,7 @@ impl Dialog {
         let character = linked
             .build
             .as_ref()
+            .filter(|_| path.file_name().is_some_and(|name| name == "progress.json"))
             .map_or("", |_| linked.character.as_str());
         self.checklist.sync_observed(
             progress.map_or_else(Default::default, |progress| progress.observed_rewards),
@@ -1140,6 +1458,7 @@ impl Dialog {
                 SETTINGS_NAV => Some(Section::Overlay),
                 BUILD_NAV => Some(Section::Build),
                 PROGRESS_NAV => Some(Section::Progress),
+                EDITION_NAV => Some(Section::Edition),
                 _ => None,
             };
             if let Some(page) = page {
@@ -1159,6 +1478,9 @@ impl Dialog {
         if self.page == Section::Progress {
             return None;
         }
+        if self.page == Section::Edition {
+            return self.edition_command(id, notification);
+        }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
             match self.checklist.switch(&name) {
@@ -1172,7 +1494,7 @@ impl Dialog {
         }
         if id == SECTION && notification == CBN_SELCHANGE {
             let selection = unsafe { SendMessageW(source, CB_GETCURSEL, 0, 0) } as usize;
-            if selection < GROUPS.len() {
+            if selection < self.group_limit {
                 self.group = selection;
                 self.refresh(None);
             }
@@ -1200,6 +1522,9 @@ impl Dialog {
             set_visible(handle, self.page == Section::Build);
         }
         set_visible(self.progress_report, self.page == Section::Progress);
+        for handle in self.edition.handles() {
+            set_visible(handle, self.page == Section::Edition);
+        }
         unsafe {
             EnableWindow(
                 self.export_control,
@@ -1300,6 +1625,9 @@ impl Dialog {
             .to_owned()
         } else if self.page == Section::Progress {
             "Saved entries stay on this computer.".to_owned()
+        } else if self.page == Section::Edition {
+            "Preview changes before switching profiles. Original Early Access saves stay available."
+                .to_owned()
         } else if self.preview {
             "Preview only • Checks are discarded when you close this window.".to_owned()
         } else {
@@ -1392,7 +1720,10 @@ unsafe extern "system" fn window_proc(
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             let field = message == WM_CTLCOLOREDIT
                 || message == WM_CTLCOLORLISTBOX
-                || unsafe { GetDlgCtrlID(lp as HWND) == i32::from(PROGRESS_REPORT) };
+                || unsafe {
+                    [i32::from(PROGRESS_REPORT), i32::from(EDITION_REVIEW)]
+                        .contains(&GetDlgCtrlID(lp as HWND))
+                };
             let brush = DIALOG.with(|slot| {
                 slot.try_borrow().ok().and_then(|state| {
                     state
@@ -1455,6 +1786,7 @@ unsafe extern "system" fn window_proc(
                         0 => Section::Rewards,
                         2 => Section::Build,
                         3 => Section::Progress,
+                        4 => Section::Edition,
                         _ => Section::Overlay,
                     });
                 }
@@ -1618,6 +1950,9 @@ mod tests {
         fs::remove_file(path.with_extension("lock"))?;
         fs::remove_file(path.with_file_name("overlay-settings.json"))?;
         fs::remove_file(path.with_file_name("progress.json"))?;
+        fs::remove_file(path.with_file_name("campaign-edition.json"))?;
+        fs::remove_file(path.with_file_name("campaign-edition.lock"))?;
+        fs::remove_file(path.with_file_name("rewards.full-release._.lock"))?;
         fs::remove_file(path)?;
         fs::remove_dir(dir)
     }
@@ -1780,7 +2115,43 @@ mod tests {
                 assert!(!window.checked(0));
                 window.choose("Test_Monk");
                 assert!(window.checked(1));
+                window.click(EDITION_NAV);
+                unsafe {
+                    SendMessageW(window.item(CAMPAIGN_EDITION), CB_SETCURSEL, 1, 0);
+                    SendMessageW(window.item(EDITION_START), CB_SETCURSEL, 4, 0);
+                }
+                label(window.item(EDITION_CHARACTER), "Test_Monk");
+                window.click(EDITION_PREVIEW);
+                assert!(
+                    window_text(window.item(EDITION_REVIEW))
+                        .contains("Atlas • campaign guide paused")
+                );
+                window.click(EDITION_SAVE);
+                let config = EditionConfig::load(path.parent().unwrap())?;
+                assert!(config.active.is_none());
+                assert_eq!(config.pending.unwrap().selection.start, Start::Atlas);
+                assert!(!path.with_file_name("progress.full-release._.json").exists());
                 drop(window);
+
+                let full = TestWindow(
+                    open(
+                        Some(path.with_file_name("rewards.full-release._.json")),
+                        false,
+                        0,
+                        false,
+                        Section::Rewards,
+                        PathBuf::new(),
+                        None,
+                    )?
+                    .expect("Full Release checklist opened"),
+                );
+                assert_eq!(
+                    unsafe { SendMessageW(full.item(SECTION), CB_GETCOUNT, 0, 0) },
+                    4
+                );
+                assert!(window_text(full.item(CHARACTER)).is_empty());
+                assert!(!full.checked(1));
+                drop(full);
 
                 let mut observed = Observations::default();
                 observed.record(

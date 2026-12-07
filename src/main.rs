@@ -3,6 +3,7 @@
 mod build;
 #[cfg(windows)]
 mod build_screen;
+mod campaign_edition;
 mod client_log;
 mod guide;
 mod guide_progress;
@@ -92,24 +93,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|path| path.is_file())
             .or_else(log_setup::detect)
     });
-    if options.rewards {
-        let path = std::env::current_exe()?.with_file_name("rewards.json");
-        return Ok(rewards_window::run(path, log.unwrap_or_default())?);
+    if !options.rewards && windows::focus_existing(options.preview) {
+        return Ok(());
     }
-    let guide = Guide::load(options.route.as_deref())?;
-    let progress = options
-        .state
-        .as_deref()
-        .map(storage::read)
-        .transpose()?
-        .flatten();
-    let tracker = Tracker::new(guide, progress);
-    windows::run(
-        options.preview,
-        options.state,
-        client_log::ClientLog::new(log.unwrap_or_default()),
-        tracker,
-    )?;
+    let root = options.state.as_deref().and_then(std::path::Path::parent);
+    let selection = match root {
+        Some(root) if options.rewards => campaign_edition::Config::load(root)?.active,
+        Some(root) if options.route.is_none() => match campaign_edition::Config::activate(root) {
+            Ok(selection) => selection,
+            Err(error) => {
+                windows::show_error(&format!(
+                    "Could not switch campaign profiles. The current profile will open. {error}"
+                ));
+                campaign_edition::Config::load(root)?.active
+            }
+        },
+        _ => None,
+    };
+    let profile = selection.clone().unwrap_or_default();
+    if options.rewards {
+        let root = root.ok_or("Could not find the application folder.")?;
+        return Ok(rewards_window::run(
+            profile.file(root, "rewards"),
+            log.unwrap_or_default(),
+        )?);
+    }
+    let guide = match options.route.as_deref() {
+        Some(path) => Guide::load(Some(path))?,
+        None => Guide::bundled(profile.edition)?,
+    };
+    let state = root.map(|root| profile.file(root, "progress"));
+    let progress = state.as_deref().map(storage::read).transpose()?.flatten();
+    let mut tracker = Tracker::new(guide, progress);
+    let mut log = client_log::ClientLog::new(log.unwrap_or_default());
+    if profile.scoped() || !profile.character.is_empty() {
+        tracker.use_live_log();
+        log = log.live_only();
+    }
+    windows::run(options.preview, state, log, tracker, selection)?;
     Ok(())
 }
 

@@ -36,6 +36,7 @@ use windows_sys::{
 use crate::{
     build::Link,
     build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
+    campaign_edition::{Selection as CampaignSelection, paired_file},
     client_log::{ClientLog, Event, Update, reward_history},
     guide::{Resume, Tracker},
     log_setup::{self, Status, StatusWindow},
@@ -149,6 +150,7 @@ struct Overlay {
     reward_history: Option<Receiver<io::Result<Observations>>>,
     reward_selection: Option<rewards::Selection>,
     state_path: Option<PathBuf>,
+    edition_chosen: bool,
     preview: bool,
     readable: bool,
     save_failed: bool,
@@ -187,27 +189,56 @@ pub fn active_progress_review(preview: bool) -> Option<String> {
     })
 }
 
+pub fn focus_existing(preview: bool) -> bool {
+    let class = if preview {
+        w!("CampaignOverlayPreview")
+    } else {
+        w!("CampaignOverlay")
+    };
+    unsafe {
+        if FindWindowW(class, null()).is_null() {
+            return false;
+        }
+        let status = FindWindowW(w!("CampaignOverlayReadiness"), null());
+        if !preview && !status.is_null() && IsWindowVisible(status) != 0 {
+            ShowWindow(status, SW_RESTORE);
+            SetForegroundWindow(status);
+        }
+    }
+    true
+}
+
 pub fn run(
     preview: bool,
     state_path: Option<PathBuf>,
     log: ClientLog,
     mut tracker: Tracker,
+    campaign: Option<CampaignSelection>,
 ) -> io::Result<()> {
+    if focus_existing(preview) {
+        return Ok(());
+    }
     let prefs_path = state_path
         .as_ref()
         .map(|path| path.with_file_name("overlay-settings.json"));
     let prefs = Preferences::load(prefs_path.as_deref()).unwrap_or_default();
     let reward_selection = state_path.as_ref().and_then(|path| {
-        rewards::selected_character(&path.with_file_name("rewards.json"))
+        rewards::selected_character(&paired_file(path, "rewards"))
             .ok()
             .flatten()
     });
-    let profile = reward_selection
+    let profile = campaign
         .as_ref()
-        .map(|selection| selection.character.clone());
+        .map(|value| value.character.clone())
+        .filter(|character| !character.is_empty())
+        .or_else(|| {
+            reward_selection
+                .as_ref()
+                .map(|selection| selection.character.clone())
+        });
     tracker.select_profile(profile.clone());
-    let reward_history =
-        (!preview && log.path.is_file()).then(|| read_reward_history(log.path.clone()));
+    let reward_history = (!preview && !tracker.live_log() && log.path.is_file())
+        .then(|| read_reward_history(log.path.clone()));
     OVERLAY.with(|state| {
         state.replace(Some(Overlay {
             tracker,
@@ -222,6 +253,7 @@ pub fn run(
             reward_history,
             reward_selection,
             state_path,
+            edition_chosen: campaign.is_some() || preview,
             preview,
             readable: true,
             save_failed: false,
@@ -245,15 +277,6 @@ pub fn run(
         w!("CampaignOverlay")
     };
     unsafe {
-        let existing = FindWindowW(class, null());
-        if !existing.is_null() {
-            let status = FindWindowW(w!("CampaignOverlayReadiness"), null());
-            if !preview && !status.is_null() && IsWindowVisible(status) != 0 {
-                ShowWindow(status, SW_RESTORE);
-                SetForegroundWindow(status);
-            }
-            return Ok(());
-        }
         let module = GetModuleHandleW(null());
         let wndclass = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
@@ -412,6 +435,16 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     DestroyWindow(window);
                     Some(0)
                 }
+                log_setup::ACTION if wp == log_setup::EDITION => {
+                    let path = app
+                        .state_path
+                        .as_deref()
+                        .map(|path| paired_file(path, "rewards"));
+                    if let Err(error) = rewards_window::show_edition(path, app.log.path.clone()) {
+                        show_rewards_error(&error);
+                    }
+                    Some(0)
+                }
                 WM_INPUT if app.prefs.screen_guidance_beta => {
                     match guidance_input(lp) {
                         Some(GuidanceInput::PassiveKey(pressed)) => {
@@ -568,8 +601,8 @@ impl Overlay {
             if let Some(review) = &self.details.review {
                 let path = self
                     .state_path
-                    .as_ref()
-                    .map(|path| path.with_file_name("rewards.json"));
+                    .as_deref()
+                    .map(|path| paired_file(path, "rewards"));
                 if let Err(error) = rewards_window::show_filtered(
                     path,
                     review.group,
@@ -587,8 +620,8 @@ impl Overlay {
         if in_control(&settings) {
             let path = self
                 .state_path
-                .as_ref()
-                .map(|path| path.with_file_name("rewards.json"));
+                .as_deref()
+                .map(|path| paired_file(path, "rewards"));
             let act = self.tracker.guide.pages[self.tracker.page].act;
             let group = if (1..=4).contains(&act) {
                 (act - 1) as usize
@@ -602,8 +635,8 @@ impl Overlay {
             if self.guidance.link.build.is_none() {
                 let path = self
                     .state_path
-                    .as_ref()
-                    .map(|path| path.with_file_name("rewards.json"));
+                    .as_deref()
+                    .map(|path| paired_file(path, "rewards"));
                 if let Err(error) = rewards_window::show_build(path, 0, self.log.path.clone()) {
                     show_rewards_error(&error);
                 }
@@ -829,7 +862,7 @@ impl Overlay {
         let previous_profile = self.tracker.session_character().map(str::to_owned);
         let mut profile_changed = false;
         if let Some(path) = self.state_path.as_ref()
-            && let Ok(selection) = rewards::selected_character(&path.with_file_name("rewards.json"))
+            && let Ok(selection) = rewards::selected_character(&paired_file(path, "rewards"))
             && self.reward_selection != selection
         {
             self.reward_selection = selection;
@@ -909,8 +942,13 @@ impl Overlay {
     }
 
     fn set_log(&mut self, path: PathBuf) {
-        self.reward_history = Some(read_reward_history(path.clone()));
-        self.log = ClientLog::new(path);
+        self.reward_history = (!self.tracker.live_log()).then(|| read_reward_history(path.clone()));
+        let log = ClientLog::new(path);
+        self.log = if self.tracker.live_log() {
+            log.live_only()
+        } else {
+            log
+        };
         self.tracker.apply_log(Update {
             replay: false,
             events: vec![Event::Login],
@@ -945,8 +983,8 @@ impl Overlay {
             }
             let path = self
                 .state_path
-                .as_ref()
-                .map(|path| path.with_file_name("rewards.json"));
+                .as_deref()
+                .map(|path| paired_file(path, "rewards"));
             let observed = self.tracker.detected_rewards();
             let preview_count = self
                 .preview
@@ -1116,13 +1154,19 @@ impl Overlay {
             y = start + 29 + measure(dc, text, WIDTH - 52).min(120);
             (box_at(8, start, WIDTH - 8, y), text)
         });
-        let coverage = self
-            .tracker
-            .guide
-            .coverage_notice
-            .as_deref()
+        let edition_notice = if !self.edition_chosen && self.tracker.guide.coverage_notice.is_some()
+        {
+            Some("Early Access 0.5.5 · Choose Campaign Edition in Settings")
+        } else {
+            self.tracker.guide.coverage_notice.as_deref()
+        };
+        let coverage = edition_notice
             .into_iter()
-            .chain(page.review_notice.as_deref())
+            .chain(
+                self.tracker
+                    .campaign_notice()
+                    .or(page.review_notice.as_deref()),
+            )
             .map(|notice| {
                 let bounds = box_at(16, y + 5, WIDTH - 16, y + 21);
                 y += 16;
@@ -1132,13 +1176,21 @@ impl Overlay {
         self.height = y + 6;
         debug_assert!(self.height <= MAX_HEIGHT);
         fill(dc, box_at(0, 0, WIDTH, self.height), MASK);
-        let label = format!("Act {}", page.act);
-        let count = format!(
-            "{} of {}",
-            self.tracker.page + 1,
-            self.tracker.guide.pages.len()
-        );
-        let title = if self.preview {
+        let (label, count) = if self.tracker.atlas() {
+            ("Atlas".into(), String::new())
+        } else {
+            (
+                format!("Act {}", page.act),
+                format!(
+                    "{} of {}",
+                    self.tracker.page + 1,
+                    self.tracker.guide.pages.len()
+                ),
+            )
+        };
+        let title = if self.tracker.atlas() {
+            "Endgame".into()
+        } else if self.preview {
             format!("{} · Preview", page.title)
         } else {
             page.title.clone()
@@ -2205,6 +2257,7 @@ mod tests {
             reward_history: None,
             reward_selection: None,
             state_path: None,
+            edition_chosen: true,
             preview: false,
             readable: true,
             save_failed: false,

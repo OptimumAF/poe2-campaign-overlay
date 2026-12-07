@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-use crate::reward_log::Observations;
+use crate::{campaign_edition::Start, reward_log::Observations};
 
-const SAVE_SCHEMA: u32 = 1;
+const SAVE_SCHEMA: u32 = 2;
 const LEGACY_KEYS: &str = include_str!("../routes/poe2-early-access-v0.1.0-keys.json");
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -18,6 +18,13 @@ impl RouteIdentity {
         Self {
             family: "poe2".into(),
             edition: "early-access".into(),
+        }
+    }
+
+    pub fn full_release() -> Self {
+        Self {
+            family: "poe2".into(),
+            edition: "full-release".into(),
         }
     }
 }
@@ -55,6 +62,8 @@ pub struct RouteState {
     pub completed: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sessions: BTreeMap<String, SessionProgress>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub starts: BTreeMap<String, Start>,
 }
 
 impl Default for RouteState {
@@ -64,6 +73,7 @@ impl Default for RouteState {
             follow: true,
             completed: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            starts: BTreeMap::new(),
         }
     }
 }
@@ -128,7 +138,9 @@ impl Progress {
         if self.schema == SAVE_SCHEMA {
             return false;
         }
-        self.schema = SAVE_SCHEMA;
+        if std::mem::replace(&mut self.schema, SAVE_SCHEMA) != 0 {
+            return true;
+        }
         let legacy = std::mem::take(&mut self.legacy);
         let history: Vec<HistoricalPage> =
             serde_json::from_str(LEGACY_KEYS).expect("invalid bundled v0.1.0 key map");
@@ -215,5 +227,27 @@ impl Progress {
             state,
         });
         true
+    }
+
+    pub fn route_state(&self, identity: &RouteIdentity) -> Option<&RouteState> {
+        self.routes
+            .iter()
+            .find(|route| &route.route == identity)
+            .map(|route| &route.state)
+    }
+
+    pub fn route_state_mut(&mut self, identity: &RouteIdentity) -> &mut RouteState {
+        let index = self
+            .routes
+            .iter()
+            .position(|route| &route.route == identity)
+            .unwrap_or_else(|| {
+                self.routes.push(RouteProgress {
+                    route: identity.clone(),
+                    state: RouteState::default(),
+                });
+                self.routes.len() - 1
+            });
+        &mut self.routes[index].state
     }
 }

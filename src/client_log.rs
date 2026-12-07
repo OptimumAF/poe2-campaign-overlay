@@ -97,7 +97,7 @@ fn reward(message: &str) -> Option<Event> {
     Some(Event::Reward { character, effect })
 }
 
-fn character_name(name: &str) -> bool {
+pub(crate) fn character_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
@@ -111,6 +111,10 @@ pub struct RewardSession {
 }
 
 impl RewardSession {
+    pub fn area(&self) -> Option<&str> {
+        self.area.as_deref()
+    }
+
     pub fn has_character(&self) -> bool {
         self.character.is_some()
     }
@@ -160,6 +164,7 @@ pub fn reward_history(path: &Path) -> io::Result<Observations> {
 
 pub struct ClientLog {
     pub path: PathBuf,
+    live_only: bool,
     offset: u64,
     has_polled: bool,
     anchor: Vec<u8>,
@@ -171,6 +176,7 @@ impl ClientLog {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            live_only: false,
             offset: 0,
             has_polled: false,
             anchor: Vec::new(),
@@ -179,12 +185,20 @@ impl ClientLog {
         }
     }
 
+    pub fn live_only(mut self) -> Self {
+        self.live_only = true;
+        self
+    }
+
     pub fn poll(&mut self) -> io::Result<Update> {
         let mut file = File::open(&self.path)?;
         let size = file.metadata()?.len();
         let rotated = size < self.offset || !self.anchor_matches(&mut file)?;
         let reset = rotated || size.saturating_sub(self.offset) > WINDOW_BYTES;
-        let start = if reset {
+        let skip_history = self.live_only && (!self.has_polled || reset);
+        let start = if skip_history {
+            size
+        } else if reset {
             size.saturating_sub(WINDOW_BYTES)
         } else {
             self.offset
@@ -203,7 +217,10 @@ impl ClientLog {
 
         // Commit the cursor only after the read succeeds. A replacement file clears the area
         // until a complete zone event in the replacement establishes a new one.
-        if reset {
+        if skip_history {
+            self.pending.clear();
+            self.dropping_line = anchor.last().is_some_and(|&byte| byte != b'\n');
+        } else if reset {
             self.pending.clear();
             self.dropping_line = start > 0;
         }
@@ -422,6 +439,29 @@ mod tests {
         );
         fs::write(&path, "")?;
         assert_eq!(log.poll()?.events, [Event::Login]);
+        fs::remove_file(path)
+    }
+
+    #[test]
+    fn scoped_profile_reads_only_new_log_lines_after_opening_or_replacement() -> io::Result<()> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("campaign-new-profile-{stamp}.log"));
+        fs::write(&path, format!("{ENTRY}\n{RECEIPT}"))?;
+        let mut log = ClientLog::new(path.clone()).live_only();
+        assert!(log.poll()?.events.is_empty());
+        let mut writer = fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(writer, "\n{}", ENTRY.replace("G1_4", "G1_2"))?;
+        assert_eq!(log.poll()?.events, [Event::Area("G1_2".into())]);
+        drop(writer);
+        fs::write(&path, format!("{RECEIPT}\n"))?;
+        assert_eq!(log.poll()?.events, [Event::Login]);
+        let mut writer = fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(writer, "{ENTRY}")?;
+        assert_eq!(log.poll()?.events, [Event::Area("G1_4".into())]);
+        drop(writer);
         fs::remove_file(path)
     }
 }
