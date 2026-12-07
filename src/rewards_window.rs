@@ -56,6 +56,9 @@ use crate::{
     windows::{Font, active_progress_review, box_at, draw_text, fill, rgb},
 };
 
+#[path = "filter_controls.rs"]
+mod filter_controls;
+use filter_controls::FilterControls;
 #[path = "gear_controls.rs"]
 mod gear_controls;
 use gear_controls::CompareControls;
@@ -113,6 +116,7 @@ const INSPECT_COMPARE: u16 = 170;
 const TOOL_INSPECT_TAB: u16 = 171;
 const TOOL_COMPARE_TAB: u16 = 172;
 const TOOL_WAYSTONE_TAB: u16 = 173;
+const TOOL_FILTER_TAB: u16 = 174;
 const QUEST_NAV: u16 = 210;
 const QUEST_PICK: u16 = 211;
 const REWARD_PICK: u16 = 212;
@@ -145,11 +149,15 @@ enum Section {
     Compare,
     Choices,
     Waystone,
+    Filter,
 }
 
 impl Section {
     fn item_tool(self) -> bool {
-        matches!(self, Self::Inspect | Self::Compare | Self::Waystone)
+        matches!(
+            self,
+            Self::Inspect | Self::Compare | Self::Waystone | Self::Filter
+        )
     }
 }
 
@@ -178,7 +186,8 @@ struct Dialog {
     inspect: InspectControls,
     compare: CompareControls,
     waystone: WaystoneControls,
-    tool_tabs: [HWND; 3],
+    filter: FilterControls,
+    tool_tabs: [HWND; 4],
     quest_fields: [HWND; 4],
     quest_group: usize,
     quest_key: Option<String>,
@@ -948,8 +957,10 @@ impl Dialog {
             tool_tab(TOOL_INSPECT_TAB, "Inspect item", 222)?,
             tool_tab(TOOL_COMPARE_TAB, "Compare gear", 367)?,
             tool_tab(TOOL_WAYSTONE_TAB, "Waystone check", 512)?,
+            tool_tab(TOOL_FILTER_TAB, "Loot filter trace", 657)?,
         ];
         let inspect = InspectControls::new(window)?;
+        let filter = FilterControls::new(window)?;
         let compare = CompareControls::new(window)?;
         let waystone = WaystoneControls::new(
             window,
@@ -1244,6 +1255,7 @@ impl Dialog {
             inspect,
             compare,
             waystone,
+            filter,
             tool_tabs,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_group: 0,
@@ -1467,6 +1479,7 @@ impl Dialog {
             Section::Inspect => self.inspect.paste,
             Section::Compare => self.compare.first(),
             Section::Waystone => self.waystone.first(),
+            Section::Filter => self.filter.first(),
         }
     }
 
@@ -1895,6 +1908,10 @@ impl Dialog {
                 "Waystone Check",
                 "Check copied Waystones and Tablets against your profile.",
             ),
+            Section::Filter => (
+                "Loot Filter Trace",
+                "See which rules a local filter applies to a drop.",
+            ),
         };
         draw_text(
             dc,
@@ -2171,6 +2188,7 @@ impl Dialog {
             TOOL_INSPECT_TAB => ("Inspect item", self.page == Section::Inspect),
             TOOL_COMPARE_TAB => ("Compare gear", self.page == Section::Compare),
             TOOL_WAYSTONE_TAB => ("Waystone check", self.page == Section::Waystone),
+            TOOL_FILTER_TAB => ("Loot filter trace", self.page == Section::Filter),
             INSPECT_PASTE => ("Paste item", false),
             INSPECT_CLEAR => ("Clear", false),
             INSPECT_COMPARE => (self.inspect.handoff_title(), false),
@@ -2188,6 +2206,7 @@ impl Dialog {
             PREVIEW_OVERLAY => ("Preview overlay", false),
             id => match gear_controls::button_title(id)
                 .or_else(|| waystone_controls::button_title(id))
+                .or_else(|| filter_controls::button_title(id))
             {
                 Some(title) => (title, false),
                 None => return false,
@@ -2211,12 +2230,14 @@ impl Dialog {
             TOOL_INSPECT_TAB,
             TOOL_COMPARE_TAB,
             TOOL_WAYSTONE_TAB,
+            TOOL_FILTER_TAB,
             SAVE_CHOICE,
             PREVIEW_OVERLAY,
         ]
         .contains(&(item.CtlID as u16))
             || gear_controls::button_title(item.CtlID as u16).is_some()
-            || waystone_controls::button_title(item.CtlID as u16).is_some();
+            || waystone_controls::button_title(item.CtlID as u16).is_some()
+            || filter_controls::button_title(item.CtlID as u16).is_some();
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -2327,6 +2348,7 @@ impl Dialog {
                     TOOL_INSPECT_TAB => Some(Section::Inspect),
                     TOOL_COMPARE_TAB => Some(Section::Compare),
                     TOOL_WAYSTONE_TAB => Some(Section::Waystone),
+                    TOOL_FILTER_TAB => Some(Section::Filter),
                     _ => None,
                 };
                 if let Some(tab) = tab {
@@ -2394,6 +2416,12 @@ impl Dialog {
             self.refresh(None);
             return Some(());
         }
+        if self.page == Section::Filter {
+            self.filter
+                .command(id, notification, self.inspect.item.current().as_deref())?;
+            self.refresh(None);
+            return Some(());
+        }
         if id == USE_CHARACTER && notification == BN_CLICKED {
             let name = window_text(self.selector);
             match self.checklist.switch(&name) {
@@ -2449,6 +2477,10 @@ impl Dialog {
         }
         self.compare.show(self.page == Section::Compare);
         self.waystone.show(self.page == Section::Waystone);
+        self.filter.show(
+            self.page == Section::Filter,
+            self.inspect.item.current().is_some(),
+        );
         for handle in self.quest_fields {
             set_visible(handle, self.page == Section::Choices);
         }
@@ -2539,6 +2571,8 @@ impl Dialog {
             self.compare.status.clone()
         } else if self.page == Section::Waystone {
             self.waystone.status.clone()
+        } else if self.page == Section::Filter {
+            self.filter.status.clone()
         } else if self.page == Section::Build {
             self.build_status
                 .clone()
@@ -2675,6 +2709,8 @@ unsafe extern "system" fn window_proc(
                         i32::from(gear_controls::COMPARE_PANE),
                         i32::from(waystone_controls::REVIEW),
                         i32::from(waystone_controls::SEARCH_PREVIEW),
+                        i32::from(filter_controls::PATH),
+                        i32::from(filter_controls::REPORT),
                     ]
                     .contains(&GetDlgCtrlID(lp as HWND))
                 };
@@ -2772,6 +2808,7 @@ unsafe extern "system" fn window_proc(
                         7 => Section::Compare,
                         8 => Section::Choices,
                         9 => Section::Waystone,
+                        10 => Section::Filter,
                         _ => Section::Overlay,
                     });
                 }
@@ -2810,7 +2847,11 @@ unsafe extern "system" fn window_proc(
 }
 
 fn browse_build(owner: HWND) -> Option<PathBuf> {
-    let filter = wide("PoE 2 builds\0*.xml;*.build\0All files\0*.*\0");
+    browse_file(owner, "PoE 2 builds\0*.xml;*.build\0All files\0*.*\0")
+}
+
+fn browse_file(owner: HWND, spec: &str) -> Option<PathBuf> {
+    let filter = wide(spec);
     let mut selected = vec![0u16; 32768];
     let mut options = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -3335,6 +3376,47 @@ mod tests {
                 assert!(window_text(report).starts_with("Avoid · Test Ranger Set I"));
                 assert!(window_text(report).contains("Test Storm Tablet"));
                 assert!(!fs::read_to_string(profiles)?.contains("Test Storm Tablet"));
+
+                window.click(TOOL_FILTER_TAB);
+                use filter_controls::{FACTS, FROM_INSPECT, PATH, REPORT, TRACE};
+                let fixture = path.with_file_name("trace-fixture.filter");
+                let source = "Show\n Class Waystones\n AreaLevel < 70\n SetFontSize 33\nHide\n Class Waystones";
+                fs::write(&fixture, source)?;
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .filter
+                        .select_file(fixture.clone());
+                });
+                assert!(window_text(window.item(PATH)).ends_with("trace-fixture.filter"));
+                window.click(FROM_INSPECT);
+                let drop_facts = window_text(window.item(FACTS));
+                assert!(drop_facts.contains("Class: Waystones"));
+                assert!(drop_facts.contains("Identified: ?"));
+                assert_eq!(reads.get(), 3);
+                window.click(TRACE);
+                let report = window.item(REPORT);
+                assert!(window_text(report).starts_with("Visibility · Unknown"));
+                label(
+                    window.item(FACTS),
+                    &drop_facts.replace("AreaLevel: ?", "AreaLevel: 69"),
+                );
+                window.click(TRACE);
+                assert!(
+                    window_text(report).starts_with("Visibility · Shown · trace-fixture.filter:1")
+                );
+                assert!(window_text(report).contains("Font size · 33 · trace-fixture.filter:4"));
+                label(
+                    window.item(FACTS),
+                    &drop_facts.replace("AreaLevel: ?", "AreaLevel: 70"),
+                );
+                window.click(TRACE);
+                assert!(
+                    window_text(report).starts_with("Visibility · Hidden · trace-fixture.filter:5")
+                );
+                assert_eq!(fs::read_to_string(&fixture)?, source);
+                fs::remove_file(fixture)?;
                 drop(window);
 
                 let full = TestWindow(

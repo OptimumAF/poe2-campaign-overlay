@@ -8,4 +8,6 @@ The inspector supports rare weapons, armour and jewellery, Waystones, and standa
 
 Each paste reads the clipboard once. The accepted copy stays in memory until you clear or replace it or close Settings. Use **Clear comparison** or **Clear items** to remove any copies you passed to those tools. A rejected paste leaves the last accepted item in place. The inspector writes no clipboard text to disk or to logs and works offline without a game account or a linked build.
 
+In [Loot Filter Trace](loot-filter-trace.md), choose **Use inspected item** to start from the copied base, class, rarity and known item level. Enter any additional facts about the item as it appeared on the ground.
+
 The parser tests use synthetic items based on published English copy formats. [Normal weapon copy](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/issues/350) · [Advanced weapon copy](https://forums.d2jsp.org/topic.php?f=126&t=109521270) · [Waystone copy](https://exilesfoundry.com/blog/poe2-waystone-mods-and-tiers/)

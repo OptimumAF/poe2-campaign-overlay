@@ -18,6 +18,8 @@ mod item_inspection;
 #[cfg(windows)]
 mod log_setup;
 #[cfg(windows)]
+mod loot_filter;
+#[cfg(windows)]
 mod open_pob;
 #[cfg(windows)]
 mod passive;
