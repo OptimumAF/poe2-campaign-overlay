@@ -162,7 +162,6 @@ struct Overlay {
     reward_history: Option<Receiver<io::Result<Observations>>>,
     reward_selection: Option<rewards::Selection>,
     state_path: Option<PathBuf>,
-    edition_chosen: bool,
     preview: bool,
     readable: bool,
     save_failed: bool,
@@ -342,7 +341,6 @@ pub fn run(
             reward_history,
             reward_selection,
             state_path,
-            edition_chosen: campaign.is_some() || preview,
             preview,
             readable: true,
             save_failed: false,
@@ -1009,6 +1007,7 @@ impl Overlay {
         if locked != self.tracker.tasks_locked && set_task_lock(self.task_window, locked) {
             self.tracker.tasks_locked = locked;
             self.cursor = None;
+            self.clear_hover();
             self.persist();
             self.dirty = true;
         }
@@ -1142,6 +1141,8 @@ impl Overlay {
         let target = position.and_then(|point| {
             if contains(&self.pin_control(), point) {
                 Some(HoverTarget::Pin)
+            } else if self.tracker.tasks_locked {
+                None
             } else if self
                 .details
                 .review_rect
@@ -1727,8 +1728,6 @@ impl Overlay {
             Some("Desktop preview · Progress will not be saved")
         } else if stacked_notices {
             None
-        } else if !self.edition_chosen && self.tracker.guide.coverage_notice.is_some() {
-            Some("Early Access 0.5.5 · Choose Campaign Edition in Settings")
         } else {
             self.tracker.guide.coverage_notice.as_deref()
         };
@@ -2992,7 +2991,6 @@ mod tests {
             reward_history: None,
             reward_selection: None,
             state_path: None,
-            edition_chosen: true,
             preview: false,
             readable: true,
             save_failed: false,
@@ -3051,10 +3049,10 @@ mod tests {
         let [settings, follow] = app.header_settings_and_follow();
         assert_eq!(pixel(&surface, 0, 0)[3], 110);
         let after_tasks = app.rows.last().unwrap().1.bottom;
-        assert!(
-            (after_tasks..app.height)
-                .any(|y| (16..WIDTH - 16).any(|x| pixel(&surface, x, y)[3] == 255)),
-            "the route's coverage notice must be visible below the rows"
+        assert_eq!(
+            app.height,
+            after_tasks + 6,
+            "the bundled Early Access route has no routine footer"
         );
         assert_eq!(settings.left, FOLLOW.left);
         assert_eq!(follow.left, INFO.left);
@@ -3069,10 +3067,33 @@ mod tests {
             x: 40,
             y: app.rows[0].1.top + 4,
         };
-        app.tracker.tasks_locked = true;
+        app.task_window = unsafe {
+            CreateWindowExW(
+                task_style(false, false),
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        assert!(!app.task_window.is_null());
+        app.set_objectives_locked(true);
+        assert!(app.tracker.tasks_locked);
         app.click_task(task_point);
         assert!(!app.tracker.objectives().next().unwrap().checked);
         let now = Instant::now();
+        app.update_hover(Some(task_point), now);
+        app.update_hover(Some(task_point), now + HOVER_DELAY);
+        assert!(app.details.explanation.is_none());
+
+        app.set_objectives_locked(false);
         app.update_hover(Some(task_point), now);
         assert!(app.details.explanation.is_none());
         app.update_hover(Some(task_point), now + HOVER_DELAY);
@@ -3083,9 +3104,28 @@ mod tests {
                 .unwrap()
                 .contains("Riverbank")
         );
-        app.update_hover(None, now + HOVER_DELAY);
+        app.set_objectives_locked(true);
+        assert!(app.tracker.tasks_locked);
+        assert!(app.details.hover.is_none());
         assert!(app.details.explanation.is_none());
-        app.tracker.tasks_locked = false;
+
+        let pin = app.pin_control();
+        let pin_point = POINT {
+            x: pin.left + 1,
+            y: pin.top + 1,
+        };
+        app.update_hover(Some(pin_point), now);
+        app.update_hover(Some(pin_point), now + HOVER_DELAY);
+        assert!(
+            app.details
+                .explanation
+                .as_deref()
+                .unwrap()
+                .contains("Pin current step")
+        );
+        app.set_objectives_locked(false);
+        unsafe { DestroyWindow(app.task_window) };
+        app.task_window = null_mut();
         app.click_task(task_point);
         assert!(app.tracker.objectives().next().unwrap().checked);
         surface = Surface::new()?;

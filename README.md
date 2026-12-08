@@ -1,6 +1,6 @@
 # PoE 2 Campaign Overlay
 
-**[Download the Windows x64 beta](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.2.0-beta.2/PoE2-Campaign-Overlay-v0.2.0-beta.2-Windows-x64-Setup.exe)** · [Beta release, portable ZIP, and checksums](https://github.com/OptimumAF/poe2-campaign-overlay/releases/tag/v0.2.0-beta.2) · [Stable release](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
+**[Download for Windows x64](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.2.0/PoE2-Campaign-Overlay-v0.2.0-Windows-x64-Setup.exe)** · [Latest release, portable ZIP, and checksums](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
 
 A Windows companion that follows your PoE 2 campaign, tracks permanent rewards per character, and helps you review gear, builds, and crafting targets. The campaign guide covers Early Access 0.5.5 Acts 1–4, with a checklist for rewards in the Interludes. Full Release routing is provisional. [Campaign coverage](docs/campaign-coverage.md)
 
@@ -10,7 +10,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 
 | Feature | What you can do |
 | --- | --- |
-| Campaign guide | Follow zones from the game log, browse with **[** and **]**, see the next objective in compact mode, and hover over recommendations for context. Pin a step before a detour, use **Resume route** to return, and pick up where you left off when switching characters. |
+| Campaign guide | Follow zones from the game log, browse with **[** and **]**, and see the next objective in compact mode. Unlock the overlay to hover over recommendations for context. Pin a step before a detour, use **Resume route** to return, and pick up where you left off when switching characters. |
 | Permanent Rewards | Keep separate checklists for each character. The overlay checks recognized grants and flags unconfirmed rewards before leaving an act. Use the checklist to mark other rewards by hand. |
 | Overlay Settings | Adjust the backdrop, opacity, and position, lock objective rows for click-through, and see the watched log, last zone, and active checklist. **Preview overlay** lets you try placement and hotkeys from the desktop. |
 | Campaign Edition and Saved Progress | Choose a route and local profile, preview a character migration, and review saved checkmarks that could not be matched. [Campaign editions](docs/campaign-editions.md) |
@@ -50,7 +50,7 @@ The overlay reads the English game log for zones, character identity when availa
 
 ## Windows signing
 
-The beta is unsigned. Windows may show **Unknown publisher** or a Microsoft Defender SmartScreen prompt. Download it from this repository’s release page and compare its SHA-256 with the checksum file.
+This release is unsigned. Windows may show **Unknown publisher** or a Microsoft Defender SmartScreen prompt. Download it from this repository’s release page and compare its SHA-256 with the checksum file.
 
 This is an independent community project. Path of Exile 2 gameplay imagery belongs to Grinding Gear Games. The project is not affiliated with or endorsed by Grinding Gear Games. [GGG developer guidelines](https://www.pathofexile.com/developer/docs)
 
