@@ -4,6 +4,8 @@ Open **Item Tools** from the Start menu, the waiting screen, or the sidebar in S
 
 Select a result and choose **Add favorite** to keep it at the top. Choose **Remove favorite** to undo it. Recently opened tools appear after favorites. The overlay stores only these tool names in `item-tools.json` beside the executable.
 
+Use [Currency Converter](currency-converter.md) to work out stack values with a saved quote or a completed PoE 2 exchange hour. Its league selection is independent of the current character.
+
 On Compare Gear, Waystone Check, or Loot Filter Trace, **Inspect source** reopens an item already loaded by that tool. Compare opens its candidate, Waystone opens the primary Waystone or latest Tablet if you have only added Tablets, and Loot Filter Trace opens its last loaded item. The hub displays the character reported by the running overlay when available, or the selected checklist character, and the configured league profile. Tool inputs remain under your control.
 
 After you have a result, choose **Pin result** to show one line below the campaign objectives. Pinning another result replaces the current line. **Clear pin** removes it. The line is click-through and stays visible if you close Settings, until you clear it or exit the HUD. The pin is an in-memory copy of the result at the time you pinned it.

@@ -18,6 +18,8 @@ mod craft_check;
 #[cfg(windows)]
 mod craft_window;
 #[cfg(windows)]
+mod currency_exchange;
+#[cfg(windows)]
 mod gear_compare;
 mod guide;
 mod guide_progress;
@@ -43,6 +45,8 @@ mod passive;
 mod preferences;
 #[cfg(windows)]
 mod profile_backup;
+#[cfg(windows)]
+mod public_http;
 #[cfg(windows)]
 mod quest_choices;
 mod reward_catalog;

@@ -18,16 +18,18 @@ pub enum Tool {
     Filter,
     Spirit,
     Trade,
+    Currency,
 }
 
 impl Tool {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Inspect,
         Self::Compare,
         Self::Waystone,
         Self::Filter,
         Self::Spirit,
         Self::Trade,
+        Self::Currency,
     ];
 
     pub fn title(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Tool {
             Self::Filter => "Loot Filter Trace",
             Self::Spirit => "Spirit Check",
             Self::Trade => "Trade Search",
+            Self::Currency => "Currency Converter",
         }
     }
 
@@ -58,6 +61,9 @@ impl Tool {
             Self::Spirit => {
                 "Find Spirit costs and skill requirements by weapon set.\r\n\r\nNeeds manually entered values for the selected set."
             }
+            Self::Currency => {
+                "Convert currency stacks with a saved manual quote or a completed GGG exchange hour for a specific league."
+            }
             Self::Trade => {
                 "Build a rare-item search from a copy or desired stats. Relax one affix at a time and review manually recorded comparables."
             }
@@ -72,6 +78,7 @@ impl Tool {
             Self::Filter => "loot visibility continue imports",
             Self::Spirit => "aura reservation skill support attributes",
             Self::Trade => "rare market listings comparable prices budget buy ssf",
+            Self::Currency => "exchange orbs rates stacks conversion",
         }
     }
 }
@@ -185,6 +192,7 @@ mod tests {
                 Tool::Inspect,
                 Tool::Filter,
                 Tool::Trade,
+                Tool::Currency,
             ],
         );
         assert_eq!(prefs.search("DPS swap"), [Tool::Compare]);

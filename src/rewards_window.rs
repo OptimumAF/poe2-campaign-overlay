@@ -67,6 +67,9 @@ use crate::{
     },
 };
 
+#[path = "currency_controls.rs"]
+mod currency_controls;
+use currency_controls::CurrencyControls;
 #[path = "filter_controls.rs"]
 mod filter_controls;
 use filter_controls::FilterControls;
@@ -255,6 +258,7 @@ enum Section {
     Timer,
     GuideUpdates,
     Profiles,
+    Currency,
 }
 
 impl Section {
@@ -266,6 +270,7 @@ impl Section {
             Self::Filter => Some(Tool::Filter),
             Self::Spirit => Some(Tool::Spirit),
             Self::Trade => Some(Tool::Trade),
+            Self::Currency => Some(Tool::Currency),
             _ => None,
         }
     }
@@ -275,7 +280,7 @@ impl Section {
     }
 
     fn has_tool_context(self) -> bool {
-        self.item_tool()
+        self.item_tool() && self != Self::Currency
     }
 
     fn has_campaign_details(self) -> bool {
@@ -301,6 +306,7 @@ impl From<Tool> for Section {
             Tool::Filter => Self::Filter,
             Tool::Spirit => Self::Spirit,
             Tool::Trade => Self::Trade,
+            Tool::Currency => Self::Currency,
         }
     }
 }
@@ -348,6 +354,7 @@ struct Dialog {
     campaign: BrowserControls,
     guide_updates: UpdateControls,
     profiles: ProfileControls,
+    currency: CurrencyControls,
     pace: PaceControls,
     timer: TimerControls,
     details_revealed: bool,
@@ -1499,6 +1506,7 @@ impl Dialog {
         let campaign = BrowserControls::new(window)?;
         let guide_updates = UpdateControls::new(window, progress_path.clone())?;
         let profiles = ProfileControls::new(window, progress_path.clone())?;
+        let currency = CurrencyControls::new(window, progress_path.clone())?;
         let pace = PaceControls::new(window)?;
         let timer = TimerControls::new(window, progress_path.clone())?;
         let mut dialog = Self {
@@ -1560,6 +1568,7 @@ impl Dialog {
             campaign,
             guide_updates,
             profiles,
+            currency,
             pace,
             timer,
             details_revealed: false,
@@ -1651,6 +1660,16 @@ impl Dialog {
                     (CHOICE_REASON, "Reason for the choice"),
                     (hub_controls::FIND_TOOL, "Find an item tool"),
                     (hub_controls::TOOL_LIST, "Item tools"),
+                    currency_controls::NAMES[0],
+                    currency_controls::NAMES[1],
+                    currency_controls::NAMES[2],
+                    currency_controls::NAMES[3],
+                    currency_controls::NAMES[4],
+                    currency_controls::NAMES[5],
+                    currency_controls::NAMES[6],
+                    currency_controls::NAMES[7],
+                    currency_controls::NAMES[8],
+                    currency_controls::NAMES[9],
                     (review_controls::NAME, "Character to review"),
                     (
                         review_controls::SOURCE,
@@ -1828,6 +1847,9 @@ impl Dialog {
             self.pace.status.clear();
             self.reload_appearance();
             self.request_tracking();
+        }
+        if page == Section::Currency {
+            self.currency.enter();
         }
         if page == Section::Profiles {
             self.profiles.enter();
@@ -2179,6 +2201,7 @@ impl Dialog {
             Section::Timer => self.timer.first(),
             Section::GuideUpdates => self.guide_updates.first(),
             Section::Profiles => self.profiles.first(),
+            Section::Currency => self.currency.first(),
         }
     }
 
@@ -2697,6 +2720,10 @@ impl Dialog {
                 "Campaign Pace",
                 "Compare character and area levels, with optional XP and pace guidance.",
             ),
+            Section::Currency => (
+                "Currency Converter",
+                "Convert a stack using your own quote or a completed PoE 2 exchange hour.",
+            ),
             Section::Profiles => (
                 "Campaign Profiles",
                 "Manage named runs and preview backups before restoring.",
@@ -2715,7 +2742,11 @@ impl Dialog {
             box_at(
                 222,
                 28,
-                if self.page.tool().is_some() { 467 } else { 817 },
+                if self.page.tool().is_some() && self.page.has_tool_context() {
+                    467
+                } else {
+                    817
+                },
                 64,
             ),
             title,
@@ -3132,6 +3163,9 @@ impl Dialog {
         if self.page == Section::Profiles {
             self.profiles.paint(dc);
         }
+        if self.page == Section::Currency {
+            self.currency.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
@@ -3176,6 +3210,10 @@ impl Dialog {
                     false,
                 )
             }
+            id if currency_controls::button_title(id).is_some() => (
+                currency_controls::button_title(id).unwrap_or_default(),
+                false,
+            ),
             id if ascendancy_controls::BUTTONS.contains(&id) => (self.ascendancy.title(id), false),
             route_controls::RESTORE => ("Restore deferred objectives", false),
             route_controls::REVEAL => ("Reveal details", false),
@@ -3297,6 +3335,7 @@ impl Dialog {
             RESET_HUD_POSITION,
         ]
         .contains(&(item.CtlID as u16))
+            || currency_controls::button_title(item.CtlID as u16).is_some()
             || gear_controls::button_title(item.CtlID as u16).is_some()
             || waystone_controls::button_title(item.CtlID as u16).is_some()
             || filter_controls::button_title(item.CtlID as u16).is_some()
@@ -3728,6 +3767,11 @@ impl Dialog {
             }
             return Some(());
         }
+        if self.page == Section::Currency {
+            self.currency.command(id, notification)?;
+            self.refresh_status(None);
+            return Some(());
+        }
         if self.page == Section::Profiles {
             self.profiles.command(self.window, id, notification)?;
             self.refresh_status(None);
@@ -3842,6 +3886,7 @@ impl Dialog {
             Tool::Filter => self.filter.pin_summary()?,
             Tool::Spirit => self.spirit.pin_summary()?,
             Tool::Trade => self.trade.pin_summary()?,
+            Tool::Currency => return None,
         };
         Pin::new(tool, &summary)
     }
@@ -3975,7 +4020,7 @@ impl Dialog {
             set_visible(handle, self.page == Section::Inspect);
         }
         for handle in self.tool_tabs {
-            set_visible(handle, self.page.item_tool());
+            set_visible(handle, self.page.has_tool_context());
         }
         self.compare.show(self.page == Section::Compare);
         self.waystone.show(self.page == Section::Waystone);
@@ -3990,9 +4035,10 @@ impl Dialog {
             self.page == Section::Trade,
             self.inspect.item.current().is_some(),
         );
+        self.currency.show(self.page == Section::Currency);
         self.hub.show(
             self.page == Section::Tools,
-            self.page.tool().is_some(),
+            self.page.tool().is_some() && self.page != Section::Currency,
             self.pin_for_page().is_some(),
             self.tool_source().is_some(),
         );
@@ -4143,6 +4189,13 @@ impl Dialog {
                 "The signed gap is character level minus area level.".into()
             } else {
                 self.pace.status.clone()
+            }
+        } else if self.page == Section::Currency {
+            if self.currency.status.is_empty() {
+                "Manual quotes work offline. Exchange requests start only when you load an hour."
+                    .into()
+            } else {
+                self.currency.status.clone()
             }
         } else if self.page == Section::Profiles {
             self.profiles.status.clone()
@@ -4324,6 +4377,11 @@ unsafe extern "system" fn window_proc(
                         }
                         Section::Town => dialog.request_tracking(),
                         Section::Campaign => dialog.request_campaign(),
+                        Section::Currency => {
+                            if dialog.currency.pulse() {
+                                dialog.refresh_status(None);
+                            }
+                        }
                         Section::GuideUpdates => {
                             if dialog.guide_updates.pulse() {
                                 dialog.refresh_status(None);
@@ -4576,6 +4634,7 @@ unsafe extern "system" fn window_proc(
                         21 => Section::Timer,
                         22 => Section::GuideUpdates,
                         23 => Section::Profiles,
+                        24 => Section::Currency,
                         _ => Section::Overlay,
                     });
                 }
@@ -6160,6 +6219,7 @@ mod tests {
                         Section::Timer,
                         Section::GuideUpdates,
                         Section::Profiles,
+                        Section::Currency,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {
