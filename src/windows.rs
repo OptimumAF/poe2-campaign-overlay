@@ -734,6 +734,27 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     }
                     Some(0)
                 }
+                log_setup::GUIDE_REQUEST if !app.preview => {
+                    let path = app
+                        .state_path
+                        .as_deref()
+                        .map(|path| paired_file(path, "rewards"));
+                    if rewards_window::is_active_settings_window(path.as_deref(), wp as HWND) {
+                        let live = app.last_detected_zone.is_some()
+                            && !app.log_is_old()
+                            && app.log_error.is_none()
+                            && game_window().is_some();
+                        let snapshot = app.tracker.campaign_snapshot(live);
+                        log_setup::reply_json(
+                            window,
+                            wp as HWND,
+                            log_setup::GUIDE_RESPONSE,
+                            &snapshot,
+                            log_setup::GUIDE_LIMIT,
+                        );
+                    }
+                    Some(0)
+                }
                 log_setup::TRACKING_REQUEST | log_setup::TRACKING_CONTROL if !app.preview => {
                     let path = app
                         .state_path

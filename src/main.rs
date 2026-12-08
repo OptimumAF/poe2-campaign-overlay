@@ -5,6 +5,7 @@ mod boss_prep;
 mod build;
 #[cfg(windows)]
 mod build_screen;
+mod campaign_browser;
 mod campaign_edition;
 #[cfg(windows)]
 mod character_review;

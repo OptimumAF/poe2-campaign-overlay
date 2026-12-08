@@ -11,6 +11,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | Feature | What you can do |
 | --- | --- |
 | Campaign guide | Follow zones from the game log, browse with **[** and **]**, and see the next objective in compact mode. Unlock the overlay to hover over recommendations for context. Pin a step before a detour, use **Resume route** to return, and pick up where you left off when switching characters. |
+| Campaign Guide | Search zones, quest items, NPCs, and rewards offline. Return to the current or pinned objective and reopen the character's session recap. [Campaign Guide](docs/campaign-guide.md) |
 | Landmark hints | Reveal terrain cues on four Early Access campaign objectives, with backtracking help if the layout differs or you take a listed wrong exit. [Covered zones](docs/landmarks.md) |
 | Boss preparation | Reveal combat cues and retry tips for the first three Early Access act finales, including during a town break. [Encounters and sources](docs/boss-preparation.md) |
 | Ascendancy Trials | Plan Sekhemas or Chaos, save your token and retry status, and record claimed points per character. [Ascendancy guide](docs/ascendancy-trials.md) |

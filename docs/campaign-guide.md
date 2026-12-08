@@ -1,0 +1,7 @@
+# Campaign Guide
+
+Open **Settings → Campaign Guide** while following the campaign or from the Overlay Settings shortcut with the game closed. Choose an act to browse its zones, or type part of a quest, area, item, NPC, or reward name. Use Tab to reach the results list and the arrow keys to preview a result. For example, **Final Letter**, **Shambrin**, and **Tradition's Toll** all find the Deshar reward entry. It shows where to collect the letter, where to deliver it, and how to use the book. [Final Letter quest reference](https://www.poe2wiki.net/wiki/Final_Letter)
+
+**Current objective** returns you to the live objective, the saved objective when offline, or the pinned route or reward cleanup trip. **Session recap** reopens the last confirmed objective, next destination, and pending town errand after the HUD notice expires. The character and campaign appear above the search box. Browse for another saved character by selecting them in Permanent Rewards and opening Campaign Guide with the overlay closed.
+
+The index uses the active route and character's preset, including deferred objectives. In Spoiler light, the current objective stays masked and search opens after you choose **Reveal guide details**. **Hide guide details** restores the mask. The reveal expires when you leave the page or the active character or route changes. Browsing is read-only. The offline view uses the bundled guide for the saved edition and the local progress files.

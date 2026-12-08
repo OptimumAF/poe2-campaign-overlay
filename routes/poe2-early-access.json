@@ -421,6 +421,12 @@
               "name": "PoE2 Forge",
               "url": "https://www.poe2forge.com/guides/path-of-exile-2-count-geonor/"
             }
+          },
+          "lookup": {
+            "quest": "The Mad Wolf of Ogham",
+            "aliases": [
+              "Putrid Wolf"
+            ]
           }
         },
         {
@@ -569,7 +575,14 @@
         {
           "id": "balbalas-barya",
           "text": "For early Ascendancy, follow the parchment markers to Balbala and take her Barya.",
-          "category": "trial"
+          "category": "trial",
+          "lookup": {
+            "quest": "Ascent to Power",
+            "aliases": [
+              "Balbala's Barya",
+              "Djinn Barya"
+            ]
+          }
         }
       ]
     },
@@ -785,7 +798,21 @@
           "text": "Use Shambrin's passive-point book after turning in the letter.",
           "reward_id": "final-letter",
           "optional": true,
-          "after": "hand-in-final-letter"
+          "after": "hand-in-final-letter",
+          "lookup": {
+            "quest": "Tradition's Toll",
+            "aliases": [
+              "Final Letter",
+              "Book of Specialisation",
+              "Book of Specialization",
+              "2 weapon set passive skill points"
+            ],
+            "related": [
+              "deshar-final-letter",
+              "hand-in-final-letter",
+              "deshar-optional-reward"
+            ]
+          }
         }
       ],
       "reward": {
@@ -1287,6 +1314,12 @@
               "name": "PoE2 Forge",
               "url": "https://www.poe2forge.com/guides/path-of-exile-2-doryani/"
             }
+          },
+          "lookup": {
+            "quest": "Legacy of the Vaal",
+            "aliases": [
+              "Doryani's Triumph"
+            ]
           }
         }
       ]

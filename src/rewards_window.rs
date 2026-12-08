@@ -90,6 +90,9 @@ use spirit_controls::SpiritControls;
 #[path = "trade_controls.rs"]
 mod trade_controls;
 use trade_controls::TradeControls;
+#[path = "campaign_controls.rs"]
+mod campaign_controls;
+use campaign_controls::BrowserControls;
 #[path = "ascendancy_controls.rs"]
 mod ascendancy_controls;
 use ascendancy_controls::AscendancyControls;
@@ -197,14 +200,16 @@ const RESET_HUD_POSITION: u16 = 218;
 const SETTINGS_CANVAS: (i32, i32) = (850, 650);
 const ROUTE_NAV: u16 = 741;
 const ASCENDANCY_NAV: u16 = 746;
-const NAVIGATION: [(u16, &str, i32); 12] = [
-    (REWARDS_NAV, "Permanent Rewards", 116),
-    (ASCENDANCY_NAV, "Ascendancy Trials", 145),
-    (QUEST_NAV, "Quest Choices", 174),
-    (EDITION_NAV, "Campaign Edition", 203),
-    (PROGRESS_NAV, "Saved Progress", 232),
-    (TOWN_NAV, "Town Errands", 261),
-    (ROUTE_NAV, "Route Preferences", 290),
+const CAMPAIGN_NAV: u16 = 755;
+const NAVIGATION: [(u16, &str, i32); 13] = [
+    (CAMPAIGN_NAV, "Campaign Guide", 112),
+    (REWARDS_NAV, "Permanent Rewards", 138),
+    (ASCENDANCY_NAV, "Ascendancy Trials", 164),
+    (QUEST_NAV, "Quest Choices", 190),
+    (EDITION_NAV, "Campaign Edition", 216),
+    (PROGRESS_NAV, "Saved Progress", 242),
+    (TOWN_NAV, "Town Errands", 268),
+    (ROUTE_NAV, "Route Preferences", 294),
     (BUILD_NAV, "Build Guidance", 350),
     (REVIEW_NAV, "Character Review", 384),
     (INSPECT_NAV, "Item Tools", 448),
@@ -233,6 +238,7 @@ enum Section {
     Cleanup,
     Route,
     Ascendancy,
+    Campaign,
 }
 
 impl Section {
@@ -323,6 +329,7 @@ struct Dialog {
     cleanup: RefCell<CleanupControls>,
     route: RouteControls,
     ascendancy: AscendancyControls,
+    campaign: BrowserControls,
     details_revealed: bool,
     open_cleanup: HWND,
     quest_fields: [HWND; 4],
@@ -1060,7 +1067,7 @@ impl Dialog {
                 window,
                 w!("BUTTON"),
                 title,
-                (16, top, 158, if top < 320 { 27 } else { 31 }),
+                (16, top, 158, if top < 320 { 25 } else { 31 }),
                 id,
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )?;
@@ -1446,6 +1453,7 @@ impl Dialog {
         unsafe { SendMessageW(slider, TBM_SETRANGEMAX, 1, 100) };
         let route = RouteControls::new(window, progress_path.clone(), preview)?;
         let ascendancy = AscendancyControls::new(window, progress_path.clone())?;
+        let campaign = BrowserControls::new(window)?;
         let mut dialog = Self {
             window,
             checklist,
@@ -1502,6 +1510,7 @@ impl Dialog {
             cleanup,
             route,
             ascendancy,
+            campaign,
             details_revealed: false,
             open_cleanup,
             quest_fields: [quest, reward_choice, reason, save_choice],
@@ -1528,6 +1537,16 @@ impl Dialog {
                     (ascendancy_controls::TRIAL, "Campaign trial"),
                     (ascendancy_controls::REPORT, "Trial status and next step"),
                     (ascendancy_controls::TOTAL, "Ascendancy point total"),
+                    (campaign_controls::QUERY, "Search the campaign"),
+                    (campaign_controls::ACT, "Filter results by act"),
+                    (
+                        campaign_controls::RESULTS,
+                        "Campaign search results or zone index",
+                    ),
+                    (
+                        campaign_controls::DETAIL,
+                        "Campaign objective, recap or search result details",
+                    ),
                     (cleanup_controls::ACT, "Filter by campaign act"),
                     (cleanup_controls::BENEFIT, "Filter by benefit"),
                     (cleanup_controls::TRIP, "Unconfirmed rewards or saved trip"),
@@ -1724,6 +1743,19 @@ impl Dialog {
         } else if page == Section::Choices {
             self.reload_quest_choices();
         }
+        if page == Section::Campaign {
+            let name = self.route_character();
+            let preview = self
+                .preview
+                .then(crate::route_preferences::preview_source)
+                .flatten();
+            let path = self
+                .progress_path
+                .as_deref()
+                .or_else(|| preview.as_ref().map(|(path, _)| path.as_path()));
+            self.campaign.enter(path, name.as_deref());
+            self.request_campaign();
+        }
         if page == Section::Progress {
             self.update_progress_report();
         }
@@ -1748,6 +1780,27 @@ impl Dialog {
         let first = self.focus_field();
         if unsafe { IsWindowVisible(self.window) } != 0 {
             unsafe { SetFocus(first) };
+        }
+    }
+
+    fn request_campaign(&mut self) {
+        let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+        if self.preview || overlay.is_null() {
+            if self.campaign.using_overlay {
+                let name = self.route_character();
+                self.campaign
+                    .load_saved(self.progress_path.as_deref(), name.as_deref());
+                self.refresh(None);
+            }
+        } else {
+            unsafe {
+                PostMessageW(
+                    overlay,
+                    crate::log_setup::GUIDE_REQUEST,
+                    self.window as usize,
+                    0,
+                )
+            };
         }
     }
 
@@ -1797,7 +1850,7 @@ impl Dialog {
         }
     }
 
-    fn sync_route_options(&mut self) -> bool {
+    fn route_character(&self) -> Option<String> {
         let configured = self
             .progress_path
             .as_deref()
@@ -1809,16 +1862,16 @@ impl Dialog {
             .preview
             .then(crate::route_preferences::preview_source)
             .flatten();
-        let name = self
-            .checklist
+        self.checklist
             .active_name()
-            .or_else(|| {
-                configured
-                    .as_ref()
-                    .map(|selection| selection.character.as_str())
-            })
-            .or_else(|| preview_source.as_ref().map(|(_, actor)| actor.as_str()))
-            .unwrap_or("");
+            .map(str::to_owned)
+            .or_else(|| configured.map(|selection| selection.character))
+            .or_else(|| preview_source.map(|(_, actor)| actor))
+    }
+
+    fn sync_route_options(&mut self) -> bool {
+        let name = self.route_character();
+        let name = name.as_deref().unwrap_or_default();
         let route_changed = self.route.sync(name);
         if route_changed {
             self.details_revealed = false;
@@ -2026,6 +2079,7 @@ impl Dialog {
                 .first(self.checklist.active_name().is_some()),
             Section::Route => self.route.preset,
             Section::Ascendancy => self.ascendancy.first(self.selector),
+            Section::Campaign => self.campaign.first(),
         }
     }
 
@@ -2536,6 +2590,10 @@ impl Dialog {
                 "Ascendancy Trials",
                 "Plan a campaign trial and record points after the altar grants them.",
             ),
+            Section::Campaign => (
+                "Campaign Guide",
+                "Find a zone, quest, NPC, item or reward in the active route.",
+            ),
         };
         draw_text(
             dc,
@@ -2944,6 +3002,9 @@ impl Dialog {
         if self.page == Section::Town {
             self.town.paint(dc);
         }
+        if self.page == Section::Campaign {
+            self.campaign.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
@@ -2957,6 +3018,10 @@ impl Dialog {
             TOWN_NAV => ("Town Errands", self.page == Section::Town),
             ROUTE_NAV => ("Route Preferences", self.page == Section::Route),
             ASCENDANCY_NAV => ("Ascendancy Trials", self.page == Section::Ascendancy),
+            CAMPAIGN_NAV => ("Campaign Guide", self.page == Section::Campaign),
+            campaign_controls::CURRENT => ("Current objective", false),
+            campaign_controls::RECAP => ("Session recap", false),
+            campaign_controls::REVEAL => (self.campaign.reveal_title(), false),
             id if ascendancy_controls::BUTTONS.contains(&id) => (self.ascendancy.title(id), false),
             route_controls::RESTORE => ("Restore deferred objectives", false),
             route_controls::REVEAL => ("Reveal details", false),
@@ -3041,6 +3106,9 @@ impl Dialog {
             EDITION_DISCARD,
             route_controls::RESTORE,
             route_controls::REVEAL,
+            campaign_controls::CURRENT,
+            campaign_controls::RECAP,
+            campaign_controls::REVEAL,
             CRAFT_PREVIEW,
             CRAFT_SAVE,
             INSPECT_PASTE,
@@ -3213,6 +3281,7 @@ impl Dialog {
                 TOWN_NAV => Some(Section::Town),
                 ROUTE_NAV => Some(Section::Route),
                 ASCENDANCY_NAV => Some(Section::Ascendancy),
+                CAMPAIGN_NAV => Some(Section::Campaign),
                 _ => None,
             };
             if let Some(page) = page {
@@ -3427,6 +3496,11 @@ impl Dialog {
             }
             return Some(());
         }
+        if self.page == Section::Campaign {
+            self.campaign.command(id, notification)?;
+            self.refresh_status(None);
+            return Some(());
+        }
         if self.page == Section::Ascendancy {
             self.ascendancy.command(id, notification)?;
             self.refresh(None);
@@ -3609,6 +3683,7 @@ impl Dialog {
         }
         self.ascendancy
             .show(self.page == Section::Ascendancy && !gated);
+        self.campaign.show(self.page == Section::Campaign);
         set_visible(self.open_cleanup, rewards_visible);
         {
             let mut cleanup = self.cleanup.borrow_mut();
@@ -3793,6 +3868,8 @@ impl Dialog {
             } else {
                 self.route.status.clone()
             }
+        } else if self.page == Section::Campaign {
+            self.campaign.status().to_owned()
         } else if self.page == Section::Ascendancy {
             error.map_or_else(
                 || self.ascendancy.status().to_owned(),
@@ -3958,6 +4035,7 @@ unsafe extern "system" fn window_proc(
                             dialog.request_tracking();
                         }
                         Section::Town => dialog.request_tracking(),
+                        Section::Campaign => dialog.request_campaign(),
                         Section::Review => {
                             dialog.request_tracking();
                             dialog.review.tick();
@@ -4053,6 +4131,33 @@ unsafe extern "system" fn window_proc(
         }
         WM_COPYDATA if lp != 0 => {
             let data = unsafe { &*(lp as *const COPYDATASTRUCT) };
+            if data.dwData == crate::log_setup::GUIDE_RESPONSE {
+                let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+                if overlay.is_null()
+                    || wp != overlay as usize
+                    || data.lpData.is_null()
+                    || !(1..=crate::log_setup::GUIDE_LIMIT).contains(&(data.cbData as usize))
+                {
+                    return 0;
+                }
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize)
+                };
+                let Ok(snapshot) = serde_json::from_slice(bytes) else {
+                    return 0;
+                };
+                return DIALOG.with(|slot| {
+                    if let Ok(mut slot) = slot.try_borrow_mut()
+                        && let Some(dialog) = slot.as_mut()
+                        && dialog.page == Section::Campaign
+                    {
+                        dialog.campaign.sync_live(snapshot);
+                        dialog.refresh(None);
+                        return 1;
+                    }
+                    0
+                });
+            }
             if data.dwData == TRACKING_RESPONSE {
                 let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
                 if overlay.is_null()
@@ -4160,6 +4265,7 @@ unsafe extern "system" fn window_proc(
                         16 => Section::Cleanup,
                         17 => Section::Route,
                         18 => Section::Ascendancy,
+                        19 => Section::Campaign,
                         _ => Section::Overlay,
                     });
                 }
@@ -4364,6 +4470,7 @@ mod tests {
             "route-preferences",
             "ascendancy",
             "restore-ascendancy",
+            "campaign-browser",
         ] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
@@ -5620,6 +5727,72 @@ mod tests {
                     Some(2)
                 );
             }
+            "campaign-browser" => {
+                use campaign_controls::{CURRENT, DETAIL, QUERY, RECAP, RESULTS, REVEAL};
+                let progress_path = path.with_file_name("progress.json");
+                let mut progress = Progress::current();
+                let state =
+                    progress.route_state_mut(&crate::guide_progress::RouteIdentity::bundled());
+                state.area = "deshar".into();
+                state
+                    .completed
+                    .entry("fixture_browser".into())
+                    .or_default()
+                    .insert("deshar-final-letter".into());
+                state.sessions.insert(
+                    "fixture_browser".into(),
+                    crate::guide_progress::SessionProgress {
+                        area: "deshar".into(),
+                        recent: vec!["deshar-final-letter".into()],
+                        ..Default::default()
+                    },
+                );
+                storage::write(&progress_path, &progress)?;
+                let saved = fs::read(&progress_path)?;
+                window.choose("Fixture_Browser");
+                window.click(CAMPAIGN_NAV);
+                assert!(
+                    window_text(window.item(DETAIL)).contains("Saved objective · Act 2 · Deshar")
+                );
+                for query in ["Final Letter", "Shambrin", "Tradition's Toll"] {
+                    label(window.item(QUERY), query);
+                    assert!(
+                        window_text(window.item(DETAIL)).contains("Shambrin at the Ardura Caravan")
+                    );
+                }
+                window.click(RECAP);
+                let summary = window_text(window.item(DETAIL));
+                assert!(summary.contains("Last confirmed"));
+                assert!(summary.contains("Next destination · Ardura Caravan"));
+                assert!(
+                    summary.contains("Pending town errand · Give the Final Letter to Shambrin")
+                );
+                window.click(CURRENT);
+                assert!(
+                    window_text(window.item(DETAIL)).contains("Saved objective · Act 2 · Deshar")
+                );
+                assert_eq!(fs::read(&progress_path)?, saved);
+
+                crate::route_preferences::Profiles::edit(
+                    &progress_path,
+                    "Fixture_Browser",
+                    |options| {
+                        options.spoiler_light = true;
+                    },
+                )?;
+                window.click(REWARDS_NAV);
+                window.click(CAMPAIGN_NAV);
+                assert_eq!(
+                    unsafe { SendMessageW(window.item(RESULTS), LB_GETCOUNT, 0, 0) },
+                    0
+                );
+                window.click(REVEAL);
+                label(window.item(QUERY), "Final Letter");
+                assert_ne!(
+                    unsafe { SendMessageW(window.item(RESULTS), LB_GETCOUNT, 0, 0) },
+                    0
+                );
+            }
             "layout" => {
                 let _dpi = PerMonitorDpi::enter();
                 for (dpi, left) in [(96, 0), (144, 0), (192, -1080)] {
@@ -5652,6 +5825,7 @@ mod tests {
                         Section::Cleanup,
                         Section::Route,
                         Section::Ascendancy,
+                        Section::Campaign,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

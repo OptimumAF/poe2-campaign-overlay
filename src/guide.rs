@@ -4,10 +4,13 @@ use std::{
     path::Path,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     boss_prep,
+    campaign_browser::{
+        Current as BrowserCurrent, Entry as BrowserEntry, Lookup, Snapshot as BrowserSnapshot,
+    },
     campaign_edition::{Edition, Start},
     client_log::{Event, RewardSession, Update},
     guide_progress::{
@@ -71,6 +74,7 @@ pub struct ObjectiveRules {
     league: Option<Box<LeagueEncounter>>,
     landmark: Option<Box<Landmark>>,
     boss_prep: Option<Box<boss_prep::Card>>,
+    lookup: Option<Box<Lookup>>,
 }
 
 #[derive(Deserialize, Eq, PartialEq)]
@@ -559,6 +563,16 @@ impl Guide {
                         )));
                     }
                 }
+                if let Some(lookup) = &rules.lookup
+                    && (!lookup.valid()
+                        || lookup.related.iter().any(|id| {
+                            self.objective(id)
+                                .and_then(Step::rules)
+                                .is_none_or(|related| related.lookup.is_some())
+                        }))
+                {
+                    return Err(io::Error::other(format!("Invalid lookup for {}", rules.id)));
+                }
                 if let Some(card) = &rules.boss_prep
                     && (!card.valid() || rules.enter.is_some() || rules.reward_id.is_some())
                 {
@@ -685,7 +699,7 @@ fn legacy_identity(source: &str) -> io::Result<RouteIdentity> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Resume {
     pub character: String,
     pub last: Option<String>,
@@ -817,7 +831,11 @@ impl Tracker {
     }
 
     pub fn spoiler_hint(&self, index: usize) -> &'static str {
-        let step = self.guide.pages[self.page].objective(index);
+        self.spoiler_hint_on(&self.guide.pages[self.page], index)
+    }
+
+    fn spoiler_hint_on(&self, page: &Page, index: usize) -> &'static str {
+        let step = page.objective(index);
         if step
             .and_then(Step::rules)
             .is_some_and(|rules| rules.town_errand)
@@ -825,7 +843,7 @@ impl Tracker {
             "Speak to the marked NPC in town."
         } else if step.is_some_and(|step| !self.guide.story_objectives.contains(step.id())) {
             "Look for the optional objective in this area."
-        } else if self.objective_destination(index).is_some() {
+        } else if self.destination_on(page, index).is_some() {
             "Follow the story marker toward the next area."
         } else {
             "Complete the marked story objective."
@@ -1649,7 +1667,10 @@ impl Tracker {
         )
     }
     pub fn objectives(&self) -> impl Iterator<Item = VisibleObjective<'_>> {
-        let page = &self.guide.pages[self.page];
+        self.objectives_on(&self.guide.pages[self.page])
+    }
+
+    fn objectives_on<'a>(&'a self, page: &'a Page) -> impl Iterator<Item = VisibleObjective<'a>> {
         page.objectives()
             .enumerate()
             .filter(move |(_, step)| !self.holding_edition_destination() && self.step_visible(step))
@@ -1669,9 +1690,218 @@ impl Tracker {
     }
 
     pub fn next_objective(&self) -> Option<VisibleObjective<'_>> {
-        self.objectives()
+        self.next_objective_on(&self.guide.pages[self.page])
+    }
+
+    fn next_objective_on<'a>(&'a self, page: &'a Page) -> Option<VisibleObjective<'a>> {
+        self.objectives_on(page)
             .filter(|objective| !objective.checked)
             .min_by_key(|objective| objective.optional)
+    }
+
+    pub fn campaign_snapshot(&self, live: bool) -> BrowserSnapshot {
+        let character = self.session_character().map(str::to_owned);
+        BrowserSnapshot {
+            edition: self.guide.identity().edition.clone(),
+            version: self.guide.version.clone(),
+            spoiler_light: self.route_options.spoiler_light,
+            current: self.browser_current(live),
+            resume: character.as_deref().and_then(|name| self.resume_for(name)),
+            character,
+            entries: self.browser_entries(),
+        }
+    }
+
+    fn browser_current(&self, live: bool) -> BrowserCurrent {
+        let route_page = self
+            .sessions
+            .get(self.route_profile())
+            .and_then(|session| self.guide.page_with_id(&session.area));
+        let live_page = live
+            .then_some(self.zone.as_deref())
+            .flatten()
+            .and_then(|area| self.guide.find(area))
+            .map(|index| &self.guide.pages[index]);
+        let (page, mode) = if let Some(index) = self.detour_page() {
+            (&self.guide.pages[index], "Pinned route")
+        } else if let Some(page) = self.route_return_page() {
+            (page, "Return to objective")
+        } else if let Some(page) = live_page {
+            (page, "Live objective")
+        } else if let Some(page) = route_page {
+            (page, "Saved objective")
+        } else {
+            (&self.guide.pages[self.page], "Guide page")
+        };
+        if let Some((_, _, reward)) = self.cleanup_stop() {
+            let directions = crate::reward_cleanup::directions(reward.id);
+            let area = directions
+                .as_ref()
+                .map_or(reward.source, |directions| directions.area);
+            let task = directions
+                .as_ref()
+                .map_or(reward.effect, |directions| directions.claim);
+            return BrowserCurrent {
+                act: reward_catalog::GROUPS
+                    .iter()
+                    .take(4)
+                    .position(|(_, rewards)| {
+                        rewards.iter().any(|candidate| candidate.id == reward.id)
+                    })
+                    .map_or(0, |index| (index + 1) as u8),
+                area: area.to_owned(),
+                mode: "Pinned reward cleanup".into(),
+                task: task.to_owned(),
+                masked_task: "Follow the saved reward cleanup trip.".into(),
+                destination: directions.map(|directions| directions.waypoint.to_owned()),
+            };
+        }
+        let next = self.next_objective_on(page);
+        let destination = next
+            .as_ref()
+            .and_then(|step| self.destination_on(page, step.index))
+            .or_else(|| {
+                next.as_ref()
+                    .is_none_or(|step| step.optional)
+                    .then(|| self.completed_destination_on(page))
+                    .flatten()
+            });
+        let pause = self
+            .holding_edition_destination()
+            .then(|| self.campaign_notice())
+            .flatten();
+        let task = pause
+            .or_else(|| next.as_ref().map(|step| step.text))
+            .unwrap_or_else(|| {
+                if destination.is_some() {
+                    "Continue to the next area."
+                } else {
+                    "No pending objectives on this page."
+                }
+            });
+        let masked_task = if pause.is_some() {
+            "Check the next story step in game."
+        } else {
+            next.as_ref()
+                .map_or(task, |step| self.spoiler_hint_on(page, step.index))
+        };
+        BrowserCurrent {
+            act: page.act,
+            area: page.title.clone(),
+            mode: mode.into(),
+            task: task.to_owned(),
+            masked_task: masked_task.to_owned(),
+            destination: destination.map(str::to_owned),
+        }
+    }
+
+    fn browser_entries(&self) -> Vec<BrowserEntry> {
+        let related: BTreeSet<&str> = self
+            .guide
+            .pages
+            .iter()
+            .flat_map(Page::objectives)
+            .filter(|step| self.route_objectives.contains(step.id()))
+            .filter_map(|step| step.rules()?.lookup.as_deref())
+            .flat_map(|lookup| lookup.related.iter().map(String::as_str))
+            .collect();
+        let mut entries = Vec::new();
+        for page in &self.guide.pages {
+            let eligible: Vec<_> = page
+                .objectives()
+                .filter(|step| self.route_objectives.contains(step.id()))
+                .collect();
+            if eligible.is_empty()
+                && page
+                    .category
+                    .is_some_and(|category| !category.in_preset(self.route_options.preset))
+            {
+                continue;
+            }
+            let page_details = eligible
+                .iter()
+                .map(|step| format!("{} · {}", self.browser_step_state(step), step.text()))
+                .collect::<Vec<_>>();
+            entries.push(BrowserEntry {
+                key: page.id.clone(),
+                act: page.act,
+                area: page.title.clone(),
+                title: page.title.clone(),
+                zone: true,
+                terms: page.areas.join(" "),
+                detail: if page_details.is_empty() {
+                    "No objectives for the current route preset.".into()
+                } else {
+                    page_details.join("\r\n\r\n")
+                },
+            });
+            for step in eligible
+                .into_iter()
+                .filter(|step| !related.contains(step.id()))
+            {
+                let Some(rules) = step.rules() else { continue };
+                let reward = rules.reward_id.as_deref().and_then(reward_catalog::by_id);
+                let title = rules
+                    .lookup
+                    .as_deref()
+                    .map(|lookup| lookup.quest.as_str())
+                    .or_else(|| reward.map(|reward| reward.effect))
+                    .unwrap_or_else(|| step.text());
+                let contacts = rules.town_contact.as_deref().unwrap_or("");
+                let mut terms = format!("{} {contacts}", step.text());
+                let mut detail =
+                    format!("{}\r\n\r\n{}", self.browser_step_state(step), step.text());
+                if let Some(reward) = reward {
+                    terms.push_str(&format!(" {} {}", reward.source, reward.effect));
+                    if let Some(directions) = (self.guide.route.family == "poe2")
+                        .then(|| crate::reward_cleanup::directions(reward.id))
+                        .flatten()
+                    {
+                        terms.push_str(&format!(" {}", directions.claim));
+                        detail = format!(
+                            "{}\r\n\r\nClaim · {}\r\n\r\nReward · {}",
+                            self.browser_step_state(step),
+                            directions.claim,
+                            reward.effect
+                        );
+                    }
+                }
+                if let Some(lookup) = &rules.lookup {
+                    for term in &lookup.aliases {
+                        terms.push(' ');
+                        terms.push_str(term);
+                    }
+                    for related in &lookup.related {
+                        if self.route_objectives.contains(related)
+                            && let Some(related) = self.guide.objective(related)
+                        {
+                            terms.push(' ');
+                            terms.push_str(related.text());
+                        }
+                    }
+                }
+                entries.push(BrowserEntry {
+                    key: rules.id.clone(),
+                    act: page.act,
+                    area: page.title.clone(),
+                    title: title.to_owned(),
+                    zone: false,
+                    terms,
+                    detail,
+                });
+            }
+        }
+        entries
+    }
+
+    fn browser_step_state(&self, step: &Step) -> &'static str {
+        if self.completed_key(step.id()) {
+            "Confirmed"
+        } else if !self.step_visible(step) {
+            "Earlier steps pending"
+        } else {
+            "Unconfirmed"
+        }
     }
 
     pub fn landmark(&self) -> Option<LandmarkContext<'_>> {
@@ -3181,6 +3411,117 @@ mod tests {
         assert_eq!(tracker.page, pinned);
         assert!(!tracker.follow);
         assert!(tracker.detour_status().is_none());
+    }
+
+    #[test]
+    fn campaign_search_preserves_the_live_route_and_reopens_session_summary() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![
+                Event::Character("Fixture_Ranger".into(), 25),
+                Event::Area(crate::client_log::Area {
+                    id: "G2_8".into(),
+                    level: 26,
+                }),
+            ],
+        });
+        assert!(tracker.toggle_objective(0));
+        tracker.pin_step();
+        tracker.on_zone(Some("G2_town".into()));
+        let page = tracker.page;
+        let zone = tracker.zone.clone();
+        let progress = serde_json::to_vec(&tracker.progress()).unwrap();
+
+        let snapshot = tracker.campaign_snapshot(true);
+        assert_eq!(snapshot.character.as_deref(), Some("Fixture_Ranger"));
+        assert_eq!(snapshot.current.area, "Deshar");
+        assert_eq!(snapshot.current.mode, "Pinned route");
+        for query in [
+            "Final Letter",
+            "Shambr",
+            "weapon set passive",
+            "2 weapon set passive",
+            "tradition’s toll",
+        ] {
+            let entry = snapshot
+                .search(query, Some(2), false)
+                .into_iter()
+                .map(|index| &snapshot.entries[index])
+                .find(|entry| entry.key == "use-shambrins-book")
+                .unwrap();
+            assert_eq!(entry.title, "Tradition's Toll");
+            assert_eq!(entry.area, "Deshar");
+            assert!(entry.detail.contains("Shambrin at the Ardura Caravan"));
+            assert!(entry.detail.contains("Use the Book of Specialisation"));
+        }
+        assert!(snapshot.search("Final Letter", Some(1), false).is_empty());
+        assert!(
+            snapshot
+                .search("the_unfindable_fixture_phrase", None, false)
+                .is_empty()
+        );
+        assert!(
+            snapshot
+                .search("", Some(2), false)
+                .iter()
+                .all(|&i| snapshot.entries[i].zone)
+        );
+        assert_eq!(tracker.page, page);
+        assert_eq!(tracker.zone, zone);
+        assert_eq!(serde_json::to_vec(&tracker.progress()).unwrap(), progress);
+
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![
+                Event::Login,
+                Event::Character("Fixture_Monk".into(), 20),
+                Event::Login,
+                Event::Character("Fixture_Ranger".into(), 25),
+                Event::Area(crate::client_log::Area {
+                    id: "G2_8".into(),
+                    level: 26,
+                }),
+            ],
+        });
+        // The persistent view recomputes the same information after the HUD consumes its notice.
+        tracker.take_resume();
+        assert!(tracker.take_resume().is_none());
+        let resume = tracker.campaign_snapshot(true).resume.unwrap();
+        assert!(resume.last.unwrap().contains("collect the Final Letter"));
+        assert_eq!(resume.next.as_deref(), Some("Ardura Caravan"));
+        assert!(resume.errand.unwrap().contains("Shambrin"));
+    }
+
+    #[test]
+    fn campaign_search_respects_the_route_preset_and_spoiler_scope() {
+        let mut tracker = Tracker::new(Guide::bundled(Edition::FullRelease).unwrap(), None);
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        tracker.sync_route_profiles(
+            serde_json::from_value(json!({
+                "fixture_ranger": {"preset":"story", "spoiler_light":true}
+            }))
+            .unwrap(),
+        );
+        let story = tracker.campaign_snapshot(false);
+        assert_eq!(story.edition, "full-release");
+        assert!(story.search("Tavakai", None, false).is_empty());
+        assert!(!story.search("Tavakai", None, true).is_empty());
+        assert!(story.search("Final Letter", None, true).is_empty());
+
+        tracker.sync_route_profiles(
+            serde_json::from_value(json!({
+                "fixture_ranger": {"preset":"power", "deferred":["use-shambrins-book"]}
+            }))
+            .unwrap(),
+        );
+        let deferred = tracker.campaign_snapshot(false);
+        assert!(
+            !deferred
+                .entries
+                .iter()
+                .any(|entry| entry.key == "use-shambrins-book")
+        );
     }
 
     #[test]

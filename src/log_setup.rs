@@ -47,6 +47,9 @@ pub const ACTION: u32 = WM_APP + 4;
 pub const TRACKING_REQUEST: u32 = WM_APP + 5;
 pub const TRACKING_CONTROL: u32 = WM_APP + 6;
 pub const TRACKING_RESPONSE: usize = 0x4361_5400;
+pub const GUIDE_REQUEST: u32 = WM_APP + 9;
+pub const GUIDE_RESPONSE: usize = 0x4361_5401;
+pub const GUIDE_LIMIT: usize = 1024 * 1024;
 pub const RESUME_FOLLOWING: LPARAM = 1;
 pub const LOCK_OBJECTIVES: LPARAM = 2;
 pub const UNLOCK_OBJECTIVES: LPARAM = 3;
@@ -351,24 +354,30 @@ pub struct TrackingStatus {
 
 impl TrackingStatus {
     pub fn reply(&self, sender: HWND, target: HWND) {
-        // Bound the wait when a separate settings process is busy.
-        if let Ok(bytes) = serde_json::to_vec(self) {
-            let data = COPYDATASTRUCT {
-                dwData: TRACKING_RESPONSE,
-                cbData: bytes.len() as u32,
-                lpData: bytes.as_ptr().cast_mut().cast(),
-            };
-            unsafe {
-                SendMessageTimeoutW(
-                    target,
-                    WM_COPYDATA,
-                    sender as usize,
-                    (&data as *const COPYDATASTRUCT) as LPARAM,
-                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                    150,
-                    null_mut(),
-                );
-            }
+        reply_json(sender, target, TRACKING_RESPONSE, self, 128 * 1024);
+    }
+}
+
+pub fn reply_json(sender: HWND, target: HWND, kind: usize, payload: &impl Serialize, limit: usize) {
+    // Bound the payload and wait when a separate settings process is busy.
+    if let Ok(bytes) = serde_json::to_vec(payload)
+        && bytes.len() <= limit
+    {
+        let data = COPYDATASTRUCT {
+            dwData: kind,
+            cbData: bytes.len() as u32,
+            lpData: bytes.as_ptr().cast_mut().cast(),
+        };
+        unsafe {
+            SendMessageTimeoutW(
+                target,
+                WM_COPYDATA,
+                sender as usize,
+                (&data as *const COPYDATASTRUCT) as LPARAM,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                150,
+                null_mut(),
+            );
         }
     }
 }

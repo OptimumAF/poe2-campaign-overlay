@@ -30,6 +30,8 @@ Only list `wrong_exits` that are known connections and that players might reason
 
 Add an optional `boss_prep` object to a manual boss objective. Include `encounter`, the reviewed numeric `patch`, a recognizable `cue`, an actionable `response`, a `retry` tip and a `source` with a publisher `name` and HTTPS `url`. Use `prep` for optional build or gear advice. Keep each instruction within 140 characters and give players a visual cue where possible. The card applies only on a matching Early Access route and starts collapsed. Keep boss completion and rewards as their own objectives. [Boss preparation coverage](boss-preparation.md)
 
+Use `lookup` to add a search entry for a named quest. Set `quest` to its displayed name and add optional `aliases` for quest items, NPCs, and alternate spellings. Use optional `related` objective IDs to group pickup, hand-in, and claim text in one result. The browser also indexes zone titles, objective wording, town contacts, and linked reward effects. The route preset, league profile, and deferred objectives still apply.
+
 Use the optional route-level `coverage_notice` for release coverage and a page's optional `review_notice` for a specific uncertainty. The overlay displays both below the guide steps. Each accepts one line of up to 72 characters.
 
 The v0.1.0 key map records the original English text and area aliases from the released bundled route. Keep it frozen. The overlay upgrades old saves against this map, including per-character and shared progress. Old saves have no route identity. Only exact matches to the released keys migrate automatically, and unmatched entries stay in the local save for review.
