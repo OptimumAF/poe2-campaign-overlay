@@ -1227,15 +1227,19 @@ impl Tracker {
                 route.family, route.edition
             ));
         }
-        let mut entries = entries
+        let entries = entries
             .into_iter()
             .filter(|entry| {
                 entry.route.as_ref() != Some(&self.guide.route)
                     || !self.entry_exists(entry.kind, &entry.value)
             })
-            .peekable();
-        if entries.peek().is_none() {
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
             report.push_str("\r\n\r\nNo unmatched campaign entries require review for this route.");
+        } else {
+            let count = entries.len();
+            let noun = if count == 1 { "entry" } else { "entries" };
+            report.push_str(&format!("\r\n\r\n{count} {noun} to review"));
         }
         for entry in entries {
             let route = entry.route.map_or_else(

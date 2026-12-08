@@ -348,7 +348,7 @@ pub fn totals(values: [&str; 9]) -> Result<[Option<i32>; 9], &'static str> {
 
 impl Comparison {
     pub fn preview(&self, selection: &Selection) -> String {
-        let mut out = format!(
+        let mut context = format!(
             "{}  ·  {}  ·  {}\n",
             SETS[selection.set], SLOTS[selection.slot], SKILLS[selection.skill]
         );
@@ -365,14 +365,14 @@ impl Comparison {
             ("Hypothetical candidate", candidate.as_deref()),
         ] {
             let _ = writeln!(
-                out,
+                context,
                 "{label}  ·  {}",
                 item.map_or("Paste item", |item| item.name.value.as_str())
             );
         }
         if selection.slot == 0 {
             let _ = writeln!(
-                out,
+                context,
                 "Off hand  ·  {}",
                 match &set.offhand {
                     Offhand::Unknown => "Unknown",
@@ -382,12 +382,34 @@ impl Comparison {
             );
         }
         let (Some(baseline), Some(candidate)) = (baseline.as_deref(), candidate.as_deref()) else {
-            out.push_str("\nCopy your baseline in PoE 2 with Ctrl+C and select Paste baseline. Repeat with the proposed upgrade and Paste candidate.");
-            return out;
+            let next = match (baseline.is_some(), candidate.is_some()) {
+                (true, _) => {
+                    "Copy the proposed upgrade in PoE 2 with Ctrl+C, then select Paste candidate."
+                }
+                (_, true) => {
+                    "Copy the baseline item in PoE 2 with Ctrl+C, then select Paste baseline."
+                }
+                _ => {
+                    "Copy an item in PoE 2 with Ctrl+C, then select Paste baseline. Repeat with the proposed upgrade and Paste candidate."
+                }
+            };
+            return format!("{next}\n\n{context}");
         };
         let before = Item::new(baseline);
         let after = Item::new(candidate);
-        out.push_str("\nCopied item facts  ·  Baseline → Candidate\n");
+        let matches_slot = before.gear.fits(selection.slot)
+            && after.gear.fits(selection.slot)
+            && (selection.slot != 2 || before.gear == after.gear);
+        let identified = baseline.unidentified.is_none() && candidate.unidentified.is_none();
+        let mut out = String::new();
+        if !matches_slot {
+            out.push_str(
+                "Item-only · Both items must fit the selected slot to preview a swap.\n\n",
+            );
+        } else if !identified {
+            out.push_str("Item-only · Identify both items to preview the swap.\n\n");
+        }
+        out.push_str("Copied item facts  ·  Baseline → Candidate\n");
         if before.gear.weapon() || after.gear.weapon() {
             weapon_lines(&mut out, &before, &after, selection.skill);
         }
@@ -435,18 +457,10 @@ impl Comparison {
                 );
             }
         }
-        let matches_slot = before.gear.fits(selection.slot)
-            && after.gear.fits(selection.slot)
-            && (selection.slot != 2 || before.gear == after.gear);
-        if !matches_slot {
-            out.push_str(
-                "\nItem-only. Both items must fit the same selected slot to preview a swap.\n",
-            );
-        } else if baseline.unidentified.is_some() || candidate.unidentified.is_some() {
-            out.push_str("\nItem-only. Identify both items to preview the swap.\n");
-        } else {
+        if matches_slot && identified {
             swap_lines(&mut out, &before, &after, set, selection);
         }
+        let _ = write!(out, "\nComparison inputs\n{context}");
         out.push_str("\nCalculation  ·  Local item comparison v1\n");
         out.push_str("Uses displayed damage, rate and crit as copied. Skill notes use Early Access mechanics. For skill damage, conversion, crit scaling, recovery, reservations, conditions and combat defenses, paste the items into a duplicate PoB2 build. Use a version that supports your patch and keep the skill, weapon set, item set and configuration consistent.\n");
         for (name, item) in [("Baseline", &before), ("Candidate", &after)] {
@@ -653,6 +667,7 @@ mod tests {
         comparison.candidate.use_snapshot(item(CANDIDATE));
         let mut config = selection();
         let attack = comparison.preview(&config);
+        assert!(attack.starts_with("Copied item facts"));
         assert!(attack.contains("Physical weapon DPS  ·  120.00 → 64.00"));
         assert!(attack.contains("Elemental weapon DPS  ·  18.00 → 112.00"));
         assert!(attack.contains("Attack rate  ·  1.20 /s → 1.60 /s"));
@@ -697,6 +712,10 @@ mod tests {
         assert!(guide.contains("Guide target  ·  Test Ash Bow"));
         assert!(guide.contains("Off hand is unknown"));
         assert!(!guide.contains("75 →"));
+        comparison.candidate.use_snapshot(item(SHIELD));
+        let incompatible = comparison.preview(&config);
+        assert!(incompatible.starts_with("Item-only · Both items must fit"));
+        assert!(incompatible.contains("Copied item facts"));
     }
 
     #[test]

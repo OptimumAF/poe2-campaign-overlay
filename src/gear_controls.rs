@@ -2,6 +2,7 @@ use std::{io, sync::Arc};
 
 use super::*;
 use crate::gear_compare::{self, Comparison, Offhand, Selection};
+use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 
 pub(super) const COMPARE_PANE: u16 = 181;
 pub(super) const BASELINE: u16 = 182;
@@ -21,17 +22,17 @@ pub(super) const FIRST_TOTAL: u16 = 200;
 type Button = (u16, &'static str, (i32, i32, i32, i32));
 
 const BUTTONS: [Button; 8] = [
-    (BASELINE, "Paste baseline", (394, 155, 128, 30)),
-    (CANDIDATE, "Paste candidate", (529, 155, 137, 30)),
-    (CLEAR_COMPARE, "Clear comparison", (674, 155, 143, 30)),
-    (OFFHAND, "Paste off hand", (222, 231, 138, 30)),
-    (EMPTY_HAND, "Mark off hand empty", (368, 231, 178, 30)),
-    (UNKNOWN_HAND, "Mark off hand unknown", (554, 231, 196, 30)),
-    (COPY_BASELINE, "Copy baseline to PoB2", (222, 545, 192, 30)),
+    (BASELINE, "Paste baseline", (222, 243, 144, 30)),
+    (CANDIDATE, "Paste candidate", (529, 243, 137, 30)),
+    (CLEAR_COMPARE, "Clear comparison", (674, 243, 143, 30)),
+    (OFFHAND, "Paste off hand", (222, 284, 138, 27)),
+    (EMPTY_HAND, "Mark off hand empty", (368, 284, 178, 27)),
+    (UNKNOWN_HAND, "Mark off hand unknown", (554, 284, 196, 27)),
+    (COPY_BASELINE, "Copy baseline to PoB2", (222, 563, 192, 27)),
     (
         COPY_CANDIDATE,
         "Copy candidate to PoB2",
-        (422, 545, 204, 30),
+        (422, 563, 204, 27),
     ),
 ];
 
@@ -49,6 +50,9 @@ pub(super) struct CompareControls {
     weapon_set: HWND,
     slot: HWND,
     skill: HWND,
+    captions: [HWND; 7],
+    item_names: [HWND; 2],
+    offhand_summary: HWND,
     total_heading: HWND,
     total_inputs: [HWND; 9],
     total_labels: [HWND; 9],
@@ -60,17 +64,16 @@ pub(super) struct CompareControls {
 
 impl CompareControls {
     pub(super) fn new(window: HWND) -> io::Result<Self> {
-        let mut buttons = [null_mut(); BUTTONS.len()];
-        for ((id, title, bounds), handle) in BUTTONS.into_iter().zip(&mut buttons) {
-            *handle = control(
+        let button = |(id, title, bounds)| {
+            control(
                 window,
                 w!("BUTTON"),
                 title,
                 bounds,
                 id,
                 WS_TABSTOP | BS_OWNERDRAW as u32,
-            )?;
-        }
+            )
+        };
         let combo = |id, bounds, labels: &[&str]| -> io::Result<HWND> {
             let handle = control(
                 window,
@@ -87,15 +90,55 @@ impl CompareControls {
             unsafe { SendMessageW(handle, CB_SETCURSEL, 0, 0) };
             Ok(handle)
         };
-        let source = combo(COMPARE_ROLE, (222, 157, 164, 120), &gear_compare::SOURCES)?;
-        let weapon_set = combo(COMPARE_SET, (222, 196, 158, 120), &gear_compare::SETS)?;
-        let slot = combo(COMPARE_SLOT, (389, 196, 199, 120), &gear_compare::SLOTS)?;
-        let skill = combo(COMPARE_SKILL, (597, 196, 220, 120), &gear_compare::SKILLS)?;
+        let source = combo(COMPARE_ROLE, (222, 170, 139, 120), &gear_compare::SOURCES)?;
+        let weapon_set = combo(COMPARE_SET, (369, 170, 130, 120), &gear_compare::SETS)?;
+        let slot = combo(COMPARE_SLOT, (507, 170, 130, 120), &gear_compare::SLOTS)?;
+        let skill = combo(COMPARE_SKILL, (645, 170, 172, 120), &gear_compare::SKILLS)?;
+        let caption = |text, bounds| control(window, w!("STATIC"), text, bounds, 0, 0);
+        let captions = [
+            caption("Baseline source", (222, 150, 139, 18))?,
+            caption("Weapon set", (369, 150, 130, 18))?,
+            caption("Equipment slot", (507, 150, 130, 18))?,
+            caption("Skill context", (645, 150, 172, 18))?,
+            caption("Baseline item", (222, 200, 287, 18))?,
+            caption("Candidate item", (529, 200, 288, 18))?,
+            caption("Swap results", (222, 319, 595, 18))?,
+        ];
+        let item_name = |bounds| {
+            control(
+                window,
+                w!("STATIC"),
+                "",
+                bounds,
+                0,
+                SS_ENDELLIPSIS | SS_NOPREFIX,
+            )
+        };
+        let item_names = [
+            item_name((222, 220, 287, 19))?,
+            item_name((529, 220, 288, 19))?,
+        ];
+        let offhand_summary = item_name((425, 319, 392, 18))?;
+        let mut buttons = [null_mut(); BUTTONS.len()];
+        for (handle, definition) in buttons.iter_mut().zip(BUTTONS).take(6) {
+            *handle = button(definition)?;
+        }
+        let pane = control(
+            window,
+            w!("EDIT"),
+            "",
+            (222, 339, 595, 150),
+            COMPARE_PANE,
+            WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+        )?;
         let total_heading = control(
             window,
             w!("STATIC"),
-            "Optional character totals for this set (before swap, uncapped resistances)",
-            (222, 270, 595, 18),
+            "Optional totals before the swap · uncapped resistances",
+            (222, 494, 595, 21),
             0,
             0,
         )?;
@@ -104,29 +147,21 @@ impl CompareControls {
         let mut x = 222;
         for (index, name) in gear_compare::TOTAL_LABELS.into_iter().enumerate() {
             let width = [52, 55, 55, 55, 60, 65, 65, 78, 61][index];
-            total_labels[index] = control(window, w!("STATIC"), name, (x, 291, width, 17), 0, 0)?;
+            total_labels[index] = control(window, w!("STATIC"), name, (x, 515, width, 22), 0, 0)?;
             total_inputs[index] = control(
                 window,
                 w!("EDIT"),
                 "",
-                (x, 310, width, 25),
+                (x, 538, width, 22),
                 FIRST_TOTAL + index as u16,
                 WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
             )?;
             unsafe { SendMessageW(total_inputs[index], EM_SETLIMITTEXT, 6, 0) };
             x += width + 6;
         }
-        let pane = control(
-            window,
-            w!("EDIT"),
-            "",
-            (222, 346, 595, 189),
-            COMPARE_PANE,
-            WS_TABSTOP
-                | WS_BORDER
-                | WS_VSCROLL
-                | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
-        )?;
+        for (handle, definition) in buttons.iter_mut().zip(BUTTONS).skip(6) {
+            *handle = button(definition)?;
+        }
         Ok(Self {
             comparison: Comparison::default(),
             window,
@@ -135,6 +170,9 @@ impl CompareControls {
             weapon_set,
             slot,
             skill,
+            captions,
+            item_names,
+            offhand_summary,
             total_heading,
             total_inputs,
             total_labels,
@@ -149,6 +187,11 @@ impl CompareControls {
         self.source
     }
 
+    #[cfg(test)]
+    pub(super) fn total_labels(&self) -> [HWND; 9] {
+        self.total_labels
+    }
+
     pub(super) fn show(&self, visible: bool) {
         for handle in [
             self.pane,
@@ -156,10 +199,15 @@ impl CompareControls {
             self.weapon_set,
             self.slot,
             self.skill,
-        ] {
+        ]
+        .into_iter()
+        .chain(self.captions)
+        .chain(self.item_names)
+        {
             set_visible(handle, visible);
         }
         let (set, role, slot) = self.selected_scope;
+        set_visible(self.offhand_summary, visible && slot == 0);
         for ((id, _, _), handle) in BUTTONS.into_iter().zip(self.buttons) {
             let main = matches!(id, OFFHAND | EMPTY_HAND | UNKNOWN_HAND);
             set_visible(handle, visible && (!main || slot == 0));
@@ -210,7 +258,12 @@ impl CompareControls {
             _ => return,
         };
         if let Err(error) = result {
-            self.status = error.to_string();
+            let input = match id {
+                BASELINE => "baseline",
+                CANDIDATE => "candidate",
+                _ => "off hand",
+            };
+            self.status = format!("Could not paste {input}. {error}");
         } else if self.status.is_empty() || id != OFFHAND {
             self.status = match id {
                 BASELINE if role == 0 => {
@@ -321,6 +374,24 @@ impl CompareControls {
 
     pub(super) fn render(&self) {
         let (set, source, slot) = self.selected_scope;
+        let active = &self.comparison.sets[set][source];
+        for (control, item) in self.item_names.into_iter().zip([
+            active.baseline[slot].current(),
+            self.comparison.candidate.current(),
+        ]) {
+            let name = item
+                .as_ref()
+                .map_or("No item yet", |item| item.name.value.as_str());
+            if window_text(control) != name {
+                label(control, name);
+            }
+        }
+        let offhand = match &active.offhand {
+            Offhand::Unknown => "Unknown",
+            Offhand::Empty => "Empty",
+            Offhand::Item(item) => item.name.value.as_str(),
+        };
+        label(self.offhand_summary, &format!("Off hand · {offhand}"));
         let inputs = self.total_inputs.map(window_text);
         let totals = if source == 0 {
             gear_compare::totals(inputs.each_ref().map(String::as_str))
@@ -337,7 +408,10 @@ impl CompareControls {
         if let Err(field) = totals {
             report = format!("Enter a whole number for {field}, or leave it blank.\n\n{report}");
         }
-        label(self.pane, &report.replace('\n', "\r\n"));
+        let report = report.replace('\n', "\r\n");
+        if window_text(self.pane) != report {
+            label(self.pane, &report);
+        }
     }
 
     pub(super) fn pin_summary(&self) -> Option<String> {

@@ -5,12 +5,13 @@ use crate::{
     character_review::{self, Focus, WatchedSave},
     client_log::character_name,
 };
+use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 
 pub(super) const NAME: u16 = 320;
 pub(super) const USE_NAME: u16 = 321;
 const BROWSE: u16 = 322;
 pub(super) const CONNECT: u16 = 323;
-const REFRESH: u16 = 324;
+pub(super) const REFRESH: u16 = 324;
 const OVERVIEW: u16 = 325;
 pub(super) const DAMAGE: u16 = 326;
 pub(super) const SURVIVAL: u16 = 327;
@@ -33,7 +34,9 @@ pub(super) struct ReviewControls {
     focus: Focus,
     next_read: Option<Instant>,
     fields: Vec<HWND>,
+    character_heading: HWND,
     context: HWND,
+    source_heading: HWND,
     freshness: HWND,
     notice: String,
     connecting: bool,
@@ -47,26 +50,44 @@ impl ReviewControls {
             fields.push(hwnd);
             Ok::<_, io::Error>(hwnd)
         };
-        create(w!("STATIC"), "Character", (222, 109, 595, 21), 0, 0)?;
+        let character_heading = create(w!("STATIC"), "", (222, 111, 595, 20), 0, 0)?;
         let name = create(
             w!("EDIT"),
             "",
-            (222, 133, 340, 28),
+            (222, 133, 439, 29),
             NAME,
             WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
         )?;
         unsafe {
             SendMessageW(name, EM_SETLIMITTEXT, 80, 0);
         }
+        create(
+            w!("BUTTON"),
+            "Use character",
+            (669, 132, 148, 31),
+            USE_NAME,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let context = create(w!("STATIC"), "", (222, 174, 595, 36), AREA_LABEL, 0)?;
+        let source_heading = create(
+            w!("STATIC"),
+            "Path of Building 2 save",
+            (222, 215, 595, 19),
+            0,
+            SS_ENDELLIPSIS | SS_NOPREFIX,
+        )?;
+        create(
+            w!("EDIT"),
+            "",
+            (222, 236, 289, 29),
+            SOURCE,
+            WS_TABSTOP | WS_BORDER | (ES_AUTOHSCROLL | ES_READONLY) as u32,
+        )?;
         for (id, text, rect) in [
-            (USE_NAME, "Use character", (569, 131, 105, 31)),
-            (REFRESH, "Refresh now", (681, 131, 136, 31)),
-            (CONNECT, "Connect to PoB2", (497, 215, 151, 31)),
-            (BROWSE, "Browse for XML…", (655, 215, 162, 31)),
-            (DISCONNECT, "Disconnect", (704, 187, 113, 25)),
-            (OVERVIEW, "Overview", (222, 289, 111, 32)),
-            (DAMAGE, "Low damage", (340, 289, 130, 32)),
-            (SURVIVAL, "Taking too much damage", (477, 289, 208, 32)),
+            (CONNECT, "Connect to PoB2", (519, 235, 145, 31)),
+            (BROWSE, "Browse for XML…", (672, 235, 145, 31)),
+            (REFRESH, "Refresh now", (589, 273, 113, 27)),
+            (DISCONNECT, "Disconnect", (710, 273, 107, 27)),
         ] {
             create(
                 w!("BUTTON"),
@@ -76,20 +97,25 @@ impl ReviewControls {
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )?;
         }
-        let context = create(w!("STATIC"), "", (222, 173, 475, 22), AREA_LABEL, 0)?;
-        create(w!("STATIC"), "PoB2 save", (222, 196, 264, 19), 0, 0)?;
+        let freshness = create(w!("STATIC"), "", (222, 273, 358, 35), 0, 0)?;
+        create(w!("STATIC"), "Recommendations", (222, 312, 595, 20), 0, 0)?;
+        for (id, text, rect) in [
+            (OVERVIEW, "Overview", (222, 334, 111, 32)),
+            (DAMAGE, "Low damage", (340, 334, 130, 32)),
+            (SURVIVAL, "Taking too much damage", (477, 334, 208, 32)),
+        ] {
+            create(
+                w!("BUTTON"),
+                text,
+                rect,
+                id,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+            )?;
+        }
         create(
             w!("EDIT"),
             "",
-            (222, 216, 268, 29),
-            SOURCE,
-            WS_TABSTOP | WS_BORDER | (ES_AUTOHSCROLL | ES_READONLY) as u32,
-        )?;
-        let freshness = create(w!("STATIC"), "", (222, 253, 595, 28), 0, 0)?;
-        create(
-            w!("EDIT"),
-            "",
-            (222, 331, 595, 248),
+            (222, 375, 595, 209),
             REPORT,
             WS_TABSTOP | WS_BORDER | WS_VSCROLL | (ES_READONLY | ES_MULTILINE) as u32,
         )?;
@@ -105,7 +131,9 @@ impl ReviewControls {
             focus: Focus::default(),
             next_read: None,
             fields,
+            character_heading,
             context,
+            source_heading,
             freshness,
             notice: String::new(),
             connecting: false,
@@ -132,12 +160,12 @@ impl ReviewControls {
     }
 
     pub(super) fn first(&self) -> HWND {
-        self.field(if self.live.is_some() { REFRESH } else { NAME })
+        self.field(if self.live.is_some() { CONNECT } else { NAME })
     }
 
     pub(super) fn status(&self) -> &str {
         if self.notice.is_empty() {
-            "Refresh checks the saved file. Re-import your character in PoB to update gear and gems."
+            "Re-import your character in PoB2 and save the XML to update gear and skills."
         } else {
             &self.notice
         }
@@ -171,10 +199,16 @@ impl ReviewControls {
                 .map_or(Ok(()), |path| self.link(path)),
             DISCONNECT => self.disconnect(),
             REFRESH => {
-                self.next_read = None;
+                self.next_read = Some(Instant::now() + REFRESH_INTERVAL);
                 self.watch.poll(true);
                 self.render();
-                Ok(())
+                self.notice = if self.watch.error.is_some() {
+                    "Refresh could not read the save. Follow the steps above to recover."
+                } else {
+                    "PoB2 save checked. The report reflects the latest saved XML."
+                }
+                .into();
+                return Some(());
             }
             OVERVIEW | DAMAGE | SURVIVAL => {
                 self.focus = match id {
@@ -235,6 +269,7 @@ impl ReviewControls {
                 self.notice = "Connected to the verified PoB2 save for this character.".into();
             }
             if self.watch.poll(false) {
+                self.notice.clear();
                 self.render();
             }
         }
@@ -247,14 +282,32 @@ impl ReviewControls {
             .as_deref()
             .unwrap_or(&self.settings.offline_character);
         self.set(NAME, name);
+        set_text(
+            self.character_heading,
+            if self.live.is_some() {
+                "Character · following the game"
+            } else {
+                "Character · manual selection"
+            },
+        );
         for id in [NAME, USE_NAME] {
             unsafe { EnableWindow(self.field(id), i32::from(self.live.is_none())) };
         }
         let path = self.settings.source(name);
-        unsafe { EnableWindow(self.field(DISCONNECT), i32::from(path.is_some())) };
+        let heading = path.and_then(|path| path.file_name()).map_or_else(
+            || "Path of Building 2 save".into(),
+            |file| format!("PoB2 save · {}", file.to_string_lossy()),
+        );
+        set_text(self.source_heading, &heading);
+        for id in [REFRESH, DISCONNECT] {
+            unsafe { EnableWindow(self.field(id), i32::from(path.is_some())) };
+        }
         self.set(
             SOURCE,
-            &path.map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
+            &path.map_or_else(
+                || "No XML selected".into(),
+                |path| path.to_string_lossy().into_owned(),
+            ),
         );
         self.watch.select(path, name);
         self.watch.poll(false);
@@ -289,8 +342,8 @@ impl ReviewControls {
         if self.try_connect().is_ok() {
             return Ok("Connected to the verified PoB2 save for this character.".into());
         }
-        self.connecting = true;
         open_pob::show_pob()?;
+        self.connecting = true;
         Ok("Import this character into a separate PoB2 build and save it. Character Review connects when that save is open.".into())
     }
 
@@ -300,10 +353,13 @@ impl ReviewControls {
     }
 
     fn link_file(&mut self, path: PathBuf, require_import: bool) -> io::Result<()> {
-        let name = self
-            .live
-            .clone()
-            .unwrap_or_else(|| window_text(self.field(NAME)).trim().to_owned());
+        let name = self.live.clone().unwrap_or_else(|| {
+            if require_import {
+                self.settings.offline_character.clone()
+            } else {
+                window_text(self.field(NAME)).trim().to_owned()
+            }
+        });
         if !character_name(&name) {
             return Err(io::Error::other(
                 "Enter the character this PoB save represents first.",
@@ -373,15 +429,40 @@ impl ReviewControls {
             }
             (Some(zone), Some(level)) => format!("{zone} · Area level {level} · Client.txt"),
             (Some(zone), None) => format!("{zone} · Area level unavailable"),
-            _ => "Area level appears when the running overlay detects a zone.".into(),
+            _ => "No area detected. Start campaign tracking to add area context.".into(),
+        };
+        let name = self
+            .live
+            .as_deref()
+            .unwrap_or(&self.settings.offline_character);
+        let context = if name.is_empty() {
+            context
+        } else {
+            format!("Reviewing {name} · {context}")
         };
         set_text(self.context, &context);
-        let report = self.watch.snapshot().map_or_else(
-            || "Connect to PoB2 to watch a character import. In PoB2, import the character’s gear and skills and save a separate XML. Keep that save open during connection.".into(),
-            |(snapshot, _)| snapshot.describe(
-                self.focus, self.live.as_ref().filter(|_| !town).and(level), area.and_then(|tracking| tracking.character_level),
-            ),
-        );
+        let mut report = String::new();
+        let saved = self.watch.snapshot();
+        if let Some(error) = &self.watch.error {
+            if saved.is_some() {
+                report.push_str("Showing the last readable PoB2 save. Gear and skill advice may be out of date.\n");
+            } else {
+                report.push_str("Could not load the selected PoB2 save.\n");
+            }
+            report.push_str(&format!("{error}\nSave the character again in PoB2 and use Refresh now, or Browse for XML to choose a different file.\n\n"));
+        }
+        if let Some((snapshot, _)) = saved {
+            report.push_str(&snapshot.describe(
+                self.focus,
+                self.live.as_ref().filter(|_| !town).and(level),
+                area.and_then(|tracking| tracking.character_level),
+            ));
+        } else if self.watch.error.is_none() {
+            report.push_str("Start with a PoB2 save for this character.\n\nUse Connect to PoB2 for an open character import, or Browse for XML if it is already saved. In PoB2, import the character’s gear and skills into a separate build before saving.");
+        }
+        for id in [OVERVIEW, DAMAGE, SURVIVAL] {
+            unsafe { EnableWindow(self.field(id), i32::from(saved.is_some())) };
+        }
         self.set(REPORT, &report.replace('\n', "\r\n"));
         self.render_freshness();
     }
@@ -391,15 +472,15 @@ impl ReviewControls {
         let timing = self.watch.snapshot().map(|(_, written)| {
             let seconds = now.duration_since(written).unwrap_or_default().as_secs();
             match seconds {
-                0..=59 => format!("PoB save updated {seconds}s ago"),
-                60..=3599 => format!("PoB save updated {}m ago", seconds / 60),
-                _ => format!("PoB save updated {}h ago", seconds / 3600),
+                0..=59 => format!("{seconds}s ago"),
+                60..=3599 => format!("{}m ago", seconds / 60),
+                _ => format!("{}h ago", seconds / 3600),
             }
         });
         let text = match (&self.watch.error, timing) {
-            (Some(error), Some(age)) => format!("Using the previous save · {age} · {error}"),
-            (Some(error), None) => format!("Could not read PoB save · {error}"),
-            (None, Some(age)) => format!("{age} · checks every 4s while this page is open"),
+            (Some(_), Some(age)) => format!("Showing previous save · updated {age}"),
+            (Some(_), None) => "PoB2 save unavailable · see recovery steps below".into(),
+            (None, Some(age)) => format!("Save updated {age} · checks every 4s on this page"),
             (None, None) => "No PoB save linked for this character.".into(),
         };
         set_text(self.freshness, &text);

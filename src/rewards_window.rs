@@ -117,6 +117,7 @@ const SAVE_PLANNER_COPY: u16 = 235;
 const SCREEN_GUIDANCE_BETA: u16 = 145;
 const PROGRESS_NAV: u16 = 146;
 const PROGRESS_REPORT: u16 = 147;
+const REFRESH_PROGRESS: u16 = 236;
 const EDITION_NAV: u16 = 148;
 const CAMPAIGN_EDITION: u16 = 149;
 const LEAGUE_PROFILE: u16 = 150;
@@ -125,6 +126,7 @@ const EDITION_START: u16 = 152;
 const EDITION_PREVIEW: u16 = 153;
 const EDITION_SAVE: u16 = 154;
 const EDITION_REVIEW: u16 = 155;
+const EDITION_RESTART: &str = "Close Settings and the campaign overlay, then reopen the overlay to apply the saved selection.";
 const CRAFT_NAV: u16 = 156;
 const CRAFT_NAME: u16 = 157;
 const CRAFT_REGEX: u16 = 158;
@@ -290,6 +292,8 @@ struct Dialog {
 }
 
 struct EditionControls {
+    current: HWND,
+    queued: HWND,
     edition: HWND,
     league: HWND,
     character: HWND,
@@ -449,17 +453,19 @@ impl EditionControls {
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )
         };
-        let edition = combo(CAMPAIGN_EDITION, (222, 139, 287, 137))?;
-        let league = edit(LEAGUE_PROFILE, (530, 139, 287, 28))?;
-        let character = edit(EDITION_CHARACTER, (222, 215, 287, 28))?;
-        let start = combo(EDITION_START, (530, 215, 287, 153))?;
-        let preview = button(EDITION_PREVIEW, "Preview selection", (222, 272, 169, 32))?;
-        let save = button(EDITION_SAVE, "Save for next launch", (407, 272, 186, 32))?;
+        let current = control(window, w!("STATIC"), "", (222, 115, 595, 22), 0, 0)?;
+        let queued = control(window, w!("STATIC"), "", (222, 140, 595, 36), 0, 0)?;
+        let edition = combo(CAMPAIGN_EDITION, (222, 208, 287, 137))?;
+        let league = edit(LEAGUE_PROFILE, (530, 208, 287, 28))?;
+        let character = edit(EDITION_CHARACTER, (222, 269, 287, 28))?;
+        let start = combo(EDITION_START, (530, 269, 287, 153))?;
+        let preview = button(EDITION_PREVIEW, "Preview selection", (222, 315, 169, 32))?;
+        let save = button(EDITION_SAVE, "Save for next launch", (407, 315, 186, 32))?;
         let review = control(
             window,
             w!("EDIT"),
             "",
-            (222, 324, 595, 245),
+            (222, 383, 595, 204),
             EDITION_REVIEW,
             WS_TABSTOP
                 | WS_BORDER
@@ -478,6 +484,8 @@ impl EditionControls {
             EnableWindow(save, 0);
         }
         Ok(Self {
+            current,
+            queued,
             edition,
             league,
             character,
@@ -489,8 +497,10 @@ impl EditionControls {
         })
     }
 
-    fn handles(&self) -> [HWND; 7] {
+    fn handles(&self) -> [HWND; 9] {
         [
+            self.current,
+            self.queued,
             self.edition,
             self.league,
             self.character,
@@ -538,6 +548,39 @@ impl EditionControls {
     fn clear_preview(&mut self) {
         self.previewed = None;
         unsafe { EnableWindow(self.save, 0) };
+    }
+
+    fn show_profiles(&self, current: &EditionSelection, next: Option<&EditionSelection>) {
+        fn profile(selection: &EditionSelection) -> String {
+            let edition = Edition::CHOICES
+                .iter()
+                .find(|(edition, _)| *edition == selection.edition)
+                .map_or("", |(_, title)| title);
+            let league = if selection.league.is_empty() {
+                "Default"
+            } else {
+                &selection.league
+            };
+            format!("{edition} / {league}")
+        }
+        label(
+            self.current,
+            &format!("Active profile · {}", profile(current)),
+        );
+        label(
+            self.queued,
+            &match next {
+                Some(selection) if !selection.character.is_empty() => {
+                    format!(
+                        "Next launch · {} · {}",
+                        profile(selection),
+                        selection.character
+                    )
+                }
+                Some(selection) => format!("Next launch · {}", profile(selection)),
+                None => "Next launch · No change saved".into(),
+            },
+        );
     }
 }
 
@@ -907,11 +950,19 @@ impl Dialog {
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )?;
         }
+        control(
+            window,
+            w!("BUTTON"),
+            "Refresh report",
+            (676, 115, 141, 30),
+            REFRESH_PROGRESS,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         let progress_report = control(
             window,
             w!("EDIT"),
             "",
-            (222, 125, 595, 442),
+            (222, 156, 595, 431),
             PROGRESS_REPORT,
             WS_TABSTOP
                 | WS_BORDER
@@ -1325,10 +1376,34 @@ impl Dialog {
                     (hub_controls::FIND_TOOL, "Find an item tool"),
                     (hub_controls::TOOL_LIST, "Item tools"),
                     (review_controls::NAME, "Character to review"),
+                    (
+                        review_controls::SOURCE,
+                        "Linked Path of Building 2 XML save",
+                    ),
                     (review_controls::REPORT, "Character Review report"),
+                    (gear_controls::COMPARE_ROLE, "Baseline source"),
                     (gear_controls::COMPARE_SET, "Weapon set"),
                     (gear_controls::COMPARE_SLOT, "Equipment slot"),
                     (gear_controls::COMPARE_SKILL, "Skill to compare"),
+                    (gear_controls::COMPARE_PANE, "Equipment swap results"),
+                    (gear_controls::FIRST_TOTAL, "Character level before swap"),
+                    (gear_controls::FIRST_TOTAL + 1, "Total Strength before swap"),
+                    (
+                        gear_controls::FIRST_TOTAL + 2,
+                        "Total Dexterity before swap",
+                    ),
+                    (
+                        gear_controls::FIRST_TOTAL + 3,
+                        "Total Intelligence before swap",
+                    ),
+                    (gear_controls::FIRST_TOTAL + 4, "Total Spirit before swap"),
+                    (gear_controls::FIRST_TOTAL + 5, "Uncapped Fire Resistance"),
+                    (gear_controls::FIRST_TOTAL + 6, "Uncapped Cold Resistance"),
+                    (
+                        gear_controls::FIRST_TOTAL + 7,
+                        "Uncapped Lightning Resistance",
+                    ),
+                    (gear_controls::FIRST_TOTAL + 8, "Uncapped Chaos Resistance"),
                     (waystone_controls::SELECT_PROFILE, "Waystone rules profile"),
                     (waystone_controls::PROFILE_NAME, "New rules profile name"),
                     (waystone_controls::EDIT_RULES, "Modifier thresholds"),
@@ -1438,11 +1513,7 @@ impl Dialog {
             self.reload_quest_choices();
         }
         if page == Section::Progress {
-            let report = active_progress_review(self.preview).unwrap_or_else(|| {
-                self.saved_progress_report()
-                    .unwrap_or_else(|error| format!("Could not read campaign progress. {error}"))
-            });
-            label(self.progress_report, &report);
+            self.update_progress_report();
         }
         if page == Section::Edition {
             self.load_edition();
@@ -1635,7 +1706,7 @@ impl Dialog {
             Section::Overlay => self.settings_fields[0],
             Section::Build => self.build_fields[0],
             Section::Choices => self.quest_fields[0],
-            Section::Progress => self.progress_report,
+            Section::Progress => unsafe { GetDlgItem(self.window, i32::from(REFRESH_PROGRESS)) },
             Section::Edition => self.edition.edition,
             Section::Craft => self.craft.name,
             Section::Inspect => self.inspect.paste,
@@ -1702,6 +1773,21 @@ impl Dialog {
         Ok(Tracker::new(Guide::bundled(edition)?, progress).progress_review())
     }
 
+    fn update_progress_report(&self) -> bool {
+        let result =
+            active_progress_review(self.preview).map_or_else(|| self.saved_progress_report(), Ok);
+        let refreshed = result.is_ok();
+        let report = result.unwrap_or_else(|error| {
+            format!(
+                "Could not read campaign progress. {error}\r\n\r\nSelect Refresh report to retry."
+            )
+        });
+        if window_text(self.progress_report) != report {
+            label(self.progress_report, &report);
+        }
+        refreshed
+    }
+
     fn load_edition(&mut self) {
         let Some(root) = self.prefs_path.as_deref().and_then(std::path::Path::parent) else {
             label(
@@ -1729,25 +1815,17 @@ impl Dialog {
             draft.start = Start::Saved;
         }
         self.edition.set_selection(&draft);
-        let title = Edition::CHOICES
-            .iter()
-            .find(|(edition, _)| *edition == current.edition)
-            .map_or("", |(_, title)| title);
-        let profile = if current.league.is_empty() {
-            "Default"
-        } else {
-            &current.league
-        };
-        let mut status = format!(
-            "Current profile: {title} / {profile}\r\n{}",
-            current.edition.coverage()
+        self.edition.show_profiles(
+            &current,
+            config.pending.as_ref().map(|pending| &pending.selection),
         );
-        if config.pending.is_some() {
-            status.push_str("\r\n\r\nA selection is saved for the next overlay launch.");
-        } else if config.active.is_none() {
-            status.push_str("\r\n\r\nChoose an edition and starting point. The game log does not establish these.");
-        }
-        label(self.edition.review, &status);
+        label(
+            self.edition.review,
+            &config.pending.as_ref().map_or_else(
+                || "Choose the route and starting point, then select Preview selection to see what will happen to your local progress.".into(),
+                |pending| format!("{EDITION_RESTART}\r\n\r\n{}", pending.review),
+            ),
+        );
     }
 
     fn edition_command(&mut self, id: u16, notification: u32) -> Option<()> {
@@ -1762,27 +1840,37 @@ impl Dialog {
             self.edition.clear_preview();
             label(
                 self.edition.review,
-                "Preview the selection to check the destination and saved progress.",
+                "Selection edited. Preview it again before saving.",
             );
             return Some(());
         }
         if notification != BN_CLICKED || ![EDITION_PREVIEW, EDITION_SAVE].contains(&id) {
             return None;
         }
-        let root = self.prefs_path.as_deref()?.parent()?;
+        let root = self.prefs_path.as_deref()?.parent()?.to_path_buf();
         let result = self.edition.selection().and_then(|selection| {
             if id == EDITION_PREVIEW {
-                let review = selection.preview(root)?;
+                self.edition.clear_preview();
+                let review = selection.preview(&root)?;
                 self.edition.previewed = Some((selection, review.clone()));
                 unsafe { EnableWindow(self.edition.save, 1) };
                 Ok(review)
             } else {
-                let Some((_, reviewed)) = self.edition.previewed.as_ref().filter(|(draft, _)| draft == &selection) else {
+                let Some((_, reviewed)) = self
+                    .edition
+                    .previewed
+                    .take()
+                    .filter(|(draft, _)| draft == &selection)
+                else {
                     return Err(io::Error::other("Review the preview before saving."));
                 };
-                EditionConfig::stage(root, selection, reviewed)?;
                 self.edition.clear_preview();
-                Ok("Selection saved. Close the overlay and Settings, then reopen the overlay to switch profiles.".into())
+                unsafe { SetFocus(self.edition.preview) };
+                EditionConfig::stage(&root, selection, &reviewed)?;
+                self.load_edition();
+                Ok(format!(
+                    "Selection saved. {EDITION_RESTART}\r\n\r\n{reviewed}"
+                ))
             }
         });
         label(
@@ -2246,10 +2334,11 @@ impl Dialog {
             }
         } else if self.page == Section::Edition {
             for (text, x, top) in [
-                ("Game edition", 222, 115),
-                ("League profile (blank for Default)", 530, 115),
-                ("Character name", 222, 190),
-                ("Starting point", 530, 190),
+                ("Game edition", 222, 183),
+                ("League profile (blank for Default)", 530, 183),
+                ("Character name", 222, 245),
+                ("Starting point", 530, 245),
+                ("Selection preview", 222, 358),
             ] {
                 draw_text(
                     dc,
@@ -2261,6 +2350,16 @@ impl Dialog {
                     DT_SINGLELINE,
                 );
             }
+        } else if self.page == Section::Progress {
+            draw_text(
+                dc,
+                box_at(222, 117, 663, 145),
+                "Unmatched saved entries",
+                BODY,
+                15,
+                Font::Label,
+                DT_SINGLELINE | DT_VCENTER,
+            );
         } else if self.page == Section::Choices {
             for (label, top) in [
                 ("Linked build", 123),
@@ -2416,6 +2515,7 @@ impl Dialog {
             SETTINGS_NAV => ("Overlay & Tracking", self.page == Section::Overlay),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
+            REFRESH_PROGRESS => ("Refresh report", false),
             EDITION_NAV => ("Campaign Edition", self.page == Section::Edition),
             CRAFT_NAV => ("Smart Rolling", self.page == Section::Craft),
             CRAFT_PREVIEW => ("Preview sample", false),
@@ -2742,6 +2842,15 @@ impl Dialog {
             return self.update_setting(id, notification);
         }
         if self.page == Section::Progress {
+            if id == REFRESH_PROGRESS && notification == BN_CLICKED {
+                let status = if self.update_progress_report() {
+                    "Report refreshed. Inspect or copy entries from the panel above."
+                } else {
+                    "Refresh failed. See the details above."
+                };
+                label(self.status, status);
+                return Some(());
+            }
             return None;
         }
         if self.page == Section::Edition {
@@ -2903,6 +3012,10 @@ impl Dialog {
             set_visible(handle, self.page == Section::Build);
         }
         set_visible(self.progress_report, self.page == Section::Progress);
+        set_visible(
+            unsafe { GetDlgItem(self.window, i32::from(REFRESH_PROGRESS)) },
+            self.page == Section::Progress,
+        );
         for handle in self.edition.handles() {
             set_visible(handle, self.page == Section::Edition);
         }
@@ -3083,7 +3196,8 @@ impl Dialog {
             }
             .to_owned()
         } else if self.page == Section::Progress {
-            "Saved entries stay on this computer.".to_owned()
+            "This report is read-only. Use Campaign Edition to preview a different profile."
+                .to_owned()
         } else if self.page == Section::Edition {
             "Preview changes before switching profiles. Original Early Access saves stay available."
                 .to_owned()
@@ -3740,6 +3854,14 @@ mod tests {
                 let text = window_text(report);
                 assert!(text.contains("Unidentified legacy route • test_monk • Checked objective"));
                 assert!(text.contains("test_area:Retired test objective."));
+                assert!(text.contains("to review"));
+                let saved_before = fs::read(path.with_file_name("progress.json"))?;
+                window.click(REFRESH_PROGRESS);
+                assert_eq!(window_text(report), text);
+                assert_eq!(
+                    fs::read(path.with_file_name("progress.json"))?,
+                    saved_before
+                );
                 assert_ne!(
                     unsafe { GetWindowLongW(report, GWL_STYLE) } & ES_READONLY,
                     0
@@ -3802,10 +3924,33 @@ mod tests {
                     window_text(window.item(EDITION_REVIEW))
                         .contains("Atlas • campaign guide paused")
                 );
+                label(window.item(LEAGUE_PROFILE), "Fixture");
+                assert!(window_text(window.item(EDITION_REVIEW)).contains("Preview it again"));
+                assert_eq!(
+                    unsafe {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
+                            window.item(EDITION_SAVE),
+                        )
+                    },
+                    0
+                );
+                assert!(
+                    EditionConfig::load(path.parent().unwrap())?
+                        .pending
+                        .is_none()
+                );
+                label(window.item(LEAGUE_PROFILE), "");
+                window.click(EDITION_PREVIEW);
                 window.click(EDITION_SAVE);
                 let config = EditionConfig::load(path.parent().unwrap())?;
                 assert!(config.active.is_none());
                 assert_eq!(config.pending.unwrap().selection.start, Start::Atlas);
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let edition = &slot.as_ref().unwrap().edition;
+                    assert!(window_text(edition.current).contains("Early Access"));
+                    assert!(window_text(edition.queued).contains("Full Release"));
+                });
                 assert!(!path.with_file_name("progress.full-release._.json").exists());
                 window.click(CRAFT_NAV);
                 let craft_path = path.with_file_name("craft-check.json");
@@ -3973,6 +4118,17 @@ mod tests {
                 assert!(
                     window_text(report).contains("Player-confirmed equipped  ·  Test Equipped Bow")
                 );
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let compare = &mut slot.as_mut().unwrap().compare;
+                    compare.paste(gear_controls::CANDIDATE, || Some("unrelated text".into()));
+                    assert!(compare.status.contains("Could not paste candidate"));
+                    assert!(Arc::ptr_eq(
+                        &snapshot,
+                        &compare.comparison.candidate.current().unwrap()
+                    ));
+                });
+                assert!(window_text(report).contains("Hypothetical candidate  ·  Storm String"));
                 label(window.item(FIRST_TOTAL + 2), "80");
                 assert!(window_text(report).contains("Dexterity  ·  +11  ·  80 → 91"));
                 let set = window.item(COMPARE_SET);
@@ -4240,6 +4396,14 @@ mod tests {
                         .replace("Fixture Bow", "Fixture Staff"),
                 )?;
                 reopened.click(REVIEW_NAV);
+                assert_eq!(
+                    unsafe {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
+                            reopened.item(review::REFRESH),
+                        )
+                    },
+                    0
+                );
                 label(reopened.item(review::NAME), "Test_Ranger");
                 reopened.click(review::USE_NAME);
                 DIALOG.with(|slot| {
@@ -4305,6 +4469,19 @@ mod tests {
                 });
                 assert!(read_review().contains("Fixture Bow"));
                 assert!(!read_review().contains("Fixture Staff"));
+                fs::write(&ranger, "<invalid-save")?;
+                reopened.click(review::REFRESH);
+                let stale = read_review();
+                assert!(stale.starts_with("Showing the last readable PoB2 save."));
+                assert!(stale.contains("Fixture Bow"));
+                assert!(stale.contains("Browse for XML"));
+                fs::write(
+                    &ranger,
+                    POB_FIXTURE.replace("Fixture Bow", "Updated Fixture Bow"),
+                )?;
+                reopened.click(review::REFRESH);
+                assert!(read_review().contains("Updated Fixture Bow"));
+                assert!(!read_review().contains("last readable"));
                 fs::remove_file(ranger)?;
                 fs::remove_file(monk)?;
                 drop(reopened);
@@ -4397,6 +4574,47 @@ mod tests {
                                     section as usize
                                 );
                                 assert_ne!(GetNextDlgTabItem(window.0, first, 0), first);
+                                if section == Section::Compare {
+                                    use gear_controls::{
+                                        BASELINE, CANDIDATE, COMPARE_PANE, COMPARE_ROLE,
+                                        COMPARE_SET, FIRST_TOTAL,
+                                    };
+                                    for (from, to) in [
+                                        (COMPARE_ROLE, COMPARE_SET),
+                                        (BASELINE, CANDIDATE),
+                                        (COMPARE_PANE, FIRST_TOTAL),
+                                    ] {
+                                        assert_eq!(
+                                            GetNextDlgTabItem(window.0, window.item(from), 0),
+                                            window.item(to),
+                                            "unexpected Compare Gear tab order at {dpi} DPI"
+                                        );
+                                    }
+                                    use windows_sys::Win32::Graphics::Gdi::{
+                                        GetDC, GetTextMetricsW, ReleaseDC, SelectObject,
+                                        TEXTMETRICW,
+                                    };
+                                    for label in dialog.compare.total_labels() {
+                                        let mut bounds = RECT::default();
+                                        GetClientRect(label, &mut bounds);
+                                        let dc = GetDC(label);
+                                        assert!(!dc.is_null());
+                                        let font = SendMessageW(label, WM_GETFONT, 0, 0);
+                                        let previous = SelectObject(dc, font as _);
+                                        let mut metrics = TEXTMETRICW::default();
+                                        let measured = GetTextMetricsW(dc, &mut metrics);
+                                        SelectObject(dc, previous);
+                                        ReleaseDC(label, dc);
+                                        assert_ne!(measured, 0);
+                                        assert!(
+                                            bounds.bottom >= metrics.tmHeight,
+                                            "{} label clipped at {dpi} DPI: {}px field, {}px font",
+                                            window_text(label),
+                                            bounds.bottom,
+                                            metrics.tmHeight
+                                        );
+                                    }
+                                }
                                 let mut child = GetWindow(window.0, GW_CHILD);
                                 while !child.is_null() {
                                     let style = GetWindowLongW(child, GWL_STYLE) as u32;

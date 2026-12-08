@@ -22,6 +22,8 @@ Settings and tools share the dark canvas, grouped navigation, owner-drawn button
 
 ## Test with disposable inputs
 
+- **Compare Gear** · Keep the selected scope and both input names above the result. Put applicability warnings and numerical evidence first. Keep secondary fields below the result. Verify tab order, a populated swap, and an invalid paste that preserves the previous item.
+- **Character Review and Campaign Edition** · Keep the active character or profile visible while a draft is edited. Keep stale-save or pending-profile details beside the affected recommendation or selection. Exercise an invalid PoB2 save followed by a readable save, and an edited campaign preview followed by a new preview and staged save.
 - **Smart Rolling** · Enter a draft Advanced regex and choose **Preview Check banner** with an Attack Speed match and then a miss. Confirm the result in Settings, unchanged focus, and automatic dismissal. [craft_window.rs](../src/craft_window.rs) shares the renderer with the live banner and keeps the preview separate from the Check and Roll handlers.
 - **Build Guidance** · Link a synthetic build and use **Save copy…** to exercise export to a scratch folder. Reopen the file as a build and try exporting to the same filename to verify the original survives. Use **Add to Build Planner** for the in-game handoff path. [build.rs](../src/build.rs) validates the export and [storage.rs](../src/storage.rs) publishes it without overwriting an existing plan.
 

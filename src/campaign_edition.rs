@@ -323,7 +323,7 @@ pub struct Config {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Pending {
     pub selection: Selection,
-    review: String,
+    pub(crate) review: String,
 }
 
 impl Config {
