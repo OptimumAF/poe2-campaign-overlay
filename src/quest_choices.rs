@@ -235,12 +235,19 @@ pub fn build_key(build: &Build) -> io::Result<String> {
 }
 
 impl QuestPlans {
-    pub fn load(state_folder: &Path) -> io::Result<Self> {
-        Ok(storage::read(&state_folder.join("quest-choices.json"))?.unwrap_or_default())
+    pub fn load(profile: &Path) -> io::Result<Self> {
+        Ok(storage::read(&crate::campaign_edition::profile_sidecar(
+            profile,
+            "quest-choices",
+        ))?
+        .unwrap_or_default())
     }
 
-    pub fn save(&self, state_folder: &Path) -> io::Result<()> {
-        storage::write(&state_folder.join("quest-choices.json"), self)
+    pub fn save(&self, profile: &Path) -> io::Result<()> {
+        storage::write(
+            &crate::campaign_edition::profile_sidecar(profile, "quest-choices"),
+            self,
+        )
     }
 
     pub fn selection(&self, build: &str, quest: &Quest) -> Option<&Selection> {

@@ -775,6 +775,8 @@ pub struct Tracker {
     pub upgraded: bool,
     profile: String,
     profile_name: String,
+    run_character: Option<String>,
+    run_mismatch: bool,
     linked_character: String,
     transition_ready: bool,
     route_profiles: RouteProfiles,
@@ -836,6 +838,8 @@ impl Tracker {
             upgraded,
             profile: String::new(),
             profile_name: String::new(),
+            run_character: None,
+            run_mismatch: false,
             linked_character: String::new(),
             transition_ready: false,
             route_profiles: RouteProfiles::default(),
@@ -859,6 +863,13 @@ impl Tracker {
             review_act: None,
             detour: state.detour,
             unavailable_page,
+        }
+    }
+
+    pub fn bind_run(&mut self, character: &str) {
+        if !character.is_empty() {
+            self.run_character = Some(character.to_owned());
+            self.select_profile(None);
         }
     }
 
@@ -957,6 +968,14 @@ impl Tracker {
     }
 
     pub fn campaign_notice(&self) -> Option<&'static str> {
+        if self.run_mismatch {
+            return Some("Different character detected · Choose your run in Campaign Profiles");
+        }
+        if self.run_character.is_some() && self.logged_character().is_none() {
+            return Some(
+                "Check the selected run · Log confirmations start when its character is detected",
+            );
+        }
         if self.atlas() {
             return Some("Atlas retained · Choose the new story in Campaign Edition");
         }
@@ -984,7 +1003,7 @@ impl Tracker {
     }
 
     pub fn select_profile(&mut self, profile: Option<String>) -> bool {
-        let name = profile.unwrap_or_default();
+        let name = self.run_character.clone().or(profile).unwrap_or_default();
         let profile = name.to_lowercase();
         if self.profile == profile && (self.selected_for_session || profile.is_empty()) {
             return false;
@@ -1014,12 +1033,51 @@ impl Tracker {
         let mut replay_zone = None;
         if update.replay {
             self.reward_session = RewardSession::default();
+            self.run_mismatch = false;
             changed |= self.refresh_route_options();
             self.review_act = None;
             self.resume = None;
             self.zone = None;
         }
         for event in update.events {
+            if let Some(expected) = self.run_character.as_deref() {
+                let confirmed = self
+                    .logged_character()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(expected));
+                match &event {
+                    Event::Login => {
+                        changed |= self.run_mismatch;
+                        self.run_mismatch = false;
+                        self.transition_ready = false;
+                    }
+                    Event::Character(name, _) if !name.eq_ignore_ascii_case(expected) => {
+                        changed |= !self.run_mismatch;
+                        self.run_mismatch = true;
+                        self.reward_session = RewardSession::default();
+                        self.zone = None;
+                        self.transition_ready = false;
+                        continue;
+                    }
+                    Event::Character(..) => {
+                        changed |= self.run_mismatch;
+                        self.run_mismatch = false;
+                        if !confirmed {
+                            self.transition_ready = false;
+                        }
+                    }
+                    Event::Area(_) if self.run_mismatch => continue,
+                    Event::Area(_) if !confirmed => self.transition_ready = false,
+                    Event::Reward { character, .. }
+                        if !confirmed
+                            || character
+                                .as_deref()
+                                .is_some_and(|name| !name.eq_ignore_ascii_case(expected)) =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if self.live_only
                 && matches!(event, Event::Reward { .. })
                 && (update.replay

@@ -50,6 +50,17 @@ pub struct Selection {
     revision: u64,
 }
 
+pub(crate) fn portable_profile_document(bytes: &[u8]) -> io::Result<String> {
+    Ok(serde_json::to_string(&serde_json::from_slice::<Saved>(
+        bytes,
+    )?)?)
+}
+
+pub(crate) fn validate_profile_document(bytes: &[u8]) -> io::Result<()> {
+    serde_json::from_slice::<Saved>(bytes)?;
+    Ok(())
+}
+
 fn claims_path(rewards: &Path) -> PathBuf {
     paired_file(rewards, "reward-claims")
 }

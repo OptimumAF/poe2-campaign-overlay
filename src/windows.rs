@@ -47,7 +47,7 @@ use windows_sys::{
 use crate::{
     build::Link,
     build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
-    campaign_edition::{Selection as CampaignSelection, paired_file},
+    campaign_edition::{Selection as CampaignSelection, paired_file, profile_sidecar},
     campaign_pace::{self, Session as PaceSession},
     campaign_timer::{
         self, Book as TimerBook, Context as TimerContext, Owner as TimerOwner,
@@ -398,7 +398,7 @@ pub fn run(
     }
     let prefs_path = state_path
         .as_ref()
-        .map(|path| path.with_file_name("overlay-settings.json"));
+        .map(|path| profile_sidecar(path, "overlay-settings"));
     let prefs = Preferences::load(prefs_path.as_deref()).unwrap_or_default();
     let reward_selection = state_path.as_ref().and_then(|path| {
         rewards::selected_character(&paired_file(path, "rewards"))
@@ -1165,7 +1165,7 @@ impl Overlay {
         let path = self
             .state_path
             .as_ref()
-            .map(|p| p.with_file_name("overlay-settings.json"));
+            .map(|p| profile_sidecar(p, "overlay-settings"));
         match Preferences::update(path.as_deref(), change) {
             Ok(prefs) => self.prefs = prefs,
             Err(_) => self.save_failed = true,
@@ -1793,7 +1793,7 @@ impl Overlay {
         let prefs_path = self
             .state_path
             .as_ref()
-            .map(|path| path.with_file_name("overlay-settings.json"));
+            .map(|path| profile_sidecar(path, "overlay-settings"));
         if let Ok(prefs) = Preferences::load(prefs_path.as_deref())
             && prefs != self.prefs
         {
@@ -1811,7 +1811,7 @@ impl Overlay {
         let link_path = self
             .state_path
             .as_ref()
-            .map(|path| path.with_file_name("build-link.json"));
+            .map(|path| profile_sidecar(path, "build-link"));
         let mut choice_key = None;
         if let Ok(link) = Link::load(link_path.as_deref()) {
             choice_key = link
@@ -1967,13 +1967,13 @@ impl Overlay {
         if self.tracker.guide.full_release() {
             return Vec::new();
         }
-        let folder = self.state_path.as_deref().and_then(std::path::Path::parent);
-        if let (true, Some(build), Some(folder), Some(zone)) = (
+        let profile = self.state_path.as_deref();
+        if let (true, Some(build), Some(profile), Some(zone)) = (
             self.log_error.is_none(),
             build,
-            folder,
+            profile,
             self.tracker.zone.as_deref(),
-        ) && let Ok(plans) = QuestPlans::load(folder)
+        ) && let Ok(plans) = QuestPlans::load(profile)
         {
             return plans.reminders(
                 build,

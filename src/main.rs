@@ -42,6 +42,8 @@ mod passive;
 #[cfg(windows)]
 mod preferences;
 #[cfg(windows)]
+mod profile_backup;
+#[cfg(windows)]
 mod quest_choices;
 mod reward_catalog;
 mod reward_cleanup;
@@ -178,7 +180,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if options.preview
         && let Ok(exe) = std::env::current_exe()
         && let Ok(preferences) =
-            preferences::Preferences::load(Some(&exe.with_file_name("overlay-settings.json")))
+            preferences::Preferences::load(Some(&campaign_edition::profile_sidecar(
+                &profile.file(
+                    exe.parent().unwrap_or_else(|| std::path::Path::new(".")),
+                    "progress",
+                ),
+                "overlay-settings",
+            )))
     {
         preferences.save(None)?;
     }
@@ -206,6 +214,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state = root.map(|root| profile.file(root, "progress"));
     let progress = state.as_deref().map(storage::read).transpose()?.flatten();
     let mut tracker = Tracker::new(guide, progress);
+    if !profile.run.is_empty() {
+        tracker.bind_run(&profile.character);
+    }
     let mut log = client_log::ClientLog::new(log.unwrap_or_default());
     if profile.scoped() || !profile.character.is_empty() {
         tracker.use_live_log();

@@ -75,6 +75,8 @@ pub struct Selection {
     pub edition: Edition,
     pub league: String,
     pub character: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
     pub start: Start,
 }
 
@@ -123,13 +125,22 @@ impl Selection {
             edition,
             league: league.trim().to_ascii_lowercase(),
             character: character.trim().to_owned(),
+            run: String::new(),
             start,
         };
         selection.validate()?;
         Ok(selection)
     }
 
-    fn validate(&self) -> io::Result<()> {
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        if !self.run.is_empty() && self.character.is_empty() {
+            return Err(invalid("Choose a character for this named run."));
+        }
+        if !scope_label(&self.run) {
+            return Err(invalid(
+                "Use up to 32 letters, numbers, or hyphens for the run name.",
+            ));
+        }
         if self.league.len() > 32
             || !self
                 .league
@@ -148,7 +159,8 @@ impl Selection {
                 "Enter the in-game character name to choose a starting point.",
             ));
         }
-        if self.start.imports() && (self.edition != Edition::FullRelease || !self.league.is_empty())
+        if self.start.imports()
+            && (self.edition != Edition::FullRelease || self.scoped_league_or_run())
         {
             return Err(invalid(
                 "Use Full Release with a blank league profile to import an Early Access character.",
@@ -158,7 +170,17 @@ impl Selection {
     }
 
     pub fn scoped(&self) -> bool {
-        self.edition == Edition::FullRelease || !self.league.is_empty()
+        self.edition == Edition::FullRelease || self.scoped_league_or_run()
+    }
+
+    fn scoped_league_or_run(&self) -> bool {
+        !self.league.is_empty() || !self.run.is_empty()
+    }
+
+    pub fn with_run(mut self, run: &str) -> io::Result<Self> {
+        self.run = run.trim().to_ascii_lowercase();
+        self.validate()?;
+        Ok(self)
     }
 
     pub fn file(&self, root: &Path, stem: &str) -> PathBuf {
@@ -174,7 +196,11 @@ impl Selection {
         } else {
             &self.league
         };
-        root.join(format!("{stem}.{edition}.{league}.json"))
+        if self.run.is_empty() {
+            root.join(format!("{stem}.{edition}.{league}.json"))
+        } else {
+            root.join(format!("{stem}.{edition}.{league}.{}.json", self.run))
+        }
     }
 
     fn key(&self) -> String {
@@ -228,6 +254,9 @@ impl Selection {
             &self.league
         };
         let mut review = format!("{}\r\nLeague profile: {label}", self.edition.coverage());
+        if !self.run.is_empty() {
+            review.push_str(&format!("\r\nRun: {}", self.run));
+        }
         if !self.character.is_empty() {
             review.push_str(&format!("\r\nCharacter: {}", self.character));
         }
@@ -455,7 +484,7 @@ impl Config {
         Ok(())
     }
 
-    fn lock(root: &Path) -> io::Result<File> {
+    pub(crate) fn lock(root: &Path) -> io::Result<File> {
         OpenOptions::new()
             .read(true)
             .write(true)
@@ -512,6 +541,31 @@ impl Pending {
             storage::write_bytes(&target, &progress)?;
         }
         Ok(())
+    }
+}
+
+fn scope_label(label: &str) -> bool {
+    label.len() <= 32
+        && label
+            .bytes()
+            .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == b'-')
+}
+
+pub fn has_named_run(path: &Path) -> bool {
+    matches!(
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.split('.').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "early-access" | "full-release", _, _, "json"])
+    )
+}
+
+pub fn profile_sidecar(path: &Path, stem: &str) -> PathBuf {
+    if has_named_run(path) {
+        paired_file(path, stem)
+    } else {
+        path.with_file_name(format!("{stem}.json"))
     }
 }
 

@@ -42,7 +42,7 @@ use crate::{
     build::{self, Build, Link},
     campaign_edition::{
         Config as EditionConfig, Edition, Preview as EditionPreview, Selection as EditionSelection,
-        Start, is_full_release, paired_file,
+        Start, has_named_run, is_full_release, paired_file, profile_sidecar,
     },
     client_log::history::HistoryStatus,
     guide::{Guide, Tracker},
@@ -102,6 +102,9 @@ use campaign_controls::BrowserControls;
 #[path = "guide_update_controls.rs"]
 mod guide_update_controls;
 use guide_update_controls::UpdateControls;
+#[path = "profile_controls.rs"]
+mod profile_controls;
+use profile_controls::ProfileControls;
 #[path = "ascendancy_controls.rs"]
 mod ascendancy_controls;
 use ascendancy_controls::AscendancyControls;
@@ -251,6 +254,7 @@ enum Section {
     Pace,
     Timer,
     GuideUpdates,
+    Profiles,
 }
 
 impl Section {
@@ -343,6 +347,7 @@ struct Dialog {
     ascendancy: AscendancyControls,
     campaign: BrowserControls,
     guide_updates: UpdateControls,
+    profiles: ProfileControls,
     pace: PaceControls,
     timer: TimerControls,
     details_revealed: bool,
@@ -377,6 +382,7 @@ struct EditionControls {
     discard: HWND,
     review: HWND,
     previewed: Option<(EditionSelection, EditionPreview)>,
+    shown: EditionSelection,
 }
 
 struct InspectControls {
@@ -528,7 +534,7 @@ impl EditionControls {
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )
         };
-        let current = control(window, w!("STATIC"), "", (222, 115, 595, 22), 0, 0)?;
+        let current = control(window, w!("STATIC"), "", (222, 115, 409, 22), 0, 0)?;
         let queued = control(window, w!("STATIC"), "", (222, 140, 595, 36), 0, 0)?;
         let edition = combo(CAMPAIGN_EDITION, (222, 208, 287, 137))?;
         let league = edit(LEAGUE_PROFILE, (530, 208, 287, 28))?;
@@ -576,6 +582,7 @@ impl EditionControls {
             discard,
             review,
             previewed: None,
+            shown: EditionSelection::default(),
         })
     }
 
@@ -602,12 +609,28 @@ impl EditionControls {
         else {
             return Err(io::Error::other("Choose an edition and starting point."));
         };
-        EditionSelection::new(
+        let selection = EditionSelection::new(
             edition,
             &window_text(self.league),
             &window_text(self.character),
             start,
-        )
+        )?;
+        if !self.shown.run.is_empty()
+            && selection.edition == self.shown.edition
+            && selection.league == self.shown.league
+        {
+            if !selection
+                .character
+                .eq_ignore_ascii_case(&self.shown.character)
+            {
+                return Err(io::Error::other(
+                    "Open Campaign Profiles to choose or create a run for another character.",
+                ));
+            }
+            selection.with_run(&self.shown.run)
+        } else {
+            Ok(selection)
+        }
     }
 
     fn set_selection(&mut self, value: &EditionSelection) {
@@ -625,6 +648,7 @@ impl EditionControls {
         }
         label(self.league, &value.league);
         label(self.character, &value.character);
+        self.shown = value.clone();
         self.clear_preview();
     }
 
@@ -644,7 +668,11 @@ impl EditionControls {
             } else {
                 &selection.league
             };
-            format!("{edition} / {league}")
+            if selection.run.is_empty() {
+                format!("{edition} / {league}")
+            } else {
+                format!("{edition} / {league} / {}", selection.run)
+            }
         }
         label(
             self.current,
@@ -950,7 +978,7 @@ fn open(
         }
         let prefs_path = path
             .as_ref()
-            .map(|path| path.with_file_name("overlay-settings.json"));
+            .map(|path| profile_sidecar(path, "overlay-settings"));
         let progress_path = path.as_deref().map(|path| paired_file(path, "progress"));
         let checklist = Checklist::open(path)?;
         let module = GetModuleHandleW(null());
@@ -1284,9 +1312,9 @@ impl Dialog {
             SendMessageW(character, EM_SETLIMITTEXT, 64, 0);
             SendMessageW(level, EM_SETLIMITTEXT, 3, 0);
         }
-        let build_path = prefs_path
-            .as_ref()
-            .map(|path| path.with_file_name("build-link.json"));
+        let build_path = progress_path
+            .as_deref()
+            .map(|path| profile_sidecar(path, "build-link"));
         let (linked, build_status) = match Link::load(build_path.as_deref()) {
             Ok(link) => (link, None),
             Err(error) => (
@@ -1470,6 +1498,7 @@ impl Dialog {
         let ascendancy = AscendancyControls::new(window, progress_path.clone())?;
         let campaign = BrowserControls::new(window)?;
         let guide_updates = UpdateControls::new(window, progress_path.clone())?;
+        let profiles = ProfileControls::new(window, progress_path.clone())?;
         let pace = PaceControls::new(window)?;
         let timer = TimerControls::new(window, progress_path.clone())?;
         let mut dialog = Self {
@@ -1530,6 +1559,7 @@ impl Dialog {
             ascendancy,
             campaign,
             guide_updates,
+            profiles,
             pace,
             timer,
             details_revealed: false,
@@ -1559,6 +1589,13 @@ impl Dialog {
                     (ascendancy_controls::REPORT, "Trial status and next step"),
                     (ascendancy_controls::TOTAL, "Ascendancy point total"),
                     (campaign_controls::QUERY, "Search the campaign"),
+                    (profile_controls::LIST, "Saved profiles"),
+                    (profile_controls::EDITION, "Campaign edition"),
+                    (profile_controls::LEAGUE, "Optional league"),
+                    (profile_controls::CHARACTER, "Character"),
+                    (profile_controls::RUN, "Run name"),
+                    (profile_controls::NAME, "Backup name"),
+                    (profile_controls::REPORT, "Profile status or backup preview"),
                     (campaign_controls::CORRECTION, "Your correction"),
                     (guide_update_controls::SHA, "Offline pack SHA-256"),
                     (
@@ -1792,6 +1829,9 @@ impl Dialog {
             self.reload_appearance();
             self.request_tracking();
         }
+        if page == Section::Profiles {
+            self.profiles.enter();
+        }
         if page == Section::GuideUpdates {
             self.guide_updates.enter();
         }
@@ -2018,15 +2058,15 @@ impl Dialog {
             combo_add(options, option.title);
         }
         let plan = (|| -> io::Result<_> {
-            let Some(folder) = self.prefs_path.as_deref().and_then(std::path::Path::parent) else {
+            let Some(profile) = self.progress_path.as_deref() else {
                 return Ok(None);
             };
-            self.linked = Link::load(Some(&folder.join("build-link.json")))?;
+            self.linked = Link::load(Some(&profile_sidecar(profile, "build-link")))?;
             let Some(build) = &self.linked.build else {
                 return Ok(None);
             };
             let key = quest_choices::build_key(build)?;
-            let plans = QuestPlans::load(folder)?;
+            let plans = QuestPlans::load(profile)?;
             let selection = plans.selection(&key, quest).cloned();
             Ok(Some((key, selection)))
         })();
@@ -2069,11 +2109,7 @@ impl Dialog {
     }
 
     fn save_quest_choice(&self) -> io::Result<()> {
-        let Some((folder, key)) = self
-            .prefs_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .zip(self.quest_key.as_deref())
+        let Some((profile, key)) = self.progress_path.as_deref().zip(self.quest_key.as_deref())
         else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -2091,9 +2127,9 @@ impl Dialog {
         let option = (selected as usize)
             .checked_sub(1)
             .and_then(|index| quest.options.get(index));
-        let mut plans = QuestPlans::load(folder)?;
+        let mut plans = QuestPlans::load(profile)?;
         plans.set(key, quest, option, &window_text(self.quest_fields[2]));
-        plans.save(folder)
+        plans.save(profile)
     }
 
     fn show_filtered(&mut self, group: usize, character: &str, page: Section) -> io::Result<()> {
@@ -2142,6 +2178,7 @@ impl Dialog {
             Section::Pace => self.pace.first(),
             Section::Timer => self.timer.first(),
             Section::GuideUpdates => self.guide_updates.first(),
+            Section::Profiles => self.profiles.first(),
         }
     }
 
@@ -2457,9 +2494,9 @@ impl Dialog {
                 }
             }
             let path = self
-                .prefs_path
-                .as_ref()
-                .map(|path| path.with_file_name("build-link.json"));
+                .progress_path
+                .as_deref()
+                .map(|path| profile_sidecar(path, "build-link"));
             next.save(path.as_deref())?;
             self.linked = next;
             label(source, "");
@@ -2659,6 +2696,10 @@ impl Dialog {
             Section::Pace => (
                 "Campaign Pace",
                 "Compare character and area levels, with optional XP and pace guidance.",
+            ),
+            Section::Profiles => (
+                "Campaign Profiles",
+                "Manage named runs and preview backups before restoring.",
             ),
             Section::GuideUpdates => (
                 "Guide Updates",
@@ -3088,11 +3129,16 @@ impl Dialog {
         if self.page == Section::GuideUpdates {
             self.guide_updates.paint(dc);
         }
+        if self.page == Section::Profiles {
+            self.profiles.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
         let cleanup_action = cleanup_controls::button(item.CtlID as u16);
         let timer_action = timer_controls::BUTTONS.contains(&(item.CtlID as u16));
+        let profile_action = profile_controls::BUTTONS.contains(&(item.CtlID as u16));
+        let profile_title = profile_action.then(|| window_text(item.hwndItem));
         let cleanup_title = (cleanup_action || timer_action).then(|| window_text(item.hwndItem));
         let (title, selected) = match item.CtlID as u16 {
             REWARDS_NAV => (
@@ -3145,7 +3191,13 @@ impl Dialog {
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
             REFRESH_PROGRESS => ("Refresh report", false),
-            EDITION_NAV => ("Campaign Edition", self.page == Section::Edition),
+            EDITION_NAV => (
+                "Campaign Edition",
+                matches!(self.page, Section::Edition | Section::Profiles),
+            ),
+            id if profile_controls::BUTTONS.contains(&id) => {
+                (profile_title.as_deref().unwrap_or_default(), false)
+            }
             CRAFT_NAV => ("Smart Rolling", self.page == Section::Craft),
             CRAFT_PREVIEW => ("Preview sample", false),
             CRAFT_SAVE => ("Save target", false),
@@ -3255,6 +3307,7 @@ impl Dialog {
             || self.craft.button_title(item.CtlID as u16).is_some()
             || ascendancy_controls::BUTTONS.contains(&(item.CtlID as u16));
         let action = action
+            || profile_action
             || cleanup_action
             || timer_action
             || guide_update_controls::BUTTONS
@@ -3340,12 +3393,14 @@ impl Dialog {
         let Ok(progress) = storage::read::<Progress>(path) else {
             return self.checklist.sync_manual(None);
         };
-        let linked = Link::load(Some(&path.with_file_name("build-link.json")))
+        let linked = Link::load(Some(&profile_sidecar(path, "build-link")))
             .unwrap_or_else(|_| self.linked.clone());
         let character = linked
             .build
             .as_ref()
-            .filter(|_| path.file_name().is_some_and(|name| name == "progress.json"))
+            .filter(|_| {
+                has_named_run(path) || path.file_name().is_some_and(|name| name == "progress.json")
+            })
             .map_or("", |_| linked.character.as_str());
         let manual_changed = self.checklist.sync_manual(progress.as_ref());
         self.checklist.sync_observed(
@@ -3397,7 +3452,8 @@ impl Dialog {
                 SETTINGS_NAV => Some(Section::Overlay),
                 BUILD_NAV => Some(Section::Build),
                 PROGRESS_NAV => Some(Section::Progress),
-                EDITION_NAV => Some(Section::Edition),
+                EDITION_NAV | profile_controls::BACK => Some(Section::Edition),
+                profile_controls::OPEN => Some(Section::Profiles),
                 CRAFT_NAV => Some(Section::Craft),
                 INSPECT_NAV => Some(Section::Tools),
                 QUEST_NAV => Some(Section::Choices),
@@ -3672,6 +3728,11 @@ impl Dialog {
             }
             return Some(());
         }
+        if self.page == Section::Profiles {
+            self.profiles.command(self.window, id, notification)?;
+            self.refresh_status(None);
+            return Some(());
+        }
         if self.page == Section::GuideUpdates {
             self.guide_updates.command(self.window, id, notification)?;
             self.refresh_status(None);
@@ -3868,6 +3929,10 @@ impl Dialog {
         self.guide_updates.show(
             self.page == Section::GuideUpdates,
             self.page == Section::Campaign,
+        );
+        self.profiles.show(
+            self.page == Section::Profiles,
+            self.page == Section::Edition,
         );
         self.timer.show(
             self.page == Section::Timer,
@@ -4079,6 +4144,8 @@ impl Dialog {
             } else {
                 self.pace.status.clone()
             }
+        } else if self.page == Section::Profiles {
+            self.profiles.status.clone()
         } else if self.page == Section::GuideUpdates {
             if self.guide_updates.status.is_empty() {
                 "The app checks for guide updates when you select Check GitHub.".into()
@@ -4129,9 +4196,12 @@ impl Dialog {
         } else if self.page == Section::Review {
             self.review.status().into()
         } else if self.page == Section::Build {
-            self.build_status
-                .clone()
-                .unwrap_or_else(|| "Choose a .xml or .build file, or paste an export code.".into())
+            self.build_status.clone().unwrap_or_else(|| {
+                self.linked.build.as_ref().map_or_else(
+                    || "Choose a .xml or .build file, or paste an export code.".into(),
+                    |build| format!("Linked build · {} · {}", build.name, self.linked.character),
+                )
+            })
         } else if self.page == Section::Choices {
             self.quest_status
                 .clone()
@@ -4505,6 +4575,7 @@ unsafe extern "system" fn window_proc(
                         20 => Section::Pace,
                         21 => Section::Timer,
                         22 => Section::GuideUpdates,
+                        23 => Section::Profiles,
                         _ => Section::Overlay,
                     });
                 }
@@ -6088,6 +6159,7 @@ mod tests {
                         Section::Pace,
                         Section::Timer,
                         Section::GuideUpdates,
+                        Section::Profiles,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {
