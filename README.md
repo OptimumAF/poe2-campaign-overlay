@@ -37,9 +37,10 @@ The tool screenshots use synthetic character, item, and build data. The gameplay
 ## Install and play
 
 1. Run the Windows x64 installer and choose a writable folder, including a folder on your games drive. Setup installs for your Windows user. For the portable ZIP, extract it to a writable folder and run **Campaign Overlay.exe**.
-2. Open **Campaign Overlay** from Start and launch PoE 2 in windowed or borderless mode. The app checks Steam libraries and the standard standalone location for the log. If it shows **Game log not found**, select **Find Client.txt** and choose `logs/Client.txt` in your game folder. **Waiting for PoE 2** means the log is readable.
+2. Open **Campaign Overlay** from Start and launch PoE 2 in windowed or borderless mode. The setup window explains whether the log is missing, outdated, or waiting for a supported zone event. Select a detected log and choose **Use selected log**, or select **Find Client.txt** and browse to `logs/Client.txt` in your Steam, standalone, or Epic game folder. [Epic Games installation folders](https://www.epicgames.com/help/c-32735058/c-36403860/a12469649)
 3. Enter a character to start tracking. Hover over the overlay header for settings, tracking, and lock controls. Open **Permanent Rewards**, **Item Tools**, or **Smart Rolling** from Settings or Start.
 
+Open **Manual guide** from the setup window to preview an objective without a game log. Drag the header to position the preview, use `[` and `]` to browse, and press Esc to close. Preview progress stays in memory. Reopen **Campaign Overlay** from Start to return to setup while tracking. **Diagnostics** shows the overlay and route versions, tracking state, and the last event category in a shareable summary.
 The app runs on Windows 10 22H2 or Windows 11 with x64 compatibility. Players can use campaign tracking and Smart Rolling’s starter catalog without Git, Rust, a terminal, or PoB2. Character Review and build guidance use PoB2 data.
 
 ## Updates and privacy

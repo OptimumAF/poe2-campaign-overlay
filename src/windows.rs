@@ -13,10 +13,15 @@ use std::{
 
 use windows_sys::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+        Foundation::{
+            COLORREF, CloseHandle, FILETIME, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+        },
         Graphics::Gdi::*,
         System::{
-            Com::CoTaskMemFree, DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW,
+            Com::CoTaskMemFree,
+            DataExchange::COPYDATASTRUCT,
+            LibraryLoader::GetModuleHandleW,
+            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
             Input::{
@@ -44,7 +49,7 @@ use crate::{
         history::{HistoryStatus, RewardHistory},
     },
     guide::{Resume, Tracker},
-    log_setup::{self, Status, StatusWindow, TrackingStatus},
+    log_setup::{self, EventKind, GameDisplay, Status, StatusWindow, TrackingStatus},
     passive::PassivePath,
     preferences::{BracketKeys, Preferences},
     quest_choices::{self, QuestPlans, Reminder},
@@ -166,7 +171,9 @@ struct Overlay {
     reward_selection: Option<rewards::Selection>,
     state_path: Option<PathBuf>,
     preview: bool,
-    readable: bool,
+    log_error: Option<io::ErrorKind>,
+    last_log_event: EventKind,
+    game_session: Option<(HWND, Option<SystemTime>)>,
     save_failed: bool,
     prefs: Preferences,
     keys: BracketKeys,
@@ -269,11 +276,12 @@ pub fn focus_existing(preview: bool) -> bool {
             SetForegroundWindow(existing);
             return true;
         }
-        let status = FindWindowW(w!("CampaignOverlayReadiness"), null());
-        if !preview && !status.is_null() && IsWindowVisible(status) != 0 {
-            ShowWindow(status, SW_RESTORE);
-            SetForegroundWindow(status);
+        let mut pid = 0;
+        GetWindowThreadProcessId(existing, &mut pid);
+        if pid != 0 {
+            AllowSetForegroundWindow(pid);
         }
+        PostMessageW(existing, SHOW_TRACKING_HELP, 0, 0);
     }
     true
 }
@@ -286,6 +294,7 @@ pub fn open_preview() -> io::Result<()> {
 }
 
 const RESET_PREVIEW_POSITION: u32 = WM_APP + 7;
+const SHOW_TRACKING_HELP: u32 = WM_APP + 8;
 
 pub fn reset_preview_position() -> bool {
     unsafe {
@@ -349,7 +358,9 @@ pub fn run(
             reward_selection,
             state_path,
             preview,
-            readable: true,
+            log_error: None,
+            last_log_event: EventKind::None,
+            game_session: None,
             save_failed: false,
             prefs,
             keys: BracketKeys::default(),
@@ -458,7 +469,9 @@ pub fn run(
                     if prefs.screen_guidance_beta {
                         register_overlay_input(window, 2, true);
                     }
-                    app.status_window = Some(StatusWindow::create(window)?);
+                    let mut status = StatusWindow::create(window)?;
+                    status.refresh_logs(&app.log.path);
+                    app.status_window = Some(status);
                     if app.tracker.upgraded {
                         app.persist();
                     }
@@ -598,6 +611,44 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 WM_TIMER if wp == WINDOW_TIMER => {
                     app.poll_window(window);
+                    Some(0)
+                }
+                SHOW_TRACKING_HELP if !app.preview => {
+                    if let Some(status) = &mut app.status_window {
+                        status.refresh_logs(&app.log.path);
+                        status.show();
+                    }
+                    Some(0)
+                }
+                log_setup::ACTION if wp == log_setup::CLOSE => {
+                    if !app.status_window.as_mut().is_some_and(StatusWindow::close) {
+                        DestroyWindow(window);
+                    }
+                    Some(0)
+                }
+                log_setup::ACTION if wp == log_setup::USE_LOG => {
+                    if let Some(path) = app
+                        .status_window
+                        .as_ref()
+                        .and_then(StatusWindow::selected_log)
+                    {
+                        app.choose_log(window, path);
+                    }
+                    Some(0)
+                }
+                log_setup::ACTION if wp == log_setup::DIAGNOSTICS => {
+                    let state = app.log_status(game_window(), GetForegroundWindow());
+                    let text = log_setup::diagnostics(
+                        state,
+                        app.last_log_event,
+                        &app.tracker.guide.version,
+                    );
+                    MessageBoxW(
+                        lp as HWND,
+                        wide(&text).as_ptr(),
+                        w!("Tracking diagnostics"),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
                     Some(0)
                 }
                 log_setup::ACTION if wp == log_setup::BROWSE => {
@@ -1062,12 +1113,17 @@ impl Overlay {
         let foreground = unsafe { GetForegroundWindow() };
         let game = (!self.preview).then(game_window).flatten();
         if !self.preview {
-            let status_value = self.log_status(game.is_some());
+            self.refresh_game_session(game);
+            let status_value = self.log_status(game, foreground);
             if let Some(status) = &mut self.status_window {
-                status.update(status_value);
+                status.update(status_value, self.last_log_event);
             }
             if !self.moving {
-                self.place(window, game.filter(|_| self.readable), foreground);
+                self.place(
+                    window,
+                    game.filter(|_| status_value == Status::Attached),
+                    foreground,
+                );
             }
         }
         if !self.preview && !self.raw_brackets {
@@ -1116,20 +1172,42 @@ impl Overlay {
         }
     }
 
-    fn log_status(&self, game_open: bool) -> Status {
-        if !self.readable {
-            if self.log.path.is_file() {
-                Status::Unreadable
-            } else {
-                Status::Missing
+    fn refresh_game_session(&mut self, game: Option<HWND>) {
+        if self.game_session.map(|(window, _)| window) != game {
+            self.game_session = game.map(|window| (window, game_start(window)));
+            if self.log_is_old() {
+                self.last_detected_zone = None;
             }
-        } else if game_open {
-            Status::Attached
-        } else {
-            Status::Waiting
         }
     }
 
+    fn log_is_old(&self) -> bool {
+        log_setup::log_predates_game(
+            self.log.modified(),
+            self.game_session.and_then(|(_, start)| start),
+        )
+    }
+
+    fn log_status(&self, game: Option<HWND>, foreground: HWND) -> Status {
+        let display = match game {
+            None => GameDisplay::Closed,
+            Some(window) if unsafe { IsIconic(window) != 0 } => GameDisplay::Minimized,
+            Some(window)
+                if !game_bounds(window).is_some_and(|bounds| unsafe {
+                    !MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL).is_null()
+                }) =>
+            {
+                GameDisplay::Hidden
+            }
+            Some(window) if !self.prefs.pin && window != foreground => GameDisplay::Unfocused,
+            Some(_) => GameDisplay::Visible,
+        };
+        let known_zone = self
+            .last_detected_zone
+            .as_ref()
+            .map(|area| self.tracker.guide.find(&area.id).is_some());
+        Status::evaluate(self.log_error, display, self.log_is_old(), known_zone)
+    }
     fn tracking_status(&self) -> TrackingStatus {
         let zone = self.last_detected_zone.as_ref().map(|area| {
             self.tracker.guide.find(&area.id).map_or_else(
@@ -1138,7 +1216,7 @@ impl Overlay {
             )
         });
         TrackingStatus {
-            state: self.log_status(game_window().is_some()),
+            state: self.log_status(game_window(), unsafe { GetForegroundWindow() }),
             log: (!self.log.path.as_os_str().is_empty())
                 .then(|| self.log.path.display().to_string()),
             zone,
@@ -1285,22 +1363,46 @@ impl Overlay {
         }
         let before_zone = self.tracker.zone.clone();
         let page = self.tracker.page;
-        let readable = self.readable;
+        let previous_error = self.log_error;
         let mut completed = false;
         if !(self.preview && self.log.path.as_os_str().is_empty()) {
+            if !self.preview {
+                self.refresh_game_session(game_window());
+            }
             match self.log.poll() {
                 Ok(update) => {
-                    self.readable = true;
-                    for event in &update.events {
-                        match event {
-                            Event::Area(area) => self.last_detected_zone = Some(area.clone()),
-                            Event::Login => self.last_detected_zone = None,
-                            _ => {}
+                    self.log_error = None;
+                    if self.log_is_old() {
+                        self.last_detected_zone = None;
+                    } else {
+                        for event in &update.events {
+                            self.last_log_event = match event {
+                                Event::Area(area) => {
+                                    self.last_detected_zone = Some(area.clone());
+                                    if self.tracker.guide.find(&area.id).is_some() {
+                                        EventKind::SupportedZone
+                                    } else {
+                                        EventKind::UnknownZone
+                                    }
+                                }
+                                Event::Login => {
+                                    self.last_detected_zone = None;
+                                    EventKind::SessionBoundary
+                                }
+                                Event::Character(..) => EventKind::CharacterLevel,
+                                Event::Reward { .. } => EventKind::RewardGrant,
+                            };
                         }
+                        completed = self.tracker.apply_log(update);
                     }
-                    completed = self.tracker.apply_log(update);
                 }
-                Err(_) => self.readable = false,
+                Err(error) => {
+                    self.log_error = Some(if self.log.path.as_os_str().is_empty() {
+                        io::ErrorKind::NotFound
+                    } else {
+                        error.kind()
+                    });
+                }
             }
         }
         if let Some(history) = &self.reward_history {
@@ -1330,7 +1432,7 @@ impl Overlay {
             self.reminders = reminders;
             self.dirty = true;
         }
-        self.dirty |= readable != self.readable;
+        self.dirty |= previous_error != self.log_error;
     }
 
     fn choices_for_zone(&self, build: Option<&str>) -> Vec<Reminder> {
@@ -1338,9 +1440,12 @@ impl Overlay {
             return Vec::new();
         }
         let folder = self.state_path.as_deref().and_then(std::path::Path::parent);
-        if let (true, Some(build), Some(folder), Some(zone)) =
-            (self.readable, build, folder, self.tracker.zone.as_deref())
-            && let Ok(plans) = QuestPlans::load(folder)
+        if let (true, Some(build), Some(folder), Some(zone)) = (
+            self.log_error.is_none(),
+            build,
+            folder,
+            self.tracker.zone.as_deref(),
+        ) && let Ok(plans) = QuestPlans::load(folder)
         {
             return plans.reminders(
                 build,
@@ -1354,24 +1459,30 @@ impl Overlay {
 
     fn browse_log(&mut self, window: HWND, owner: HWND) {
         match log_setup::pick(owner) {
-            Ok(Some(path)) => {
-                if let Err(error) = std::fs::File::open(&path) {
-                    show_error(&format!("Could not read the selected log. {error}"));
-                    return;
-                }
-                if let Err(error) = log_setup::save(self.state_path.as_deref(), &path) {
-                    show_error(&format!(
-                        "The log will be used for this run. Could not save its location. {error}"
-                    ));
-                }
-                self.set_log(path);
-                self.poll_log(window);
-            }
+            Ok(Some(path)) => self.choose_log(window, path),
             Ok(None) => {}
             Err(error) => show_error(&error.to_string()),
         }
     }
 
+    fn choose_log(&mut self, window: HWND, path: PathBuf) {
+        if !path.is_file() || std::fs::File::open(&path).is_err() {
+            show_error(
+                "Could not read the selected log. Select an accessible Client.txt from the current game folder.",
+            );
+            return;
+        }
+        if let Err(error) = log_setup::save(self.state_path.as_deref(), &path) {
+            show_error(&format!(
+                "The log will be used for this run. Could not save its location. {error}"
+            ));
+        }
+        self.set_log(path);
+        if let Some(status) = &mut self.status_window {
+            status.refresh_logs(&self.log.path);
+        }
+        self.poll_log(window);
+    }
     fn set_log(&mut self, path: PathBuf) {
         self.reward_history = None;
         (self.reward_history, self.history_status) = start_reward_history(
@@ -1386,6 +1497,7 @@ impl Overlay {
             log
         };
         self.last_detected_zone = None;
+        self.last_log_event = EventKind::None;
         self.tracker.apply_log(Update {
             replay: false,
             events: vec![Event::Login],
@@ -1564,7 +1676,7 @@ impl Overlay {
             &page.title
         };
         let fold = self.fold_control();
-        let warning = self.save_failed || !self.readable;
+        let warning = self.save_failed || self.log_error.is_some();
         let title_inset = if warning { 30 } else { 4 };
         let title_width = (fold.left - title_inset - 166).max(1);
         let title_line = measure_text(dc, "A", WIDTH, Font::Label, 17);
@@ -1741,7 +1853,7 @@ impl Overlay {
             .count()
                 > 1;
         let edition_notice = if self.preview {
-            Some("Desktop preview · Progress will not be saved")
+            Some("Manual guide · Drag to position · [ ] Browse · Esc close")
         } else if stacked_notices {
             None
         } else {
@@ -2733,6 +2845,31 @@ pub(crate) fn game_window() -> Option<HWND> {
     (!window.is_null()).then_some(window)
 }
 
+fn game_start(window: HWND) -> Option<SystemTime> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let mut created = FILETIME::default();
+    let (mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    let result =
+        unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
+    unsafe { CloseHandle(process) };
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    const WINDOWS_TO_UNIX_SECONDS: u64 = 11_644_473_600;
+    let since_epoch = ticks.checked_sub(WINDOWS_TO_UNIX_SECONDS * 10_000_000)?;
+    (result != 0).then_some(SystemTime::UNIX_EPOCH.checked_add(Duration::new(
+        since_epoch / 10_000_000,
+        (since_epoch % 10_000_000) as u32 * 100,
+    )))?
+}
+
 pub(crate) fn game_bounds(window: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
     let mut point = POINT::default();
@@ -3009,7 +3146,9 @@ mod tests {
             reward_selection: None,
             state_path: None,
             preview: false,
-            readable: true,
+            log_error: None,
+            last_log_event: EventKind::None,
+            game_session: None,
             save_failed: false,
             prefs: Preferences::default(),
             keys: BracketKeys::default(),
@@ -3036,6 +3175,7 @@ mod tests {
         let zone =
             "2026/12/05 19:31:05 123 567 [DEBUG Client 42] Generating level 4 area \"G1_2\"\n";
         std::fs::write(&path, noise.repeat(5_000) + zone)?;
+        app.preview = true;
         app.history_status = Some(HistoryStatus::Checking);
         app.log = ClientLog::new(path.clone());
         app.poll_log(null_mut());
@@ -3044,6 +3184,14 @@ mod tests {
         assert_eq!(app.history_status, Some(HistoryStatus::Checking));
         assert_eq!(app.tracker.zone.as_deref(), Some("G1_2"));
         assert!(!app.rows.is_empty());
+        let replacement = std::env::temp_dir().join(format!("overlay-replacement-{stamp}.log"));
+        std::fs::write(&replacement, zone.replace("G1_2", "G1_4"))?;
+        app.choose_log(null_mut(), replacement.clone());
+        std::fs::remove_file(&replacement)?;
+        assert_eq!(app.log.path, replacement);
+        assert_eq!(app.last_log_event, EventKind::SupportedZone);
+        assert_eq!(app.tracker.zone.as_deref(), Some("G1_4"));
+        app.preview = false;
         app.tracker = Tracker::new(Guide::load(None).unwrap(), None);
         app.history_status = None;
         app.log = ClientLog::new(PathBuf::new());

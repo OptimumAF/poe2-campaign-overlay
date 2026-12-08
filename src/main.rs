@@ -133,7 +133,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 log_setup::configured(options.state.as_deref())
                     .ok()
                     .flatten()
-                    .filter(|path| path.is_file())
                     .or_else(log_setup::detect)
             })
             .flatten()
@@ -179,9 +178,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             log.unwrap_or_default(),
         )?);
     }
+    let edition = if options.preview {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| campaign_edition::Config::load(exe.parent()?).ok())
+            .and_then(|config| config.active)
+            .unwrap_or_default()
+            .edition
+    } else {
+        profile.edition
+    };
     let guide = match options.route.as_deref() {
         Some(path) => Guide::load(Some(path))?,
-        None => Guide::bundled(profile.edition)?,
+        None => Guide::bundled(edition)?,
     };
     let state = root.map(|root| profile.file(root, "progress"));
     let progress = state.as_deref().map(storage::read).transpose()?.flatten();

@@ -193,6 +193,7 @@ pub struct ClientLog {
     live_only: bool,
     offset: u64,
     has_polled: bool,
+    modified: Option<std::time::SystemTime>,
     #[cfg(windows)]
     file_id: Option<history::FileId>,
     anchor: Vec<u8>,
@@ -207,6 +208,7 @@ impl ClientLog {
             live_only: false,
             offset: 0,
             has_polled: false,
+            modified: None,
             #[cfg(windows)]
             file_id: None,
             anchor: Vec::new(),
@@ -220,9 +222,14 @@ impl ClientLog {
         self
     }
 
+    pub fn modified(&self) -> Option<std::time::SystemTime> {
+        self.modified
+    }
+
     pub fn poll(&mut self) -> io::Result<Update> {
         let mut file = File::open(&self.path)?;
-        let size = file.metadata()?.len();
+        let metadata = file.metadata()?;
+        let size = metadata.len();
         let rotated = size < self.offset || !self.anchor_matches(&mut file)?;
         #[cfg(windows)]
         let file_id = history::FileId::read(&file).ok();
@@ -287,6 +294,7 @@ impl ClientLog {
         }
         self.pending.extend(incoming);
         self.has_polled = true;
+        self.modified = metadata.modified().ok();
         let mut events: Vec<_> = rotated.then_some(Event::Login).into_iter().collect();
         if let Some(end) = self.pending.iter().rposition(|&byte| byte == b'\n') {
             for line in self.pending[..end].split(|&byte| byte == b'\n') {

@@ -3,6 +3,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
+    time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
@@ -38,7 +39,7 @@ use windows_sys::{
 };
 
 use crate::{
-    native_layout::{NativeLayout, PerMonitorDpi},
+    native_layout::{AccessibleNames, NativeLayout, PerMonitorDpi},
     windows::{Font, box_at, draw_text, fill, font_handle, rgb},
 };
 
@@ -55,9 +56,14 @@ pub const EDITION: usize = 203;
 pub const INSPECT: usize = 204;
 pub const SETTINGS: usize = 205;
 pub const PREVIEW: usize = 206;
+pub const DIAGNOSTICS: usize = 207;
+pub const USE_LOG: usize = 208;
+pub const CLOSE: usize = 210;
+const LOG_CHOICES: usize = 209;
 const SURFACE: u32 = rgb(22, 25, 31);
-const READINESS_SIZE: (i32, i32) = (596, 200);
+const READINESS_SIZE: (i32, i32) = (596, 302);
 const STEAM_LOG: &str = r"steamapps\common\Path of Exile 2\logs\Client.txt";
+const EPIC_LOG: &str = r"Epic Games\Path of Exile 2\logs\Client.txt";
 const STANDALONE_LOG: &str = r"Grinding Gear Games\Path of Exile 2\logs\Client.txt";
 
 pub fn configured(state: Option<&Path>) -> io::Result<Option<PathBuf>> {
@@ -74,6 +80,10 @@ pub fn save(state: Option<&Path>, log: &Path) -> io::Result<()> {
 }
 
 pub fn detect() -> Option<PathBuf> {
+    detected_paths().into_iter().next()
+}
+
+fn detected_paths() -> Vec<PathBuf> {
     let program_files = [
         env::var_os("ProgramFiles(x86)"),
         env::var_os("ProgramFiles"),
@@ -84,24 +94,27 @@ pub fn detect() -> Option<PathBuf> {
             .flatten()
             .map(|root| Path::new(root).join("Steam")),
     );
-    for root in roots {
-        let local = root.join(STEAM_LOG);
-        if local.is_file() {
-            return Some(local);
-        }
+    available_logs(roots, program_files.iter().flatten().map(PathBuf::from))
+}
+
+fn available_logs(
+    steam_roots: impl IntoIterator<Item = PathBuf>,
+    program_files: impl IntoIterator<Item = PathBuf>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for root in steam_roots {
+        paths.push(root.join(STEAM_LOG));
         if let Ok(libraries) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf"))
-            && let Some(found) = steam_libraries(&libraries)
-                .map(|root| root.join(STEAM_LOG))
-                .find(|path| path.is_file())
         {
-            return Some(found);
+            paths.extend(steam_libraries(&libraries).map(|root| root.join(STEAM_LOG)));
         }
     }
-    program_files
-        .into_iter()
-        .flatten()
-        .map(|root| PathBuf::from(root).join(STANDALONE_LOG))
-        .find(|path| path.is_file())
+    for root in program_files {
+        paths.extend([root.join(STANDALONE_LOG), root.join(EPIC_LOG)]);
+    }
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| path.is_file() && seen.insert(path.as_os_str().to_ascii_lowercase()));
+    paths
 }
 
 fn steam_libraries(text: &str) -> impl Iterator<Item = PathBuf> + '_ {
@@ -170,7 +183,152 @@ pub enum Status {
     Missing,
     Unreadable,
     Waiting,
+    WaitingForEvent,
+    UnknownZone,
+    Stale,
+    Minimized,
+    Unfocused,
+    Hidden,
     Attached,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameDisplay {
+    Closed,
+    Minimized,
+    Unfocused,
+    Hidden,
+    Visible,
+}
+
+impl Status {
+    pub fn evaluate(
+        read_error: Option<io::ErrorKind>,
+        display: GameDisplay,
+        outdated: bool,
+        known_zone: Option<bool>,
+    ) -> Self {
+        match (read_error, display, outdated, known_zone) {
+            (Some(io::ErrorKind::NotFound), _, _, _) => Self::Missing,
+            (Some(_), _, _, _) => Self::Unreadable,
+            (_, GameDisplay::Closed, _, _) => Self::Waiting,
+            (_, _, true, _) => Self::Stale,
+            (_, GameDisplay::Minimized, _, _) => Self::Minimized,
+            (_, GameDisplay::Unfocused, _, _) => Self::Unfocused,
+            (_, GameDisplay::Hidden, _, _) => Self::Hidden,
+            (_, _, _, None) => Self::WaitingForEvent,
+            (_, _, _, Some(false)) => Self::UnknownZone,
+            (_, _, _, Some(true)) => Self::Attached,
+        }
+    }
+
+    pub fn heading(self) -> &'static str {
+        match self {
+            Self::Missing => "Game log not found",
+            Self::Unreadable => "Game log could not be read",
+            Self::Waiting => "Waiting for PoE 2",
+            Self::WaitingForEvent => "Waiting for a zone event",
+            Self::UnknownZone => "Zone outside this guide",
+            Self::Stale => "Game log predates this session",
+            Self::Minimized => "PoE 2 is minimized",
+            Self::Unfocused | Self::Hidden => "Campaign HUD is hidden",
+            Self::Attached => "Tracking a supported zone",
+        }
+    }
+
+    pub fn recovery(self) -> &'static str {
+        match self {
+            Self::Missing => {
+                "Launch PoE 2 to create the log, or browse to logs\\Client.txt under your Steam, standalone or Epic game folder."
+            }
+            Self::Unreadable => {
+                "Choose an accessible Client.txt. The overlay also retries the current path if the file becomes available."
+            }
+            Self::Waiting => {
+                "The log is readable. Start Path of Exile 2 in Windowed or Windowed Fullscreen mode."
+            }
+            Self::WaitingForEvent => {
+                "Enter a campaign area in PoE 2 to generate a new zone event, or open the manual guide while you wait."
+            }
+            Self::UnknownZone => {
+                "Enter a zone covered by the current campaign edition, or open the manual guide to find your next step."
+            }
+            Self::Stale => {
+                "Enter a new zone to refresh Client.txt. If the log stays old, select the current installation’s log below."
+            }
+            Self::Minimized => "Restore PoE 2 from the taskbar to show the campaign HUD.",
+            Self::Unfocused => {
+                "Focus PoE 2 or enable Keep the guide visible when PoE 2 loses focus in Settings."
+            }
+            Self::Hidden => {
+                "Bring PoE 2 into view in Windowed or Windowed Fullscreen mode. Settings can reset the HUD position."
+            }
+            Self::Attached => {
+                "The log is tracking this zone. If the HUD is out of view, use Windowed or Windowed Fullscreen and reset its position in Settings."
+            }
+        }
+    }
+}
+
+pub fn log_predates_game(modified: Option<SystemTime>, started: Option<SystemTime>) -> bool {
+    modified.zip(started).is_some_and(|(modified, started)| {
+        started
+            .duration_since(modified)
+            .is_ok_and(|age| age.as_secs() >= 2)
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum EventKind {
+    #[default]
+    None,
+    SessionBoundary,
+    SupportedZone,
+    UnknownZone,
+    CharacterLevel,
+    RewardGrant,
+}
+
+impl EventKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "None seen",
+            Self::SessionBoundary => "Session boundary",
+            Self::SupportedZone => "Supported zone entered",
+            Self::UnknownZone => "Unsupported or unknown zone entered",
+            Self::CharacterLevel => "Character level notice",
+            Self::RewardGrant => "Permanent reward grant",
+        }
+    }
+}
+
+fn route_version(version: &str) -> &str {
+    let first = version.split_whitespace().next().unwrap_or_default();
+    let mut parts = first.split('.');
+    if parts
+        .by_ref()
+        .take(3)
+        .filter(|part| {
+            (1..=4).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .count()
+        == 3
+        && parts.next().is_none()
+    {
+        first
+    } else {
+        "Unspecified"
+    }
+}
+
+pub fn diagnostics(status: Status, event: EventKind, version: &str) -> String {
+    format!(
+        "Overlay version: {}\r\nRoute version: {}\r\nTracking status: {}\r\nLast log event: {}",
+        env!("CARGO_PKG_VERSION"),
+        route_version(version),
+        status.heading(),
+        event.label()
+    )
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -217,7 +375,14 @@ pub struct StatusWindow {
     pub handle: HWND,
     heading: HWND,
     detail: HWND,
-    status: Status,
+    event: HWND,
+    logs: HWND,
+    choices: Vec<PathBuf>,
+    shown_on_request: bool,
+    dismissed: bool,
+    _accessible_names: AccessibleNames,
+    status: Option<Status>,
+    last_event: EventKind,
 }
 
 struct ReadinessLayout {
@@ -277,7 +442,7 @@ impl StatusWindow {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 612,
-                230,
+                334,
                 owner,
                 null_mut(),
                 instance,
@@ -302,64 +467,46 @@ impl StatusWindow {
                 0,
             );
             let heading = control(handle, w!("STATIC"), w!(""), (22, 36, 550, 36), 0, 0);
-            let detail = control(handle, w!("STATIC"), w!(""), (22, 77, 550, 43), 0, 0);
-            control(
-                handle,
-                w!("BUTTON"),
-                w!("Find Client.txt…"),
-                (22, 122, 138, 31),
-                BROWSE,
-                WS_TABSTOP,
-            );
-            control(
-                handle,
-                w!("BUTTON"),
-                w!("Preview overlay"),
-                (168, 122, 132, 31),
-                PREVIEW,
-                WS_TABSTOP,
-            );
-            control(
-                handle,
-                w!("BUTTON"),
-                w!("Settings"),
-                (308, 122, 90, 31),
-                SETTINGS,
-                WS_TABSTOP,
-            );
-            control(
-                handle,
-                w!("BUTTON"),
-                w!("Item Tools"),
-                (406, 122, 94, 31),
-                INSPECT,
-                WS_TABSTOP,
-            );
-            control(
-                handle,
-                w!("BUTTON"),
-                w!("Exit"),
-                (508, 122, 65, 31),
-                EXIT,
-                WS_TABSTOP,
-            );
+            let detail = control(handle, w!("STATIC"), w!(""), (22, 77, 550, 44), 0, 0);
+            let event = control(handle, w!("STATIC"), w!(""), (22, 124, 550, 20), 0, 0);
             control(
                 handle,
                 w!("STATIC"),
-                w!("Choose the guide for your character's campaign."),
-                (22, 168, 340, 22),
+                w!("Game logs"),
+                (22, 153, 350, 19),
                 0,
                 0,
             );
-            control(
+            let logs = CreateWindowExW(
+                0,
+                w!("COMBOBOX"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                22,
+                175,
+                392,
+                154,
                 handle,
-                w!("BUTTON"),
-                w!("Campaign Edition…"),
-                (406, 161, 167, 27),
-                EDITION,
-                WS_TABSTOP,
+                LOG_CHOICES as HMENU,
+                instance,
+                null(),
             );
-            if heading.is_null() || detail.is_null() {
+            for (id, caption, bounds) in [
+                (USE_LOG, w!("Use selected log"), (426, 172, 147, 29)),
+                (BROWSE, w!("Find Client.txt…"), (22, 211, 137, 31)),
+                (PREVIEW, w!("Manual guide"), (167, 211, 162, 31)),
+                (SETTINGS, w!("Settings"), (337, 211, 86, 31)),
+                (DIAGNOSTICS, w!("Diagnostics…"), (431, 211, 142, 31)),
+                (EDITION, w!("Campaign Edition…"), (22, 256, 156, 29)),
+                (INSPECT, w!("Item Tools"), (186, 256, 99, 29)),
+                (EXIT, w!("Exit overlay"), (456, 256, 117, 29)),
+            ] {
+                control(handle, w!("BUTTON"), caption, bounds, id, WS_TABSTOP);
+            }
+            if [heading, detail, event, logs]
+                .iter()
+                .any(|handle| handle.is_null())
+            {
                 let error = io::Error::last_os_error();
                 DestroyWindow(handle);
                 return Err(error);
@@ -375,50 +522,126 @@ impl StatusWindow {
                 handle,
                 heading,
                 detail,
-                status: Status::Attached,
+                event,
+                logs,
+                choices: Vec::new(),
+                shown_on_request: false,
+                dismissed: false,
+                _accessible_names: AccessibleNames::attach(
+                    handle,
+                    &[(LOG_CHOICES as u16, "Game logs")],
+                ),
+                status: None,
+                last_event: EventKind::None,
             })
         }
     }
 
-    pub fn update(&mut self, status: Status) {
-        if self.status == status {
+    pub fn refresh_logs(&mut self, current: &Path) {
+        let mut choices = detected_paths();
+        if !current.as_os_str().is_empty() && !choices.iter().any(|path| path.eq(current)) {
+            choices.insert(0, current.to_owned());
+        }
+        self.set_choices(choices, current);
+    }
+
+    fn set_choices(&mut self, choices: Vec<PathBuf>, current: &Path) {
+        if choices == self.choices && !choices.is_empty() {
+            if let Some(index) = self.choices.iter().position(|path| path.eq(current)) {
+                unsafe { SendMessageW(self.logs, CB_SETCURSEL, index, 0) };
+            }
             return;
         }
-        self.status = status;
-        let (heading, detail) = match status {
-            Status::Missing => (
-                w!("Game log not found"),
-                w!(
-                    "Start Path of Exile 2 to create its log, or choose the Client.txt file in your game’s logs folder."
-                ),
-            ),
-            Status::Unreadable => (
-                w!("Game log could not be read"),
-                w!(
-                    "Check that Client.txt is accessible, or choose another copy from your Path of Exile 2 installation."
-                ),
-            ),
-            Status::Waiting => (
-                w!("Waiting for PoE 2"),
-                w!(
-                    "The game log is ready. Start Path of Exile 2 in windowed or borderless mode to show the overlay."
-                ),
-            ),
-            Status::Attached => {
-                unsafe { ShowWindow(self.handle, SW_HIDE) };
-                return;
-            }
-        };
+        self.choices = choices;
         unsafe {
-            SetWindowTextW(self.heading, heading);
-            SetWindowTextW(self.detail, detail);
-            if IsWindowVisible(self.handle) == 0 {
-                ShowWindow(self.handle, SW_SHOWNOACTIVATE);
+            SendMessageW(self.logs, CB_RESETCONTENT, 0, 0);
+            for path in &self.choices {
+                let value = wide(&log_caption(path));
+                SendMessageW(self.logs, CB_ADDSTRING, 0, value.as_ptr() as LPARAM);
+            }
+            let enabled = !self.choices.is_empty();
+            if enabled {
+                let selected = self
+                    .choices
+                    .iter()
+                    .position(|path| path.eq(current))
+                    .unwrap_or(0);
+                SendMessageW(self.logs, CB_SETCURSEL, selected, 0);
+            } else {
+                SendMessageW(
+                    self.logs,
+                    CB_ADDSTRING,
+                    0,
+                    w!("No detected logs. Select Find Client.txt…") as LPARAM,
+                );
+                SendMessageW(self.logs, CB_SETCURSEL, 0, 0);
+            }
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+            EnableWindow(self.logs, i32::from(enabled));
+            EnableWindow(GetDlgItem(self.handle, USE_LOG as i32), i32::from(enabled));
+        }
+    }
+
+    pub fn selected_log(&self) -> Option<PathBuf> {
+        let index = unsafe { SendMessageW(self.logs, CB_GETCURSEL, 0, 0) };
+        self.choices.get(index as usize).cloned()
+    }
+
+    pub fn show(&mut self) {
+        self.shown_on_request = true;
+        self.dismissed = false;
+        unsafe {
+            ShowWindow(self.handle, SW_RESTORE);
+            SetForegroundWindow(self.handle);
+        }
+    }
+
+    pub fn close(&mut self) -> bool {
+        if !self.shown_on_request {
+            return false;
+        }
+        self.shown_on_request = false;
+        self.dismissed = true;
+        unsafe { ShowWindow(self.handle, SW_HIDE) };
+        true
+    }
+
+    pub fn update(&mut self, status: Status, event: EventKind) {
+        if self.status != Some(status) {
+            self.dismissed = false;
+        }
+        if self.status != Some(status) || self.last_event != event {
+            self.status = Some(status);
+            self.last_event = event;
+            unsafe {
+                SetWindowTextW(self.heading, wide(status.heading()).as_ptr());
+                SetWindowTextW(self.detail, wide(status.recovery()).as_ptr());
+                let text = format!("Last log event · {}", event.label());
+                SetWindowTextW(self.event, wide(&text).as_ptr());
+            }
+        }
+        let show = self.shown_on_request
+            || (!self.dismissed && !matches!(status, Status::Attached | Status::Unfocused));
+        unsafe {
+            if show != (IsWindowVisible(self.handle) != 0) {
+                ShowWindow(self.handle, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
         }
     }
 }
 
+fn log_caption(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if text.chars().count() <= 46 {
+        return text.into_owned();
+    }
+    let head: String = text.chars().take(10).collect();
+    let tail: Vec<_> = text.chars().rev().take(35).collect();
+    format!("{head}…{}", tail.into_iter().rev().collect::<String>())
+}
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
+}
 impl Drop for StatusWindow {
     fn drop(&mut self) {
         unsafe {
@@ -464,9 +687,12 @@ unsafe extern "system" fn status_proc(
     let id = wp & 0xffff;
     if message == WM_CLOSE
         || message == WM_COMMAND
-            && matches!(id, BROWSE | EXIT | EDITION | INSPECT | SETTINGS | PREVIEW)
+            && matches!(
+                id,
+                BROWSE | EXIT | EDITION | INSPECT | SETTINGS | PREVIEW | DIAGNOSTICS | USE_LOG
+            )
     {
-        let command = if message == WM_CLOSE { EXIT } else { id };
+        let command = if message == WM_CLOSE { CLOSE } else { id };
         unsafe {
             PostMessageW(
                 GetWindow(window, GW_OWNER),
@@ -506,13 +732,16 @@ unsafe extern "system" fn status_proc(
             let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
             let title = match item.CtlID as usize {
                 BROWSE => "Find Client.txt…",
-                PREVIEW => "Preview overlay",
+                PREVIEW => "Manual guide",
+                DIAGNOSTICS => "Diagnostics…",
+                USE_LOG => "Use selected log",
                 SETTINGS => "Settings",
                 INSPECT => "Item Tools",
                 EDITION => "Campaign Edition…",
-                EXIT => "Exit",
+                EXIT => "Exit overlay",
                 _ => return unsafe { DefWindowProcW(window, message, wp, lp) },
             };
+            let disabled = item.itemState & windows_sys::Win32::UI::Controls::ODS_DISABLED != 0;
             let background = if item.itemState & ODS_SELECTED != 0 {
                 rgb(60, 67, 81)
             } else if item.CtlID as usize == BROWSE {
@@ -528,7 +757,11 @@ unsafe extern "system" fn status_proc(
                 item.hDC,
                 item.rcItem,
                 title,
-                rgb(240, 241, 245),
+                if disabled {
+                    rgb(149, 156, 170)
+                } else {
+                    rgb(240, 241, 245)
+                },
                 font_size,
                 Font::Label,
                 DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER,
@@ -588,23 +821,162 @@ mod tests {
     }
 
     #[test]
+    fn discovers_steam_libraries_standalone_and_epic_logs_together() -> io::Result<()> {
+        let id = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("overlay-log-choices-{id}"));
+        let steam_root = root.join("Steam Fixture");
+        let library = root.join("Library Fixture");
+        let programs = root.join("Program Files Fixture");
+        let expected = [
+            library.join(STEAM_LOG),
+            programs.join(STANDALONE_LOG),
+            programs.join(EPIC_LOG),
+        ];
+        for log in &expected {
+            fs::create_dir_all(log.parent().unwrap())?;
+            fs::write(log, "Synthetic log fixture\n")?;
+        }
+        let folders = steam_root.join("steamapps/libraryfolders.vdf");
+        fs::create_dir_all(folders.parent().unwrap())?;
+        let path = library.to_string_lossy().replace('\\', r"\\");
+        fs::write(
+            &folders,
+            format!("\"path\" \"{path}\"\n\"path\" \"{path}\"\n"),
+        )?;
+        assert_eq!(available_logs([steam_root], [programs]), expected);
+        for file in expected.into_iter().chain([folders]) {
+            fs::remove_file(&file)?;
+            let mut directory = file.parent();
+            while let Some(path) = directory.filter(|path| *path != root) {
+                if fs::remove_dir(path).is_err() {
+                    break;
+                }
+                directory = path.parent();
+            }
+        }
+        fs::remove_dir(root)
+    }
+    #[test]
+    fn tracks_only_a_recognized_zone_from_the_current_session() {
+        use GameDisplay::*;
+        let state = Status::evaluate;
+        assert_eq!(
+            state(Some(io::ErrorKind::NotFound), Visible, false, None),
+            Status::Missing
+        );
+        assert_eq!(
+            state(Some(io::ErrorKind::PermissionDenied), Visible, false, None),
+            Status::Unreadable
+        );
+        assert_eq!(state(None, Closed, true, Some(true)), Status::Waiting);
+        assert_eq!(state(None, Visible, true, Some(true)), Status::Stale);
+        assert_eq!(state(None, Visible, false, None), Status::WaitingForEvent);
+        assert_eq!(
+            state(None, Visible, false, Some(false)),
+            Status::UnknownZone
+        );
+        assert_eq!(state(None, Visible, false, Some(true)), Status::Attached);
+        assert_eq!(state(None, Hidden, false, Some(true)), Status::Hidden);
+        assert_eq!(state(None, Unfocused, false, Some(true)), Status::Unfocused);
+        assert_eq!(state(None, Minimized, false, Some(true)), Status::Minimized);
+        let start = SystemTime::now();
+        assert!(log_predates_game(
+            Some(start - std::time::Duration::from_secs(60)),
+            Some(start)
+        ));
+        assert!(!log_predates_game(Some(start), Some(start)));
+        assert!(!log_predates_game(Some(start), None));
+    }
+
+    #[test]
+    fn long_log_labels_keep_the_drive_and_install_folder_visible() {
+        let shown = log_caption(Path::new(
+            r"W:\A very long Windows fixture folder\Another folder\Fixture Install\logs\Client.txt",
+        ));
+        assert!(shown.starts_with(r"W:\"));
+        assert!(shown.ends_with(r"Fixture Install\logs\Client.txt"));
+        assert_eq!(shown.chars().count(), 46);
+    }
+    #[test]
+    fn diagnostics_accept_only_structured_categories_and_a_numeric_route_version() {
+        let summary = diagnostics(
+            Status::UnknownZone,
+            EventKind::UnknownZone,
+            "0.5.5 Fixture_Player C:\\Fixture\\Client.txt raw chat and build export",
+        );
+        assert_eq!(
+            summary,
+            format!(
+                "Overlay version: {}\r\nRoute version: 0.5.5\r\nTracking status: Zone outside this guide\r\nLast log event: Unsupported or unknown zone entered",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        let summary = diagnostics(
+            Status::Stale,
+            EventKind::CharacterLevel,
+            "Fixture_Player C:\\Fixture\\Client.txt",
+        );
+        assert!(summary.contains("Route version: Unspecified"));
+        assert!(!summary.contains("Fixture"));
+    }
+
+    #[test]
     fn readiness_explains_each_state_and_keeps_every_button_reachable() -> io::Result<()> {
         use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
         let mut window = StatusWindow::create(null_mut())?;
+        window.set_choices(
+            vec![
+                PathBuf::from(r"W:\Fixture Steam\logs\Client.txt"),
+                PathBuf::from(r"E:\Fixture Epic\logs\Client.txt"),
+            ],
+            Path::new(r"W:\Fixture Steam\logs\Client.txt"),
+        );
+        assert_eq!(
+            window.selected_log().as_deref(),
+            Some(Path::new(r"W:\Fixture Steam\logs\Client.txt"))
+        );
+        unsafe { SendMessageW(window.logs, CB_SETCURSEL, 1, 0) };
+        assert_eq!(
+            window.selected_log().as_deref(),
+            Some(Path::new(r"E:\Fixture Epic\logs\Client.txt"))
+        );
         for (state, expected) in [
             (Status::Missing, "Game log not found"),
             (Status::Unreadable, "Game log could not be read"),
             (Status::Waiting, "Waiting for PoE 2"),
+            (Status::WaitingForEvent, "Waiting for a zone event"),
+            (Status::UnknownZone, "Zone outside this guide"),
+            (Status::Stale, "Game log predates this session"),
+            (Status::Minimized, "PoE 2 is minimized"),
+            (Status::Hidden, "Campaign HUD is hidden"),
         ] {
-            window.update(state);
+            window.update(state, EventKind::SessionBoundary);
             let mut title = [0; 128];
             let size = unsafe { GetWindowTextW(window.heading, &mut title[0], 128) };
             assert_eq!(String::from_utf16_lossy(&title[..size as usize]), expected);
             assert_ne!(unsafe { GetWindowTextLengthW(window.detail) }, 0);
         }
-        window.update(Status::Attached);
+        window.update(Status::Attached, EventKind::SupportedZone);
         assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
-        let ids = [BROWSE, PREVIEW, SETTINGS, INSPECT, EXIT, EDITION, BROWSE];
+        window.show();
+        assert_ne!(unsafe { IsWindowVisible(window.handle) }, 0);
+        assert!(window.close());
+        assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
+        let ids = [
+            LOG_CHOICES,
+            USE_LOG,
+            BROWSE,
+            PREVIEW,
+            SETTINGS,
+            DIAGNOSTICS,
+            EDITION,
+            INSPECT,
+            EXIT,
+            LOG_CHOICES,
+        ];
         for dpi in [96, 144, 192] {
             let suggested = box_at(80, 70, 920, 510);
             unsafe {

@@ -12,6 +12,11 @@ Settings and tools share the dark canvas, grouped navigation, owner-drawn button
 - **While tracking** · Resume following returns manual browsing to the last detected zone. Pass clicks through objectives controls the read-only HUD body. Both reflect the running HUD's state.
 - **Implementation** · `Dialog::apply_appearance`, `Dialog::update_tracking` and `Preferences::update` own these interactions. Change one persisted preference at a time so a HUD action and a Settings action can retain one another’s values.
 
+## Setup example · Tracking readiness
+
+Open Campaign Overlay from Start. The window separates a missing or unreadable log, a closed or minimized game, an old log, a pending zone event, a zone outside the guide, and a hidden HUD. A supported zone in a visible game shows the HUD. The Start shortcut reopens setup while it is running. The log chooser offers detected installations and opens the Windows picker for an alternate path. Manual guide uses the preview renderer with disposable progress. Diagnostics uses only version fields and fixed state and event labels.
+
+Use a disposable Windows directory and synthetic log to exercise missing, restored, and rotated paths. Try the manual guide and confirm it can be dismissed without writing campaign progress. Open diagnostics and compare its contents with a fixture that includes a synthetic name and path. Check layout and tab order at 96, 144, and 192 DPI. [log_setup.rs](../src/log_setup.rs)
 ## Tool example · Waystone Check
 
 - **Input** · Paste a copied Waystone or hand it off from Inspect Item. Show which rules profile is active and keep tablets distinct from the Waystone.

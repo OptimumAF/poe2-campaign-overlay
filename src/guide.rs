@@ -130,6 +130,7 @@ struct RouteFile {
 pub struct Guide {
     pub pages: Vec<Page>,
     pub coverage_notice: Option<String>,
+    pub version: String,
     route: RouteIdentity,
     index: HashMap<String, usize>,
     page_ids: HashMap<String, usize>,
@@ -213,6 +214,7 @@ impl Guide {
         let mut guide = Self {
             pages: route.pages,
             coverage_notice: route.coverage_notice,
+            version: route.version,
             route: route_identity,
             index: HashMap::new(),
             page_ids: HashMap::new(),

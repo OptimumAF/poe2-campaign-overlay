@@ -1587,8 +1587,7 @@ impl Dialog {
             }
             (Some(Status::Attached), _) => "Reading the PoE 2 log",
             (Some(Status::Waiting), _) => "Waiting for PoE 2 · log readable",
-            (Some(Status::Missing), _) => "Game log not found",
-            (Some(Status::Unreadable), _) => "Game log could not be read",
+            (Some(state), _) => state.heading(),
             (None, _) if self.preview => "Preview mode",
             (None, _) => "Campaign Overlay is not running",
         };
