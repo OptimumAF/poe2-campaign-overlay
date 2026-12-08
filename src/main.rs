@@ -8,6 +8,8 @@ mod build_screen;
 mod campaign_browser;
 mod campaign_edition;
 #[cfg(windows)]
+mod campaign_pace;
+#[cfg(windows)]
 mod character_review;
 mod client_log;
 mod craft_check;

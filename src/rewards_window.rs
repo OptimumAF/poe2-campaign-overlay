@@ -90,6 +90,9 @@ use spirit_controls::SpiritControls;
 #[path = "trade_controls.rs"]
 mod trade_controls;
 use trade_controls::TradeControls;
+#[path = "pace_controls.rs"]
+mod pace_controls;
+use pace_controls::PaceControls;
 #[path = "campaign_controls.rs"]
 mod campaign_controls;
 use campaign_controls::BrowserControls;
@@ -239,6 +242,7 @@ enum Section {
     Route,
     Ascendancy,
     Campaign,
+    Pace,
 }
 
 impl Section {
@@ -330,6 +334,7 @@ struct Dialog {
     route: RouteControls,
     ascendancy: AscendancyControls,
     campaign: BrowserControls,
+    pace: PaceControls,
     details_revealed: bool,
     open_cleanup: HWND,
     quest_fields: [HWND; 4],
@@ -1454,6 +1459,7 @@ impl Dialog {
         let route = RouteControls::new(window, progress_path.clone(), preview)?;
         let ascendancy = AscendancyControls::new(window, progress_path.clone())?;
         let campaign = BrowserControls::new(window)?;
+        let pace = PaceControls::new(window)?;
         let mut dialog = Self {
             window,
             checklist,
@@ -1511,6 +1517,7 @@ impl Dialog {
             route,
             ascendancy,
             campaign,
+            pace,
             details_revealed: false,
             open_cleanup,
             quest_fields: [quest, reward_choice, reason, save_choice],
@@ -1538,6 +1545,10 @@ impl Dialog {
                     (ascendancy_controls::REPORT, "Trial status and next step"),
                     (ascendancy_controls::TOTAL, "Ascendancy point total"),
                     (campaign_controls::QUERY, "Search the campaign"),
+                    (pace_controls::TARGET, "Personal pace target"),
+                    (pace_controls::CHARACTER, "Current character name"),
+                    (pace_controls::LEVEL, "Manual character level"),
+                    (pace_controls::REPORT, "Character and area level comparison"),
                     (campaign_controls::ACT, "Filter results by act"),
                     (
                         campaign_controls::RESULTS,
@@ -1743,6 +1754,11 @@ impl Dialog {
         } else if page == Section::Choices {
             self.reload_quest_choices();
         }
+        if page == Section::Pace {
+            self.pace.status.clear();
+            self.reload_appearance();
+            self.request_tracking();
+        }
         if page == Section::Campaign {
             let name = self.route_character();
             let preview = self
@@ -1814,6 +1830,9 @@ impl Dialog {
                 Section::Rewards | Section::Cleanup | Section::Ascendancy
             ) {
                 self.update_reward_tracking(None);
+            } else if self.page == Section::Pace {
+                self.pace.sync(None);
+                self.refresh(None);
             } else if self.page == Section::Town {
                 self.town
                     .set_context(None, self.checklist.active_name(), &self.linked);
@@ -2080,6 +2099,7 @@ impl Dialog {
             Section::Route => self.route.preset,
             Section::Ascendancy => self.ascendancy.first(self.selector),
             Section::Campaign => self.campaign.first(),
+            Section::Pace => self.pace.first(),
         }
     }
 
@@ -2590,6 +2610,10 @@ impl Dialog {
                 "Ascendancy Trials",
                 "Plan a campaign trial and record points after the altar grants them.",
             ),
+            Section::Pace => (
+                "Campaign Pace",
+                "Compare character and area levels, with optional XP and pace guidance.",
+            ),
             Section::Campaign => (
                 "Campaign Guide",
                 "Find a zone, quest, NPC, item or reward in the active route.",
@@ -3005,6 +3029,9 @@ impl Dialog {
         if self.page == Section::Campaign {
             self.campaign.paint(dc);
         }
+        if self.page == Section::Pace {
+            self.pace.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
@@ -3019,6 +3046,10 @@ impl Dialog {
             ROUTE_NAV => ("Route Preferences", self.page == Section::Route),
             ASCENDANCY_NAV => ("Ascendancy Trials", self.page == Section::Ascendancy),
             CAMPAIGN_NAV => ("Campaign Guide", self.page == Section::Campaign),
+            pace_controls::OPEN => ("Campaign Pace", false),
+            pace_controls::BACK => ("Overlay & Tracking", false),
+            pace_controls::APPLY => ("Use manual level", false),
+            pace_controls::CLEAR => ("Clear manual level", false),
             campaign_controls::CURRENT => ("Current objective", false),
             campaign_controls::RECAP => ("Session recap", false),
             campaign_controls::REVEAL => (self.campaign.reveal_title(), false),
@@ -3030,7 +3061,10 @@ impl Dialog {
             town_controls::COPY_SEARCH => ("Copy saved text", false),
             town_controls::DEFER_SEARCH => (self.town.defer_title(), false),
             town_controls::BACK_TO_HUD => (self.town.back_title(), false),
-            SETTINGS_NAV => ("Overlay & Tracking", self.page == Section::Overlay),
+            SETTINGS_NAV => (
+                "Overlay & Tracking",
+                matches!(self.page, Section::Overlay | Section::Pace),
+            ),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
             REFRESH_PROGRESS => ("Refresh report", false),
@@ -3109,6 +3143,10 @@ impl Dialog {
             campaign_controls::CURRENT,
             campaign_controls::RECAP,
             campaign_controls::REVEAL,
+            pace_controls::OPEN,
+            pace_controls::BACK,
+            pace_controls::APPLY,
+            pace_controls::CLEAR,
             CRAFT_PREVIEW,
             CRAFT_SAVE,
             INSPECT_PASTE,
@@ -3282,6 +3320,8 @@ impl Dialog {
                 ROUTE_NAV => Some(Section::Route),
                 ASCENDANCY_NAV => Some(Section::Ascendancy),
                 CAMPAIGN_NAV => Some(Section::Campaign),
+                pace_controls::OPEN => Some(Section::Pace),
+                pace_controls::BACK => Some(Section::Overlay),
                 _ => None,
             };
             if let Some(page) = page {
@@ -3496,6 +3536,43 @@ impl Dialog {
             }
             return Some(());
         }
+        if self.page == Section::Pace {
+            match (id, notification) {
+                (pace_controls::SHOW, BN_CLICKED) => {
+                    self.apply_appearance(|next| next.pace.show = !next.pace.show)
+                }
+                (pace_controls::XP, BN_CLICKED) => {
+                    self.apply_appearance(|next| next.pace.estimate_055 = !next.pace.estimate_055)
+                }
+                (pace_controls::TARGET, CBN_SELCHANGE) => {
+                    let target = self.pace.selected_target()?;
+                    self.apply_appearance(|next| next.pace.target = target);
+                }
+                (pace_controls::APPLY | pace_controls::CLEAR, BN_CLICKED) => {
+                    let result = if id == pace_controls::APPLY {
+                        self.pace.manual().and_then(|level| {
+                            crate::windows::send_manual_level(self.window, Some(&level))
+                        })
+                    } else {
+                        crate::windows::send_manual_level(self.window, None)
+                    };
+                    self.pace.status = match result {
+                        Ok(()) => {
+                            self.request_tracking();
+                            if id == pace_controls::APPLY {
+                                "Manual level applied for this login.".into()
+                            } else {
+                                "Manual level cleared.".into()
+                            }
+                        }
+                        Err(error) => error.to_string(),
+                    };
+                    self.refresh_status(None);
+                }
+                _ => return None,
+            }
+            return Some(());
+        }
         if self.page == Section::Campaign {
             self.campaign.command(id, notification)?;
             self.refresh_status(None);
@@ -3684,6 +3761,11 @@ impl Dialog {
         self.ascendancy
             .show(self.page == Section::Ascendancy && !gated);
         self.campaign.show(self.page == Section::Campaign);
+        self.pace.show(
+            self.page == Section::Pace,
+            self.page == Section::Overlay,
+            self.preferences.pace,
+        );
         set_visible(self.open_cleanup, rewards_visible);
         {
             let mut cleanup = self.cleanup.borrow_mut();
@@ -3868,6 +3950,14 @@ impl Dialog {
             } else {
                 self.route.status.clone()
             }
+        } else if self.page == Section::Pace {
+            if let Some(error) = error {
+                format!("Could not save campaign pace settings. {error}")
+            } else if self.pace.status.is_empty() {
+                "The signed gap is character level minus area level.".into()
+            } else {
+                self.pace.status.clone()
+            }
         } else if self.page == Section::Campaign {
             self.campaign.status().to_owned()
         } else if self.page == Section::Ascendancy {
@@ -4036,6 +4126,10 @@ unsafe extern "system" fn window_proc(
                         }
                         Section::Town => dialog.request_tracking(),
                         Section::Campaign => dialog.request_campaign(),
+                        Section::Pace => {
+                            dialog.reload_appearance();
+                            dialog.request_tracking();
+                        }
                         Section::Review => {
                             dialog.request_tracking();
                             dialog.review.tick();
@@ -4180,6 +4274,12 @@ unsafe extern "system" fn window_proc(
                         };
                         if dialog.page == Section::Overlay {
                             dialog.update_tracking(Some(&tracking));
+                        } else if dialog.page == Section::Pace {
+                            let status_changed = dialog.pace.sync(tracking.pace);
+                            dialog.pace.show(true, false, dialog.preferences.pace);
+                            if status_changed {
+                                dialog.refresh_status(None);
+                            }
                         } else if dialog.page == Section::Town {
                             dialog.update_reward_tracking(Some(&tracking));
                             let character = tracking
@@ -4266,6 +4366,7 @@ unsafe extern "system" fn window_proc(
                         17 => Section::Route,
                         18 => Section::Ascendancy,
                         19 => Section::Campaign,
+                        20 => Section::Pace,
                         _ => Section::Overlay,
                     });
                 }
@@ -4778,6 +4879,7 @@ mod tests {
                         objectives_locked: Some(true),
                         reward_history: Some(HistoryStatus::Checking),
                         town: None,
+                        pace: None,
                     }));
                     assert_eq!(
                         window_text(window.item(TRACKING_LOG)),
@@ -5456,6 +5558,7 @@ mod tests {
                     objectives_locked: Some(true),
                     reward_history: None,
                     town: None,
+                    pace: None,
                 };
                 DIALOG.with(|slot| {
                     slot.borrow_mut()
@@ -5826,6 +5929,7 @@ mod tests {
                         Section::Route,
                         Section::Ascendancy,
                         Section::Campaign,
+                        Section::Pace,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

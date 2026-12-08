@@ -1929,6 +1929,17 @@ impl Tracker {
             .rules()
     }
 
+    #[cfg(windows)]
+    pub fn reviewed_xp_area(&self, area: &str) -> bool {
+        !self.holding_edition_destination()
+            && self.guide.identity() == &RouteIdentity::bundled()
+            && self.guide.early_access_patch_matches("0.5.5")
+            && self.guide.find(area).is_some_and(|index| {
+                let page = &self.guide.pages[index];
+                !page.town() && !matches!(page.id(), "trial-of-the-sekhemas" | "temple-of-chaos")
+            })
+    }
+
     pub fn show_ascendancy_link(&self) -> bool {
         !self.atlas()
             && !self.cleaning_up()
@@ -3411,6 +3422,22 @@ mod tests {
         assert_eq!(tracker.page, pinned);
         assert!(!tracker.follow);
         assert!(tracker.detour_status().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn xp_model_is_scoped_to_reviewed_campaign_combat_areas() {
+        let mut tracker = Tracker::new(Guide::bundled(Edition::EarlyAccess).unwrap(), None);
+        assert!(tracker.reviewed_xp_area("G3_6_2"));
+        assert!(!tracker.reviewed_xp_area("G2_town"));
+        assert!(!tracker.reviewed_xp_area("G2_13"));
+        assert!(!tracker.reviewed_xp_area("G3_10_airlock"));
+        assert!(!tracker.reviewed_xp_area("Fixture_Unknown_Zone"));
+        tracker.guide.version = "0.6.0 fixture".into();
+        assert!(!tracker.reviewed_xp_area("G3_6_2"));
+
+        let tracker = Tracker::new(Guide::bundled(Edition::FullRelease).unwrap(), None);
+        assert!(!tracker.reviewed_xp_area("G3_6_2"));
     }
 
     #[test]

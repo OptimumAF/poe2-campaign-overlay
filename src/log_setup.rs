@@ -350,6 +350,8 @@ pub struct TrackingStatus {
     pub reward_history: Option<crate::client_log::history::HistoryStatus>,
     #[serde(default)]
     pub town: Option<crate::town_errands::Visit>,
+    #[serde(default)]
+    pub pace: Option<crate::campaign_pace::Report>,
 }
 
 impl TrackingStatus {

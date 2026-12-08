@@ -30,6 +30,7 @@ pub struct Preferences {
     pub screen_guidance_beta: bool,
     pub compact: bool,
     pub position_offset: (i32, i32),
+    pub pace: crate::campaign_pace::Settings,
 }
 
 impl Default for Preferences {
@@ -41,6 +42,7 @@ impl Default for Preferences {
             screen_guidance_beta: false,
             compact: false,
             position_offset: (0, 0),
+            pace: Default::default(),
         }
     }
 }
@@ -172,6 +174,11 @@ mod tests {
             screen_guidance_beta: true,
             compact: true,
             position_offset: (48, 19),
+            pace: crate::campaign_pace::Settings {
+                show: true,
+                estimate_055: true,
+                target: Some(2),
+            },
         };
         selected.save(Some(&path))?;
         assert!(Preferences::load(Some(&path))? == selected);

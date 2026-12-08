@@ -44,6 +44,7 @@ use crate::{
     build::Link,
     build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
     campaign_edition::{Selection as CampaignSelection, paired_file},
+    campaign_pace::{self, Session as PaceSession},
     client_log::{
         Area, ClientLog, Event, Update,
         history::{HistoryStatus, RewardHistory},
@@ -198,6 +199,7 @@ struct Overlay {
     status_window: Option<StatusWindow>,
     log: ClientLog,
     last_detected_zone: Option<Area>,
+    pace: PaceSession,
     reminders: Vec<Reminder>,
     next_log_detection: Instant,
     reward_history: Option<RewardHistory>,
@@ -292,6 +294,42 @@ pub fn send_tool_pin(preview: bool, sender: HWND, pin: Option<&Pin>) -> io::Resu
         ));
     }
     Ok(())
+}
+
+pub fn send_manual_level(sender: HWND, level: Option<&campaign_pace::Level>) -> io::Result<()> {
+    let target = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+    if target.is_null() {
+        return Err(io::Error::other(
+            "Open the campaign overlay while playing to enter a manual level.",
+        ));
+    }
+    let bytes = serde_json::to_vec(&level)?;
+    let data = COPYDATASTRUCT {
+        dwData: campaign_pace::MANUAL_MESSAGE,
+        cbData: bytes.len() as u32,
+        lpData: bytes.as_ptr().cast_mut().cast(),
+    };
+    let mut accepted = 0;
+    let delivered = unsafe {
+        SendMessageTimeoutW(
+            target,
+            WM_COPYDATA,
+            sender as WPARAM,
+            &data as *const _ as LPARAM,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            400,
+            &mut accepted,
+        )
+    };
+    match (delivered != 0, accepted) {
+        (true, 1) => Ok(()),
+        (true, 2) => Err(io::Error::other(
+            "Use the current character's name shown by tracking.",
+        )),
+        _ => Err(io::Error::other(
+            "Start PoE 2 and wait for active log tracking, then try again.",
+        )),
+    }
 }
 
 pub fn focus_existing(preview: bool) -> bool {
@@ -401,6 +439,7 @@ pub fn run(
             status_window: None,
             log,
             last_detected_zone: None,
+            pace: PaceSession::default(),
             reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history,
@@ -790,6 +829,22 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     }
                     let bytes = std::slice::from_raw_parts(data.lpData.cast::<u8>(), length);
                     let result = match data.dwData {
+                        campaign_pace::MANUAL_MESSAGE
+                            if !app.preview
+                                && game_window().is_some()
+                                && app.log_error.is_none()
+                                && !app.log_is_old() =>
+                        {
+                            if let Ok(level) = serde_json::from_slice(bytes) {
+                                if !app.pace.use_manual(level) {
+                                    return Some(2);
+                                }
+                                app.dirty = true;
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         tool_hub::PIN_MESSAGE => tool_hub::read_pin(bytes)
                             .is_some_and(|pin| app.set_tool_pin(window, pin)),
                         CONFIRM_MESSAGE if app.tracked_town().is_some() => {
@@ -1477,6 +1532,8 @@ impl Overlay {
     fn refresh_game_session(&mut self, game: Option<HWND>) {
         if self.game_session.map(|(window, _)| window) != game {
             self.game_session = game.map(|window| (window, game_start(window)));
+            self.pace = PaceSession::default();
+            self.dirty |= self.prefs.pace.show;
             if self.log_is_old() {
                 self.last_detected_zone = None;
             }
@@ -1518,6 +1575,16 @@ impl Overlay {
         self.tracker.town_visit()
     }
 
+    fn pace_report(&self) -> campaign_pace::Report {
+        let stale = self.log_is_old() || (self.log_error.is_some() && self.pace.has_evidence());
+        let supported = self
+            .pace
+            .area
+            .as_ref()
+            .is_some_and(|area| self.tracker.reviewed_xp_area(&area.id));
+        self.pace.report(stale, supported)
+    }
+
     fn tracking_status(&self) -> TrackingStatus {
         let zone = self.last_detected_zone.as_ref().map(|area| {
             self.tracker.guide.find(&area.id).map_or_else(
@@ -1538,6 +1605,7 @@ impl Overlay {
             objectives_locked: Some(self.tracker.tasks_locked),
             reward_history: self.history_status,
             town: self.tracked_town(),
+            pace: (!self.preview && game_window().is_some()).then(|| self.pace_report()),
         }
     }
 
@@ -1709,6 +1777,7 @@ impl Overlay {
         let before_zone = self.tracker.zone.clone();
         let page = self.tracker.page;
         let previous_error = self.log_error;
+        let previous_pace = self.prefs.pace.show.then(|| self.pace_report());
         let mut completed = self
             .state_path
             .as_deref()
@@ -1724,7 +1793,11 @@ impl Overlay {
                     if self.log_is_old() {
                         self.last_detected_zone = None;
                     } else {
+                        if update.replay {
+                            self.pace = PaceSession::default();
+                        }
                         for event in &update.events {
+                            self.pace.observe(event);
                             self.last_log_event = match event {
                                 Event::Area(area) => {
                                     self.last_detected_zone = Some(area.clone());
@@ -1787,7 +1860,8 @@ impl Overlay {
             self.reminders = reminders;
             self.dirty = true;
         }
-        self.dirty |= previous_error != self.log_error;
+        self.dirty |= previous_error != self.log_error
+            || previous_pace.is_some_and(|prior| prior != self.pace_report());
     }
 
     fn choices_for_zone(&self, build: Option<&str>) -> Vec<Reminder> {
@@ -1852,6 +1926,7 @@ impl Overlay {
             log
         };
         self.last_detected_zone = None;
+        self.pace = PaceSession::default();
         self.last_log_event = EventKind::None;
         self.tracker.apply_log(Update {
             replay: false,
@@ -2390,6 +2465,11 @@ impl Overlay {
                 y = start + 29 + measure(dc, text, WIDTH - 52).min(120);
                 (box_at(8, start, WIDTH - 8, y), text)
             });
+        let pace_line = (self.prefs.pace.show && y + 22 <= body_limit).then(|| {
+            let bounds = box_at(16, y + 2, WIDTH - 16, y + 22);
+            y += 22;
+            (bounds, self.pace_report().compact(self.prefs.pace))
+        });
         let stacked_notices = compact
             && [
                 self.details.resume_rect,
@@ -2540,6 +2620,9 @@ impl Overlay {
                 Font::Body,
                 line | DT_RIGHT,
             );
+        }
+        if let Some((bounds, pace)) = pace_line {
+            draw_label(dc, bounds, &pace, TEXT, 13, Font::Body, line);
         }
         for (bounds, notice) in coverage {
             draw_label(dc, bounds, notice, MUTED, 12, Font::Body, line);
@@ -3930,6 +4013,7 @@ mod tests {
             status_window: None,
             log: ClientLog::new(PathBuf::new()),
             last_detected_zone: None,
+            pace: PaceSession::default(),
             reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history: None,
