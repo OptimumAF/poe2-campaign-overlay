@@ -46,7 +46,8 @@
           "after": "red-vale-runes",
           "destination": "grelwood",
           "town_errand": true,
-          "hide_after": "grelwood-seals"
+          "hide_after": "grelwood-seals",
+          "town_contact": "Renly"
         },
         {
           "id": "report-broken-seals",
@@ -54,14 +55,16 @@
           "after": "grelwood-seals",
           "destination": "grim-tangle",
           "town_errand": true,
-          "hide_after": "lachlann-ring"
+          "hide_after": "lachlann-ring",
+          "town_contact": "Una"
         },
         {
           "id": "free-hooded-one",
           "text": "After Lachlann, give his ring to Una to free the Hooded One.",
           "after": "lachlann-ring",
           "destination": "hunting-grounds",
-          "town_errand": true
+          "town_errand": true,
+          "town_contact": "Una"
         }
       ]
     },
@@ -409,20 +412,24 @@
             "free-halani",
             "zalmaraths-ruby"
           ],
-          "town_errand": true
+          "town_errand": true,
+          "town_contact": "Zarka"
         },
         {
           "id": "sound-horn",
           "text": "Move the caravan to the sandstorm and blow the Horn of the Vastiri.",
           "after": "hand-in-horn-components",
-          "destination": "deshar"
+          "destination": "deshar",
+          "town_errand": true,
+          "town_contact": "Desert Map and caravan horn"
         }
       ],
       "reward": {
         "id": "hand-in-final-letter",
         "text": "Give the Final Letter to Shambrin and claim the passive-point book.",
         "after": "deshar-final-letter",
-        "town_errand": true
+        "town_errand": true,
+        "town_contact": "Shambrin"
       },
       "branch_plan": {
         "after": "start-horn-quest",
@@ -792,7 +799,9 @@
           "id": "hand-in-corpse-snake-venom",
           "text": "Give the Corpse-Snake Venom to Servi.",
           "after": "corpse-snake-venom",
-          "town_errand": true
+          "town_errand": true,
+          "town_contact": "Servi",
+          "optional": true
         },
         {
           "id": "depart-for-kingsmarch",
@@ -1149,7 +1158,8 @@
           "text": "Report the three weapon pieces to the Hooded One, then ask Makoru to sail to Arastas.",
           "after": "sail-for-third-edict",
           "town_errand": true,
-          "destination": "arastas"
+          "destination": "arastas",
+          "town_contact": "The Hooded One and Makoru"
         },
         {
           "id": "unlock-plunders-point",

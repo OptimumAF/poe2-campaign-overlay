@@ -11,6 +11,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | Feature | What you can do |
 | --- | --- |
 | Campaign guide | Follow zones from the game log, browse with **[** and **]**, and see the next objective in compact mode. Unlock the overlay to hover over recommendations for context. Pin a step before a detour, use **Resume route** to return, and pick up where you left off when switching characters. |
+| Town Errands | Batch the hand-ins ready in your current town. Save optional vendor searches per character and act or linked build, defer them, and copy the saved text on request. |
 | Permanent Rewards | Keep separate checklists for each character. The overlay checks recognized grants and flags unconfirmed rewards before leaving an act. Use the checklist to mark other rewards by hand. |
 | Overlay Settings | Adjust the backdrop, opacity, and position, lock objective rows for click-through, and see the watched log, last zone, and active checklist. **Preview overlay** lets you try placement and hotkeys from the desktop. |
 | Campaign Edition and Saved Progress | Choose a route and local profile, preview a character migration, and review saved checkmarks that could not be matched. [Campaign editions](docs/campaign-editions.md) |
@@ -42,13 +43,14 @@ The tool screenshots use synthetic character, item, and build data. The gameplay
 
 Open **Manual guide** from the setup window to preview an objective without a game log. Drag the header to position the preview, use `[` and `]` to browse, and press Esc to close. Preview progress stays in memory. Reopen **Campaign Overlay** from Start to return to setup while tracking. **Diagnostics** shows the overlay and route versions, tracking state, and the last event category in a shareable summary.
 When you portal away from an unfinished task or pass a guide gate early, the HUD keeps a return destination for the active character. **Follow here** switches guidance to the current zone. Check an objective after completing it in game, and select its check again to correct it.
+Open **Town Errands** from the town HUD banner or Settings. Confirm a hand-in after completing it in PoE 2. **Back to HUD** returns to the tracked route. For vendor searches, select an act or the linked build, enter a name and up to 50 characters of search text, and choose **Save search**. **Copy saved text** copies the selection for you to paste in game. **Defer** keeps the reminder available to restore on a later visit.
 The app runs on Windows 10 22H2 or Windows 11 with x64 compatibility. Players can use campaign tracking and Smart Rolling’s starter catalog without Git, Rust, a terminal, or PoB2. Character Review and build guidance use PoB2 data.
 
 ## Updates and privacy
 
 Close the overlay before updating and choose the same folder. Setup reads existing settings and progress beside the executable. Uninstall removes the application and its Start menu entries while leaving player saves in the install folder.
 
-The overlay reads the English game log for zones, character identity when available, and recognized reward grants. It saves progress locally and has no telemetry or game account login. For profiles that backfill older rewards, a local cache stores the log position, character and zone context, and recognized reward IDs. The cache contains no chat or log copies. Optional build screen scans are requested manually and keep screen pixels in memory. Item Tools can read a copied item on request. Use synthetic logs, names, and build examples when filing issues. [Build Planner format](https://www.pathofexile.com/developer/docs)
+The overlay reads the English game log for zones, character identity when available, and recognized reward grants. It saves progress locally and has no telemetry or game account login. For profiles that backfill older rewards, a local cache stores the log position, character and zone context, and recognized reward IDs. The cache contains no chat or log copies. Optional build screen scans are requested manually and keep screen pixels in memory. Item Tools can read a copied item on request. Town Errands stores vendor searches and deferral choices locally by character and scope. Use synthetic logs, names, and build examples when filing issues. [Build Planner format](https://www.pathofexile.com/developer/docs)
 
 ## Windows signing
 

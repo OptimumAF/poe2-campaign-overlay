@@ -89,6 +89,9 @@ use spirit_controls::SpiritControls;
 #[path = "trade_controls.rs"]
 mod trade_controls;
 use trade_controls::TradeControls;
+#[path = "town_controls.rs"]
+mod town_controls;
+use town_controls::TownControls;
 #[path = "waystone_controls.rs"]
 mod waystone_controls;
 use waystone_controls::WaystoneControls;
@@ -150,6 +153,7 @@ const TOOL_FILTER_TAB: u16 = 174;
 const TOOL_SPIRIT_TAB: u16 = 175;
 const TOOL_TRADE_TAB: u16 = 176;
 const REVIEW_NAV: u16 = 177;
+const TOWN_NAV: u16 = 237;
 const QUEST_NAV: u16 = 210;
 const QUEST_PICK: u16 = 211;
 const REWARD_PICK: u16 = 212;
@@ -175,16 +179,17 @@ const RULE: u32 = rgb(49, 54, 63);
 const COMPACT_HUD: u16 = 217;
 const RESET_HUD_POSITION: u16 = 218;
 const SETTINGS_CANVAS: (i32, i32) = (850, 650);
-const NAVIGATION: [(u16, &str, i32); 9] = [
+const NAVIGATION: [(u16, &str, i32); 10] = [
     (REWARDS_NAV, "Permanent Rewards", 116),
     (QUEST_NAV, "Quest Choices", 150),
     (EDITION_NAV, "Campaign Edition", 184),
     (PROGRESS_NAV, "Saved Progress", 218),
-    (BUILD_NAV, "Build Guidance", 282),
-    (REVIEW_NAV, "Character Review", 316),
-    (INSPECT_NAV, "Item Tools", 380),
-    (CRAFT_NAV, "Smart Rolling", 414),
-    (SETTINGS_NAV, "Overlay & Tracking", 478),
+    (TOWN_NAV, "Town Errands", 252),
+    (BUILD_NAV, "Build Guidance", 316),
+    (REVIEW_NAV, "Character Review", 350),
+    (INSPECT_NAV, "Item Tools", 414),
+    (CRAFT_NAV, "Smart Rolling", 448),
+    (SETTINGS_NAV, "Overlay & Tracking", 512),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,6 +209,7 @@ enum Section {
     Tools,
     Trade,
     Review,
+    Town,
 }
 
 impl Section {
@@ -275,6 +281,7 @@ struct Dialog {
     tool_tabs: [HWND; 6],
     trade: TradeControls,
     review: ReviewControls,
+    town: TownControls,
     quest_fields: [HWND; 4],
     quest_open_build: HWND,
     quest_group: usize,
@@ -706,6 +713,10 @@ pub fn show_settings(path: Option<PathBuf>, group: usize, log_path: PathBuf) -> 
     open(path, false, group, true, Section::Overlay, log_path, None).map(|_| ())
 }
 
+pub fn show_town(path: Option<PathBuf>, log_path: PathBuf) -> io::Result<()> {
+    open(path, false, 0, true, Section::Town, log_path, None).map(|_| ())
+}
+
 pub fn show_build(path: Option<PathBuf>, group: usize, log_path: PathBuf) -> io::Result<()> {
     open(path, false, group, true, Section::Build, log_path, None).map(|_| ())
 }
@@ -946,6 +957,12 @@ impl Dialog {
         };
         let group = entry.0.min(group_limit - 1);
         let preferences = Preferences::load(prefs_path.as_deref()).unwrap_or_default();
+        let town = TownControls::new(
+            window,
+            progress_path
+                .as_deref()
+                .map(|path| paired_file(path, "town-searches")),
+        )?;
         for (id, title, top) in NAVIGATION {
             control(
                 window,
@@ -1348,6 +1365,7 @@ impl Dialog {
             tool_tabs,
             trade,
             review,
+            town,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_open_build,
             quest_group: 0,
@@ -1369,6 +1387,12 @@ impl Dialog {
                     (BACKDROP, "Guide background"),
                     (OPACITY, "Dimmed background transparency"),
                     (TRACKING_LOG, "Watched game log"),
+                    (town_controls::REPORT, "Town hand-in checklist"),
+                    (town_controls::HAND_INS, "Eligible town hand-ins"),
+                    (town_controls::SEARCH_SCOPE, "Vendor search act or build"),
+                    (town_controls::SAVED_SEARCH, "Saved vendor searches"),
+                    (town_controls::SEARCH_NAME, "Vendor search name"),
+                    (town_controls::SEARCH_TEXT, "Vendor search text"),
                     (BUILD_SOURCE, "PoB2 build file or export code"),
                     (BUILD_CHARACTER, "Character for Build Planner"),
                     (BUILD_LEVEL, "Character level"),
@@ -1486,6 +1510,11 @@ impl Dialog {
             dialog.update_tool_context();
         } else if dialog.page == Section::Trade {
             dialog.trade.enter();
+        } else if dialog.page == Section::Town {
+            dialog
+                .town
+                .enter(&dialog.linked, dialog.checklist.active_name());
+            dialog.request_tracking();
         } else if dialog.page == Section::Review {
             dialog.review.enter();
             dialog.request_tracking();
@@ -1505,6 +1534,11 @@ impl Dialog {
         }
         if page == Section::Trade {
             self.trade.enter();
+        }
+        if page == Section::Town {
+            self.town
+                .refresh_build(&self.linked, self.checklist.active_name());
+            self.request_tracking();
         }
         if page == Section::Review {
             self.review.enter();
@@ -1553,6 +1587,10 @@ impl Dialog {
                 self.review.update_tracking(None);
             } else if self.page == Section::Rewards {
                 self.update_reward_history(None);
+            } else if self.page == Section::Town {
+                self.town
+                    .set_context(None, self.checklist.active_name(), &self.linked);
+                self.refresh_status(None);
             } else {
                 self.update_tracking(None);
             }
@@ -1753,6 +1791,7 @@ impl Dialog {
             Section::Trade => self.trade.first(),
             Section::Review => self.review.first(),
             Section::Tools => self.hub.first(),
+            Section::Town => self.town.first(),
         }
     }
 
@@ -2158,9 +2197,9 @@ impl Dialog {
         );
         for (text, top) in [
             ("CAMPAIGN", 92),
-            ("BUILDS", 259),
-            ("ITEMS", 357),
-            ("APP", 455),
+            ("BUILDS", 293),
+            ("ITEMS", 391),
+            ("APP", 489),
         ] {
             draw_text(
                 dc,
@@ -2230,6 +2269,10 @@ impl Dialog {
                 "Review your saved gear and supports for the area you’re in.",
             ),
             Section::Tools => ("Item Tools", "Search by tool or task, or choose a tab."),
+            Section::Town => (
+                "Town Errands",
+                "Finish ready hand-ins and prepare vendor searches for this character.",
+            ),
         };
         draw_text(
             dc,
@@ -2552,11 +2595,20 @@ impl Dialog {
                 DT_SINGLELINE,
             );
         }
+        if self.page == Section::Town {
+            self.town.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
         let (title, selected) = match item.CtlID as u16 {
             REWARDS_NAV => ("Permanent Rewards", self.page == Section::Rewards),
+            TOWN_NAV => ("Town Errands", self.page == Section::Town),
+            town_controls::CONFIRM => ("Mark hand-in done", false),
+            town_controls::SAVE_SEARCH => ("Save search", false),
+            town_controls::COPY_SEARCH => ("Copy saved text", false),
+            town_controls::DEFER_SEARCH => (self.town.defer_title(), false),
+            town_controls::BACK_TO_HUD => (self.town.back_title(), false),
             SETTINGS_NAV => ("Overlay & Tracking", self.page == Section::Overlay),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
@@ -2766,6 +2818,13 @@ impl Dialog {
     }
 
     fn command(&mut self, id: u16, notification: u32, source: HWND) -> Option<()> {
+        if self.page == Section::Town && self.town.command(id, notification) {
+            if id == town_controls::CONFIRM {
+                self.request_tracking();
+            }
+            self.refresh_status(None);
+            return Some(());
+        }
         if notification == BN_CLICKED {
             let page = match id {
                 REWARDS_NAV => Some(Section::Rewards),
@@ -2777,6 +2836,7 @@ impl Dialog {
                 INSPECT_NAV => Some(Section::Tools),
                 QUEST_NAV => Some(Section::Choices),
                 REVIEW_NAV => Some(Section::Review),
+                TOWN_NAV => Some(Section::Town),
                 _ => None,
             };
             if let Some(page) = page {
@@ -3079,6 +3139,7 @@ impl Dialog {
         );
         self.spirit.show(self.page == Section::Spirit);
         self.review.show(self.page == Section::Review);
+        self.town.show(self.page == Section::Town);
         self.trade.show(
             self.page == Section::Trade,
             self.inspect.item.current().is_some(),
@@ -3215,6 +3276,13 @@ impl Dialog {
             self.spirit.status.clone()
         } else if self.page == Section::Trade {
             self.trade.status.clone()
+        } else if self.page == Section::Town {
+            if self.town.status.is_empty() {
+                "Choose a saved character in Permanent Rewards to prepare searches between visits."
+                    .into()
+            } else {
+                self.town.status.clone()
+            }
         } else if self.page == Section::Review {
             self.review.status().into()
         } else if self.page == Section::Build {
@@ -3337,6 +3405,7 @@ unsafe extern "system" fn window_proc(
                             dialog.update_observed();
                             dialog.request_tracking();
                         }
+                        Section::Town => dialog.request_tracking(),
                         Section::Review => {
                             dialog.request_tracking();
                             dialog.review.tick();
@@ -3452,6 +3521,15 @@ unsafe extern "system" fn window_proc(
                             dialog.update_tracking(Some(&tracking));
                         } else if dialog.page == Section::Rewards {
                             dialog.update_reward_history(tracking.reward_history);
+                        } else if dialog.page == Section::Town {
+                            let character = tracking
+                                .character
+                                .as_deref()
+                                .or_else(|| dialog.checklist.active_name());
+                            dialog
+                                .town
+                                .set_context(tracking.town, character, &dialog.linked);
+                            dialog.refresh_status(None);
                         } else if dialog.page == Section::Review {
                             dialog.review.update_tracking(Some(tracking));
                             if window_text(dialog.status) != dialog.review.status() {
@@ -3511,6 +3589,7 @@ unsafe extern "system" fn window_proc(
                         12 => Section::Tools,
                         13 => Section::Trade,
                         14 => Section::Review,
+                        15 => Section::Town,
                         _ => Section::Overlay,
                     });
                 }
@@ -3730,6 +3809,8 @@ mod tests {
         fs::remove_file(path.with_file_name("rewards.full-release._.lock"))?;
         fs::remove_file(path.with_file_name("build-link.json"))?;
         fs::remove_file(path.with_file_name("quest-choices.json"))?;
+        fs::remove_file(path.with_file_name("town-searches.json"))?;
+        fs::remove_file(path.with_file_name("town-searches.lock"))?;
         fs::remove_file(path.with_file_name("waystone-profiles.json"))?;
         fs::remove_file(path.with_file_name(tool_hub::FILE))?;
         let trade_path = path.with_file_name(crate::trade_search::FILE);
@@ -3773,6 +3854,21 @@ mod tests {
                 unsafe { SendMessageW(self.0, WM_COMMAND, command, control as LPARAM) };
             }
 
+            fn select(&self, id: u16, index: usize) {
+                unsafe {
+                    let control = self.item(id);
+                    assert_eq!(
+                        SendMessageW(control, CB_SETCURSEL, index, 0),
+                        index as isize
+                    );
+                    SendMessageW(
+                        self.0,
+                        WM_COMMAND,
+                        usize::from(id) | ((CBN_SELCHANGE as usize) << 16),
+                        control as LPARAM,
+                    );
+                }
+            }
             fn choose(&self, name: &str) {
                 label(self.item(CHARACTER), name);
                 self.click(USE_CHARACTER);
@@ -3783,6 +3879,12 @@ mod tests {
             }
         }
 
+        use town_controls::{
+            BACK_TO_HUD, COPY_SEARCH, DEFER_SEARCH, REPORT, SAVE_SEARCH, SAVED_SEARCH, SEARCH_NAME,
+            SEARCH_SCOPE, SEARCH_TEXT,
+        };
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+        const VENDOR_FIXTURE: &str = r#" "lightning|attack speed" "#;
         let prefs = path.with_file_name("overlay-settings.json");
         let window = TestWindow(open_window()?);
         match phase {
@@ -3816,6 +3918,14 @@ mod tests {
                 assert!(!window.checked(0));
                 window.click(FIRST_ROW + 1);
                 assert!(window.checked(1));
+                window.click(TOWN_NAV);
+                label(window.item(SEARCH_NAME), "Ranger-style bases");
+                label(window.item(SEARCH_TEXT), VENDOR_FIXTURE);
+                window.click(SAVE_SEARCH);
+                window.click(DEFER_SEARCH);
+                assert_eq!(window_text(window.item(DEFER_SEARCH)), "Restore");
+                assert_eq!(unsafe { IsWindowEnabled(window.item(COPY_SEARCH)) }, 0);
+                window.click(REWARDS_NAV);
                 let guide = crate::guide::Guide::load(None).expect("bundled guide loads");
                 let mut progress = crate::guide::Tracker::new(guide, None).progress();
                 assert!(progress.observed_rewards.record(
@@ -3866,6 +3976,77 @@ mod tests {
                 assert_eq!(Preferences::load(Some(&prefs))?.position_offset, (0, 0));
                 assert!(Preferences::load(Some(&prefs))?.backdrop == Backdrop::Dim);
                 assert_eq!(Preferences::load(Some(&prefs))?.transparency, 69);
+                window.click(TOWN_NAV);
+                window.select(SAVED_SEARCH, 1);
+                assert_eq!(window_text(window.item(SEARCH_TEXT)), VENDOR_FIXTURE);
+                assert_eq!(window_text(window.item(DEFER_SEARCH)), "Restore");
+                window.click(DEFER_SEARCH);
+                assert_ne!(unsafe { IsWindowEnabled(window.item(COPY_SEARCH)) }, 0);
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    dialog.town.copy_search(|_, text| {
+                        assert_eq!(text, VENDOR_FIXTURE);
+                        Ok(())
+                    })?;
+                    let town = crate::town_errands::Visit {
+                        area: "ardura-caravan".into(),
+                        title: "Ardura Caravan".into(),
+                        act: 2,
+                        character: Some("Test_Monk".into()),
+                        next: Some("The Bone Pits".into()),
+                        errands: vec![
+                            crate::town_errands::Errand {
+                                id: "hand-in-horn-components".into(),
+                                action: "Hand the three components to Zarka.".into(),
+                                contact: Some("Zarka".into()),
+                                optional: false,
+                            },
+                            crate::town_errands::Errand {
+                                id: "hand-in-final-letter".into(),
+                                action: "Give the Final Letter to Shambrin.".into(),
+                                contact: Some("Shambrin".into()),
+                                optional: true,
+                            },
+                        ],
+                    };
+                    dialog
+                        .town
+                        .set_context(Some(town), Some("Test_Monk"), &dialog.linked);
+                    let report = window_text(window.item(REPORT));
+                    assert!(
+                        report.find("Story · Zarka").unwrap()
+                            < report.find("Optional · Shambrin").unwrap()
+                    );
+                    assert_eq!(
+                        unsafe { SendMessageW(window.item(SEARCH_SCOPE), CB_GETCURSEL, 0, 0) },
+                        1
+                    );
+                    assert_eq!(window_text(window.item(BACK_TO_HUD)), "Back to HUD");
+                    Ok::<_, io::Error>(())
+                })?;
+                window.select(SEARCH_SCOPE, 6);
+                assert_eq!(window_text(window.item(SEARCH_TEXT)), "");
+                label(window.item(SEARCH_NAME), "Linked build bases");
+                label(window.item(SEARCH_TEXT), "spell damage");
+                window.click(SAVE_SEARCH);
+                assert_eq!(
+                    unsafe { SendMessageW(window.item(SAVED_SEARCH), CB_GETCURSEL, 0, 0) },
+                    1
+                );
+                window.select(SEARCH_SCOPE, 0);
+                window.select(SAVED_SEARCH, 1);
+                assert_eq!(window_text(window.item(SEARCH_TEXT)), VENDOR_FIXTURE);
+                window.click(REWARDS_NAV);
+                window.choose("Test_Ranger");
+                window.click(TOWN_NAV);
+                window.select(SEARCH_SCOPE, 0);
+                assert_eq!(
+                    unsafe { SendMessageW(window.item(SAVED_SEARCH), CB_GETCOUNT, 0, 0) },
+                    1
+                );
+                window.click(REWARDS_NAV);
+                window.choose("Test_Monk");
                 window.click(QUEST_NAV);
                 assert_eq!(
                     unsafe { SendMessageW(window.item(REWARD_PICK), CB_GETCURSEL, 0, 0) },
@@ -3890,6 +4071,7 @@ mod tests {
                         following: Some(false),
                         objectives_locked: Some(true),
                         reward_history: Some(HistoryStatus::Checking),
+                        town: None,
                     }));
                     assert_eq!(
                         window_text(window.item(TRACKING_LOG)),
@@ -4553,6 +4735,7 @@ mod tests {
                     following: Some(true),
                     objectives_locked: Some(true),
                     reward_history: None,
+                    town: None,
                 };
                 DIALOG.with(|slot| {
                     slot.borrow_mut()
@@ -4688,6 +4871,7 @@ mod tests {
                         Section::Tools,
                         Section::Trade,
                         Section::Review,
+                        Section::Town,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

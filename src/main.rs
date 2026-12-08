@@ -42,6 +42,7 @@ mod spirit_check;
 mod storage;
 #[cfg(windows)]
 mod tool_hub;
+mod town_errands;
 #[cfg(windows)]
 mod trade_search;
 #[cfg(windows)]

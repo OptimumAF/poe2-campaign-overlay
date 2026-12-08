@@ -345,6 +345,8 @@ pub struct TrackingStatus {
     pub objectives_locked: Option<bool>,
     #[serde(default)]
     pub reward_history: Option<crate::client_log::history::HistoryStatus>,
+    #[serde(default)]
+    pub town: Option<crate::town_errands::Visit>,
 }
 
 impl TrackingStatus {

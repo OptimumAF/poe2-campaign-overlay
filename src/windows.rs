@@ -55,6 +55,7 @@ use crate::{
     quest_choices::{self, QuestPlans, Reminder},
     rewards, rewards_window, show_rewards_error, storage,
     tool_hub::{self, Pin},
+    town_errands::{CONFIRM_MESSAGE, Confirmation, Visit},
 };
 
 const WIDTH: i32 = 528;
@@ -148,6 +149,7 @@ struct OverlayDetails {
     resume_rect: Option<RECT>,
     review_rect: Option<RECT>,
     detour_rect: Option<RECT>,
+    town_rect: Option<RECT>,
     hint_rect: Option<RECT>,
     hover: Option<(HoverTarget, Instant)>,
     next_hover_refresh: Option<Instant>,
@@ -711,16 +713,32 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                         .state_path
                         .as_deref()
                         .map(|path| paired_file(path, "rewards"));
-                    if data.dwData != tool_hub::PIN_MESSAGE
-                        || data.lpData.is_null()
+                    if data.lpData.is_null()
                         || !(1..=tool_hub::MAX_PIN_BYTES).contains(&length)
                         || !rewards_window::is_active_settings_window(path.as_deref(), wp as HWND)
                     {
                         return Some(0);
                     }
                     let bytes = std::slice::from_raw_parts(data.lpData.cast::<u8>(), length);
-                    let result =
-                        tool_hub::read_pin(bytes).is_some_and(|pin| app.set_tool_pin(window, pin));
+                    let result = match data.dwData {
+                        tool_hub::PIN_MESSAGE => tool_hub::read_pin(bytes)
+                            .is_some_and(|pin| app.set_tool_pin(window, pin)),
+                        CONFIRM_MESSAGE if app.tracked_town().is_some() => {
+                            if let Ok(confirmation) = serde_json::from_slice::<Confirmation>(bytes)
+                                && app.tracker.confirm_town_errand(&confirmation)
+                            {
+                                app.persist();
+                                app.dirty = true;
+                                if app.save_failed {
+                                    return Some(2);
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
                     Some(LRESULT::from(result))
                 }
                 WM_INPUT if !app.preview => {
@@ -981,6 +999,21 @@ impl Overlay {
     fn click_header(&mut self, point: POINT) {
         if self
             .details
+            .town_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+        {
+            let path = self
+                .state_path
+                .as_deref()
+                .map(|path| paired_file(path, "rewards"));
+            if let Err(error) = rewards_window::show_town(path, self.log.path.clone()) {
+                show_rewards_error(&error);
+            }
+            return;
+        }
+        if self
+            .details
             .detour_rect
             .as_ref()
             .is_some_and(|rect| contains(rect, point))
@@ -1216,6 +1249,14 @@ impl Overlay {
             .map(|area| self.tracker.guide.find(&area.id).is_some());
         Status::evaluate(self.log_error, display, self.log_is_old(), known_zone)
     }
+    fn tracked_town(&self) -> Option<Visit> {
+        if self.preview || self.log_error.is_some() || self.log_is_old() || game_window().is_none()
+        {
+            return None;
+        }
+        self.tracker.town_visit()
+    }
+
     fn tracking_status(&self) -> TrackingStatus {
         let zone = self.last_detected_zone.as_ref().map(|area| {
             self.tracker.guide.find(&area.id).map_or_else(
@@ -1235,6 +1276,7 @@ impl Overlay {
             following: (!self.tracker.atlas()).then_some(self.tracker.follow),
             objectives_locked: Some(self.tracker.tasks_locked),
             reward_history: self.history_status,
+            town: self.tracked_town(),
         }
     }
 
@@ -1760,6 +1802,12 @@ impl Overlay {
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
+        let town_count = self.tracker.town_visit().map(|visit| visit.errands.len());
+        self.details.town_rect = town_count.filter(|count| *count > 0 || !compact).map(|_| {
+            let top = action_end;
+            action_end += 27;
+            box_at(0, top, WIDTH, action_end)
+        });
         self.action_end = action_end;
         self.rows.clear();
         let mut y = self.action_end + 3;
@@ -2125,6 +2173,32 @@ impl Overlay {
                 14,
                 Font::Label,
                 line,
+            );
+        }
+        if let (Some(rect), Some(count)) = (self.details.town_rect, town_count) {
+            fill(dc, rect, rgb(38, 43, 51));
+            let text = match count {
+                0 => "Town errands · Vendor searches".into(),
+                1 => "Town errands · 1 ready hand-in".into(),
+                _ => format!("Town errands · {count} ready hand-ins"),
+            };
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH - 30, rect.bottom),
+                &text,
+                TEXT,
+                14,
+                Font::Label,
+                line,
+            );
+            draw_label(
+                dc,
+                box_at(WIDTH - 42, rect.top, WIDTH - 15, rect.bottom),
+                "›",
+                ACCENT,
+                19,
+                Font::Body,
+                line | DT_CENTER,
             );
         }
         for ((index, rect), objective) in self.rows.iter().zip(objectives) {

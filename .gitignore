@@ -30,3 +30,5 @@ Client.txt
 *.pfx
 *.p12
 reward-history-cache.json
+town-searches*.json
+town-searches*.lock

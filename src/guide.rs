@@ -14,6 +14,7 @@ use crate::{
         Unresolved,
     },
     reward_log::{BEIRA_EFFECT, Observations},
+    town_errands::{Confirmation, Errand, Visit},
 };
 
 const DEFAULT_ROUTE: &str = include_str!("../routes/poe2-early-access.json");
@@ -54,6 +55,7 @@ pub struct ObjectiveRules {
     destination: Option<String>,
     #[serde(default)]
     town_errand: bool,
+    town_contact: Option<String>,
     #[serde(default)]
     optional: bool,
 }
@@ -149,6 +151,10 @@ impl Page {
         self.areas
             .iter()
             .any(|area| area.to_ascii_lowercase().ends_with("_town"))
+            || self
+                .objectives()
+                .filter_map(Step::rules)
+                .any(|rules| rules.town_errand)
     }
 
     fn objectives(&self) -> impl Iterator<Item = &Step> {
@@ -387,6 +393,12 @@ impl Guide {
                 }
             }
             for rules in page.objectives().filter_map(Step::rules) {
+                if rules.town_errand && rules.enter.is_some() {
+                    return Err(io::Error::other(format!(
+                        "Town errand {} needs a manual check",
+                        rules.id
+                    )));
+                }
                 for destination in [&rules.destination, &rules.enter].into_iter().flatten() {
                     let target = self.find_reference(destination);
                     if target.is_none()
@@ -901,6 +913,74 @@ impl Tracker {
             .find(|rules| !rules.optional && rules.pending(&|id| self.completed_key(id)))
     }
 
+    fn active_town(&self) -> Option<&Page> {
+        let area = self.zone.as_deref()?;
+        let page = &self.guide.pages[self.guide.find(area)?];
+        (!self.atlas() && page.town()).then_some(page)
+    }
+
+    pub fn town_visit(&self) -> Option<Visit> {
+        let page = self.active_town()?;
+        let mut eligible = page
+            .objectives()
+            .enumerate()
+            .filter_map(|(index, step)| {
+                let rules = step.rules()?;
+                (rules.town_errand && rules.pending(&|id| self.completed_key(id)))
+                    .then_some((rules, index >= page.steps.len() || rules.optional))
+            })
+            .collect::<Vec<_>>();
+        eligible.sort_by_key(|(_, optional)| *optional);
+        let recorded_return = self
+            .sessions
+            .get(self.route_profile())
+            .and_then(|session| session.return_to.as_deref());
+        let next = eligible
+            .iter()
+            .filter(|(_, optional)| !optional)
+            .find_map(|(rules, _)| rules.destination.as_deref().or(rules.enter.as_deref()))
+            .and_then(|reference| self.guide.find_reference(reference))
+            .map(|index| self.guide.pages[index].title.as_str())
+            .or_else(|| {
+                recorded_return
+                    .and_then(|area| self.guide.page_with_id(area))
+                    .map(|page| page.title.as_str())
+            })
+            .or_else(|| self.completed_destination_on(page));
+        Some(Visit {
+            area: page.id.clone(),
+            title: page.title.clone(),
+            act: page.act,
+            character: self.session_character().map(str::to_owned),
+            errands: eligible
+                .into_iter()
+                .map(|(rules, optional)| Errand {
+                    id: rules.id.clone(),
+                    action: rules.text.clone(),
+                    contact: rules.town_contact.clone(),
+                    optional,
+                })
+                .collect(),
+            next: next.map(str::to_owned),
+        })
+    }
+
+    pub fn confirm_town_errand(&mut self, confirmation: &Confirmation) -> bool {
+        let Some(visit) = self.town_visit() else {
+            return false;
+        };
+        if visit.area != confirmation.area
+            || visit.character != confirmation.character
+            || !visit
+                .errands
+                .iter()
+                .any(|errand| errand.id == confirmation.objective)
+        {
+            return false;
+        }
+        self.set_objective_checked(&confirmation.objective, true);
+        true
+    }
     pub fn route_return(&self) -> Option<(&str, Option<&str>)> {
         if !self.follow || self.detour_page().is_some() || self.atlas() {
             return None;
@@ -1188,7 +1268,10 @@ impl Tracker {
     }
 
     pub fn objective_destination(&self, index: usize) -> Option<&str> {
-        let page = &self.guide.pages[self.page];
+        self.destination_on(&self.guide.pages[self.page], index)
+    }
+
+    fn destination_on(&self, page: &Page, index: usize) -> Option<&str> {
         let rules = page.objective(index)?.rules()?;
         if let Some(reference) = rules.destination.as_deref().or(rules.enter.as_deref()) {
             return self
@@ -1203,7 +1286,10 @@ impl Tracker {
     }
 
     pub fn completed_page_destination(&self) -> Option<&str> {
-        let page = &self.guide.pages[self.page];
+        self.completed_destination_on(&self.guide.pages[self.page])
+    }
+
+    fn completed_destination_on(&self, page: &Page) -> Option<&str> {
         self.branch_destination(page)
             .or_else(|| {
                 page.next
@@ -1212,13 +1298,18 @@ impl Tracker {
                     .map(|index| self.guide.pages[index].title.as_str())
             })
             .or_else(|| {
-                self.objectives()
-                    .filter(|objective| objective.checked && !objective.optional)
-                    .filter_map(|objective| self.objective_destination(objective.index))
-                    .last()
+                page.steps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, step)| {
+                        self.step_visible(step)
+                            && self.completed_key(step.id())
+                            && !step.rules().is_some_and(|rules| rules.optional)
+                    })
+                    .filter_map(|(index, _)| self.destination_on(page, index))
+                    .next_back()
             })
     }
-
     pub fn objective_explanation(&self, index: usize) -> Option<String> {
         let objective = self
             .objectives()
@@ -1292,20 +1383,27 @@ impl Tracker {
         if self.beira_observed(&key) {
             return false;
         }
-        let profile = self.profile_for_objective(&key).to_owned();
-        let checked = self.completed.entry(profile.clone()).or_default();
-        if !checked.remove(&key) {
-            checked.insert(key.clone());
-            if let Some(name) = self.session_character().map(str::to_owned) {
-                self.remember_zone();
-                self.remember_confirmed(&name, &key);
-            }
-        } else if let Some(session) = self.sessions.get_mut(&profile) {
-            session.recent.retain(|prior| prior != &key);
-        }
+        let checked = self.completed_key(&key);
+        self.set_objective_checked(&key, !checked);
         true
     }
 
+    fn set_objective_checked(&mut self, key: &str, checked: bool) {
+        let profile = self.profile_for_objective(key).to_owned();
+        let keys = self.completed.entry(profile.clone()).or_default();
+        if checked {
+            keys.insert(key.to_owned());
+            if let Some(name) = self.session_character().map(str::to_owned) {
+                self.remember_zone();
+                self.remember_confirmed(&name, key);
+            }
+        } else {
+            keys.remove(key);
+            if let Some(session) = self.sessions.get_mut(&profile) {
+                session.recent.retain(|prior| prior != key);
+            }
+        }
+    }
     pub fn manual(&mut self, offset: isize) {
         if self.atlas() {
             return;
@@ -2629,6 +2727,72 @@ mod tests {
         assert_eq!(next_step(&restored), Some("mastodon-tusks"));
     }
 
+    #[test]
+    fn town_list_orders_ready_hand_ins_and_confirms_only_the_active_visit() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        enter_area(&mut tracker, "G2_town");
+        assert!(tracker.town_visit().unwrap().errands.is_empty());
+        let confirmation = Confirmation {
+            area: "ardura-caravan".into(),
+            character: Some("Fixture_Ranger".into()),
+            objective: "hand-in-horn-components".into(),
+        };
+        assert!(!tracker.confirm_town_errand(&confirmation));
+        for (area, goals) in [
+            ("G2_5_2", &["mastodon-tusks"][..]),
+            ("G2_4_3", &["azarian", "free-halani"][..]),
+            ("G2_7", &["zalmaraths-ruby"][..]),
+            ("G2_8", &["deshar-final-letter"][..]),
+        ] {
+            enter_area(&mut tracker, area);
+            for goal in goals {
+                check_step(&mut tracker, goal);
+            }
+        }
+        assert!(!tracker.confirm_town_errand(&confirmation));
+        enter_area(&mut tracker, "G2_town");
+        let visit = tracker.town_visit().unwrap();
+        assert_eq!(
+            visit
+                .errands
+                .iter()
+                .map(|errand| (
+                    errand.id.as_str(),
+                    errand.optional,
+                    errand.contact.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("hand-in-horn-components", false, Some("Zarka")),
+                ("hand-in-final-letter", true, Some("Shambrin")),
+            ]
+        );
+        tracker.manual(-1);
+        assert_eq!(tracker.town_visit().unwrap(), visit);
+        assert!(tracker.confirm_town_errand(&confirmation));
+        assert!(!tracker.confirm_town_errand(&confirmation));
+        let visit = tracker.town_visit().unwrap();
+        assert_eq!(visit.errands[0].id, "sound-horn");
+        assert_eq!(visit.next.as_deref(), Some("Deshar"));
+        let saved = serde_json::to_vec(&tracker.progress()).unwrap();
+        let mut restored = Tracker::new(
+            Guide::load(None).unwrap(),
+            serde_json::from_slice(&saved).unwrap(),
+        );
+        restored.toggle_follow();
+        restored.select_profile(Some("Fixture_Monk".into()));
+        enter_area(&mut restored, "G2_town");
+        assert!(restored.town_visit().unwrap().errands.is_empty());
+        assert!(!restored.confirm_town_errand(&confirmation));
+        restored.select_profile(Some("Fixture_Ranger".into()));
+        enter_area(&mut restored, "G2_5_2");
+        enter_area(&mut restored, "G2_town");
+        let visit = restored.town_visit().unwrap();
+        assert_eq!(visit.errands[0].id, "sound-horn");
+        assert_eq!(visit.errands[1].id, "hand-in-final-letter");
+        assert!(!restored.confirm_town_errand(&confirmation));
+    }
     #[test]
     fn town_errand_takes_precedence_then_the_unrelated_return_reappears() {
         let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
