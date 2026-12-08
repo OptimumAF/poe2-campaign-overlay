@@ -6,6 +6,22 @@ Open **Permanent Rewards**, choose a character, and select **Plan cleanup trip**
 
 **Defer trip** keeps the stops for this character and restores the previous guide. Reopen the saved trip to resume or clear it. Completing or clearing a trip also restores the guide. The overlay remembers the guide page across character changes and restarts. A character already in the Atlas returns to the Atlas view. Check the game map for waypoint unlocks before travelling. The overlay reads zone and grant events, and a recorded visit may have happened without touching the waypoint.
 
+## Reconciling an older character
+
+If older log entries are missing, open **Permanent Rewards** for that character and use **Plan cleanup trip**. Compare the unconfirmed stops with the reward markers on the act map and any unused quest items in the character's inventory. Record only the permanent effects you can verify in game. If you know a choice was claimed and its exact benefit is still unclear, record it as **Choice unknown**.
+
+### Character-export review for issue #29
+
+As of December 8, 2026, this review found no supported player download that preserves the original quest-stat response and its character identity. The overlay uses the local reward checklist and cleanup trip for reconciliation. The review covered PoE 2 Early Access 0.5.5, the current GGG public API documentation, and PoB2 v0.24.0.
+
+| Source | Finding |
+| --- | --- |
+| Official PoE 2 account API | A character-detail request for the `poe2` realm can include the optional `character.passives.quest_stats` field. It requires the `account:characters` scope through a registered OAuth app. GGG's developer overview currently says new registrations are paused. The published data exports cover the passive tree, which describes game data shared by all players. [Character endpoint](https://www.pathofexile.com/developer/docs/reference#account-characters) · [Character schema](https://www.pathofexile.com/developer/docs/reference#type-Character) · [OAuth registration](https://www.pathofexile.com/developer/docs#getting-started) · [Public data exports](https://www.pathofexile.com/developer/docs/data) |
+| Path of Building 2 v0.24.0 | Character import uses the API quest stats to populate editable build configuration. XML saves and share codes serialize that configuration. An imported character and a theorycraft can therefore produce the same saved reward settings. Use those values as a manual comparison alongside what the game shows. [Quest-stat import](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/473b801a0c64ab8d735f92077334e49134c4c8c5/src/Classes/ImportTab.lua#L829-L922) · [Configuration saving](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/473b801a0c64ab8d735f92077334e49134c4c8c5/src/Classes/ConfigTab.lua#L1000-L1021) · [Share code export](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/473b801a0c64ab8d735f92077334e49134c4c8c5/src/Classes/ImportTab.lua#L132-L141) |
+| In-game Build Planner v1 | The file describes a planned build, including passive allocations, gem choices, and inventory hints. The format has no earned quest receipt field. [Build Planner format](https://www.pathofexile.com/developer/docs/game#buildplanner) |
+
+A future import needs a supported export and a sanitized sample tying the original stat lines to the owner, character, PoE 2 realm, and game version. Verify a match against the reward catalog for that exact version. Keep existing confirmations and leave unresolved rewards open when a stat is absent. Shared totals stay unresolved when multiple quests can produce them. For example, both the Gembloom Skull and the Gemrot Skull grant 30 Spirit. [Early Access reward reference](https://exiledb.com/tools/campaign)
+
 ## Route coverage
 
 The directions are written for Early Access 0.5.5 and checked against published area, quest, and item references. The Full Release profile shows them as Early Access reference material and excludes the Interlude trips. The Isle of Kin Sulphite Potion has an unverified route in the planner because Early Access sources disagree about its availability. Check the game before confirming it. [0.5.5 reward reference](https://exiledb.com/tools/campaign)

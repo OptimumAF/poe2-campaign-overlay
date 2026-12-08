@@ -463,6 +463,63 @@ mod tests {
     }
 
     #[test]
+    fn editable_build_reward_settings_do_not_confirm_earned_bonuses() -> io::Result<()> {
+        use crate::{
+            build::{Build, Link},
+            guide::{Guide, Tracker},
+        };
+
+        let build = Build::import(
+            r#"<PathOfBuilding2>
+                <Build className="Ranger" level="45"/>
+                <Skills activeSkillSet="1"><SkillSet id="1"><Skill>
+                    <Gem gemId="Metadata/Items/Gems/SkillGemLightningArrow" nameSpec="Lightning Arrow"/>
+                </Skill></SkillSet></Skills>
+                <Config activeConfigSet="1"><ConfigSet id="1" title="Fixture">
+                    <Input name="questAct 1ClearfellBeira" boolean="true"/>
+                    <Input name="questAct 1FreythornKing In The Mists" boolean="true"/>
+                </ConfigSet></Config>
+            </PathOfBuilding2>"#,
+            None,
+        )
+        .map_err(io::Error::other)?;
+        let link = Link {
+            character: "Fixture_Ranger".into(),
+            build: Some(build),
+            fallback_level: None,
+        };
+
+        let path = temp_path()?;
+        let mut checklist = Checklist::open(Some(path.clone()))?;
+        checklist.switch("Fixture_Ranger")?;
+        let mut guide = Tracker::new(
+            Guide::bundled(crate::campaign_edition::Edition::EarlyAccess)?,
+            None,
+        );
+        guide.select_profile(Some(link.character.clone()));
+        guide.set_linked_character(&link.character);
+        guide.on_zone(Some("G1_12".into()));
+        checklist.sync_observed(guide.detected_rewards().clone(), &link.character);
+
+        assert_eq!(checklist.active_name(), Some("Fixture_Ranger"));
+        for id in ["beira", "gembloom", "gemrot"] {
+            assert!(!checklist.checked(id));
+        }
+
+        checklist.toggle("gembloom")?;
+        assert!(checklist.checked("gembloom"));
+        assert!(!checklist.checked("gemrot"));
+        checklist.switch("Fixture_Monk")?;
+        assert!(!checklist.checked("gembloom"));
+        checklist.switch("Fixture_Ranger")?;
+        assert!(checklist.checked("gembloom"));
+        checklist.toggle("gembloom")?;
+        assert!(!checklist.checked("gembloom"));
+        drop(checklist);
+        clean_fixture(&path)
+    }
+
+    #[test]
     fn preserves_two_characters_across_restarts_and_unchecking() -> io::Result<()> {
         let path = temp_path()?;
         {
