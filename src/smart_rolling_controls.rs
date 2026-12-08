@@ -9,8 +9,8 @@ use crate::{
 const BUILD_REGEX: u16 = 400;
 pub(super) const ADVANCED_REGEX: u16 = 401;
 pub(super) const FIND_ENTRY: u16 = 402;
-const CATEGORY: u16 = 403;
-const ITEM_CLASS: u16 = 404;
+pub(super) const CATEGORY: u16 = 403;
+pub(super) const ITEM_CLASS: u16 = 404;
 pub(super) const CATALOG_LIST: u16 = 405;
 pub(super) const SELECTED_LIST: u16 = 406;
 pub(super) const TOGGLE_ENTRY: u16 = 407;
@@ -223,6 +223,46 @@ impl CraftControls {
             let hint = wide(hint);
             unsafe {
                 SendMessageW(handle, EM_SETCUEBANNER, 1, hint.as_ptr() as LPARAM);
+            }
+        }
+        for handle in [
+            controls.builder_tab,
+            controls.advanced_tab,
+            controls.name,
+            controls.enabled,
+            controls.confetti,
+            controls.pattern,
+            controls.advanced_result,
+            controls.search,
+            controls.category,
+            controls.class,
+            controls.entries,
+            controls.selected,
+            controls.toggle,
+            controls.all,
+            controls.remove,
+            controls.minimum,
+            controls.custom_field,
+            controls.custom,
+            controls.add_custom,
+            controls.game_destination,
+            controls.sample,
+            controls.paste,
+            controls.copy_search,
+            controls.save,
+            controls.review,
+            controls.banner,
+        ] {
+            unsafe {
+                SetWindowPos(
+                    handle,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+                );
             }
         }
         Ok(controls)

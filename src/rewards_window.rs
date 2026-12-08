@@ -1440,6 +1440,11 @@ impl Dialog {
                     (trade_controls::REPORT, "Comparable item report"),
                     (smart_rolling_controls::FIND_ENTRY, "Find a catalog entry"),
                     (
+                        smart_rolling_controls::CATEGORY,
+                        "Crafting catalog category",
+                    ),
+                    (smart_rolling_controls::ITEM_CLASS, "Crafting item class"),
+                    (
                         smart_rolling_controls::CATALOG_LIST,
                         "Smart Rolling catalog results",
                     ),
@@ -3969,8 +3974,8 @@ mod tests {
                 let craft_path = path.with_file_name("craft-check.json");
                 assert!(!craft_path.exists());
                 use smart_rolling_controls::{
-                    ADVANCED_REGEX, BUDGET, CATALOG_LIST, COPY_SEARCH, FIND_ENTRY, MINIMUM_ROLL,
-                    SELECTED_LIST, TOGGLE_ENTRY,
+                    ADVANCED_REGEX, BUDGET, CATALOG_LIST, CATEGORY, COPY_SEARCH, FIND_ENTRY,
+                    ITEM_CLASS, MINIMUM_ROLL, SELECTED_LIST, TOGGLE_ENTRY,
                 };
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
                 assert_ne!(
@@ -3978,6 +3983,18 @@ mod tests {
                         & WS_VISIBLE,
                     0
                 );
+                for (from, to) in [
+                    (FIND_ENTRY, CATEGORY),
+                    (CATEGORY, ITEM_CLASS),
+                    (ITEM_CLASS, CATALOG_LIST),
+                    (CATALOG_LIST, SELECTED_LIST),
+                ] {
+                    assert_eq!(
+                        unsafe { GetNextDlgTabItem(window.0, window.item(from), 0) },
+                        window.item(to),
+                        "unexpected Smart Rolling tab order after {from}",
+                    );
+                }
                 label(window.item(FIND_ENTRY), "attack speed");
                 assert_eq!(
                     unsafe { SendMessageW(window.item(CATALOG_LIST), LB_GETCOUNT, 0, 0) },
