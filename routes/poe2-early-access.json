@@ -409,7 +409,19 @@
       "steps": [
         {
           "id": "count-geonor",
-          "text": "Descend through the manor and defeat Count Geonor."
+          "text": "Descend through the manor and defeat Count Geonor.",
+          "boss_prep": {
+            "encounter": "Count Geonor",
+            "patch": "0.5.5",
+            "cue": "The wolf's breath leaves a broad white patch on the floor.",
+            "response": "Move onto clear ground before attacking again.",
+            "retry": "When blue fog rolls in, keep moving and clear the smaller wolves before they surround you.",
+            "prep": "If cold hits are wearing you down, the Head of the Winter Wolf from Beira grants cold resistance.",
+            "source": {
+              "name": "PoE2 Forge",
+              "url": "https://www.poe2forge.com/guides/path-of-exile-2-count-geonor/"
+            }
+          }
         },
         {
           "id": "depart-for-vastiri",
@@ -836,7 +848,19 @@
       "steps": [
         {
           "id": "cross-dreadnought",
-          "text": "Fight across the connected war carts to Jamanra's throne and defeat him aboard the Dreadnought."
+          "text": "Fight across the connected war carts to Jamanra's throne and defeat him aboard the Dreadnought.",
+          "boss_prep": {
+            "encounter": "Jamanra, the Abomination",
+            "patch": "0.5.5",
+            "cue": "Two glowing pillars send lightning across the arena.",
+            "response": "Go around the pillars to stay clear of the beam.",
+            "retry": "When the sandstorm starts, stop attacking and move into Asala's golden shield.",
+            "prep": "If lightning damage is draining your flasks, try a lightning resistance gear swap.",
+            "source": {
+              "name": "Vtomes",
+              "url": "https://vtomes.com/poe2/guides/jamanra/"
+            }
+          }
         },
         {
           "id": "depart-for-act-three",
@@ -1251,7 +1275,19 @@
       "steps": [
         {
           "id": "defeat-doryani",
-          "text": "Defeat Doryani, then return to the Ziggurat Encampment."
+          "text": "Defeat Doryani, then return to the Ziggurat Encampment.",
+          "boss_prep": {
+            "encounter": "Doryani, Royal Thaumaturge",
+            "patch": "0.5.5",
+            "cue": "A ring appears beneath Doryani's machine as it winds up to slam.",
+            "response": "Move outside the ring and step back in after the slam.",
+            "retry": "If the laser fan catches you, move sideways out of its arc.",
+            "prep": "If elemental hits are draining your flasks, try adding fire or lightning resistance.",
+            "source": {
+              "name": "PoE2 Forge",
+              "url": "https://www.poe2forge.com/guides/path-of-exile-2-doryani/"
+            }
+          }
         }
       ]
     },

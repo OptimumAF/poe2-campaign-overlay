@@ -183,6 +183,8 @@ struct OverlayDetails {
     spoiler_rect: Option<RECT>,
     landmark_rect: Option<RECT>,
     landmark: Option<(String, LandmarkMode)>,
+    boss_prep_rect: Option<RECT>,
+    open_boss_prep: Option<String>,
 }
 
 struct Overlay {
@@ -1102,6 +1104,19 @@ impl Overlay {
     fn click_header(&mut self, point: POINT) {
         if self
             .details
+            .boss_prep_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+            && let Some((id, _)) = self.tracker.boss_prep()
+        {
+            self.details.open_boss_prep =
+                (self.details.open_boss_prep.as_deref() != Some(id)).then(|| id.to_owned());
+            self.clear_hover();
+            self.dirty = true;
+            return;
+        }
+        if self
+            .details
             .landmark_rect
             .as_ref()
             .is_some_and(|rect| contains(rect, point))
@@ -1344,6 +1359,7 @@ impl Overlay {
         if self.tracker.page != page {
             self.details.reveal = None;
             self.details.landmark = None;
+            self.details.open_boss_prep = None;
             self.persist();
             self.dirty = true;
         }
@@ -1620,6 +1636,7 @@ impl Overlay {
         {
             self.details.reveal = None;
             self.details.landmark = None;
+            self.details.open_boss_prep = None;
             self.clear_hover();
             self.dirty = true;
         }
@@ -1709,6 +1726,7 @@ impl Overlay {
         if page != self.tracker.page || profile_changed {
             self.details.reveal = None;
             self.details.landmark = None;
+            self.details.open_boss_prep = None;
         }
         if page != self.tracker.page || completed || self.save_failed || profile_changed {
             self.persist();
@@ -2101,6 +2119,53 @@ impl Overlay {
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
+        let boss_prep = self.tracker.boss_prep();
+        if self
+            .details
+            .open_boss_prep
+            .as_deref()
+            .is_some_and(|id| boss_prep.is_none_or(|(current, _)| current != id))
+        {
+            self.details.open_boss_prep = None;
+        }
+        self.details.boss_prep_rect = boss_prep.map(|_| {
+            let top = action_end;
+            action_end += 27;
+            box_at(0, top, WIDTH, action_end)
+        });
+        let boss_lines = boss_prep
+            .filter(|(id, _)| self.details.open_boss_prep.as_deref() == Some(*id))
+            .map(|(_, card)| {
+                let mut rows = vec![
+                    (card.encounter.clone(), TEXT, Font::Label, 17),
+                    (format!("Watch for · {}", card.cue), TEXT, Font::Body, 14),
+                    (
+                        format!("Respond · {}", card.response),
+                        ACCENT,
+                        Font::Label,
+                        14,
+                    ),
+                    (format!("On retry · {}", card.retry), TEXT, Font::Body, 14),
+                ];
+                if let Some(tip) = &card.prep {
+                    rows.push((format!("Optional prep · {tip}"), TEXT, Font::Body, 14));
+                }
+                rows.push((
+                    format!("Early Access {} · {}", card.patch, card.source.name),
+                    MUTED,
+                    Font::Body,
+                    12,
+                ));
+                rows.into_iter()
+                    .map(|(text, color, font, size)| {
+                        let height = measure_text(dc, &text, WIDTH - 40, font, size) + 3;
+                        (text, color, font, size, height)
+                    })
+                    .collect::<Vec<_>>()
+            });
+        let boss_space = boss_lines
+            .as_ref()
+            .map_or(0, |rows| 20 + rows.iter().map(|row| row.4).sum::<i32>());
         self.action_end = action_end;
         self.rows.clear();
         let mut y = self.action_end + 3;
@@ -2180,7 +2245,7 @@ impl Overlay {
             let font = objective_font(objective.checked, is_next);
             let text = guide_row_text(&self.tracker, objective, masked, reveal);
             let height = measure_text(dc, text, width, font, 15).min(108) + 8;
-            if y + height + landmark_space > body_limit {
+            if y + height + landmark_space + boss_space > body_limit {
                 break;
             }
             self.rows
@@ -2229,6 +2294,11 @@ impl Overlay {
             let top = y + 4;
             y += landmark_space;
             (box_at(8, top, WIDTH - 8, y), detail, height)
+        });
+        let boss_body = boss_lines.map(|rows| {
+            let top = y + 4;
+            y += boss_space;
+            (box_at(8, top, WIDTH - 8, y), rows)
         });
         let mut choices = Vec::new();
         for reminder in self
@@ -2692,6 +2762,41 @@ impl Overlay {
                 Font::Body,
                 line,
             );
+        }
+        if let Some(rect) = self.details.boss_prep_rect {
+            fill(dc, rect, rgb(34, 39, 46));
+            let label = if self.details.open_boss_prep.is_some() {
+                "Hide boss tips"
+            } else if masked {
+                "Reveal boss tips"
+            } else {
+                "Boss preparation"
+            };
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH - 16, rect.bottom),
+                label,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+        }
+        if let Some((bounds, rows)) = boss_body {
+            fill(dc, bounds, rgb(29, 34, 41));
+            let mut top = bounds.top + 7;
+            for (text, color, font, size, height) in rows {
+                draw_label(
+                    dc,
+                    box_at(20, top, WIDTH - 20, top + height),
+                    &text,
+                    color,
+                    size,
+                    font,
+                    DT_WORDBREAK,
+                );
+                top += height;
+            }
         }
         if let (Some(rect), Some(count)) = (self.details.town_rect, town_count) {
             fill(dc, rect, rgb(38, 43, 51));
@@ -3895,6 +4000,50 @@ mod tests {
             app.details.landmark.is_none(),
             "the next objective starts collapsed"
         );
+
+        let click_boss = |app: &mut Overlay| {
+            let rect = app.details.boss_prep_rect.unwrap();
+            app.click_header(POINT {
+                x: 22,
+                y: rect.top + 10,
+            });
+        };
+        for (arena, town, compact) in [
+            ("G1_15", "G1_town", false),
+            ("G2_12", "G2_town", true),
+            ("G3_17", "G3_town", true),
+        ] {
+            app.tracker.on_zone(Some(arena.into()));
+            app.prefs.compact = compact;
+            app.draw(&surface);
+            assert!(app.masked_guide());
+            assert!(app.details.open_boss_prep.is_none());
+            let boss = app.tracker.boss_prep().unwrap().0.to_owned();
+            let height = app.height;
+            let objective = app.rows[0].0;
+            click_boss(&mut app);
+            app.draw(&surface);
+            assert_eq!(app.details.open_boss_prep.as_deref(), Some(boss.as_str()));
+            assert!(
+                app.masked_guide(),
+                "revealing boss tips keeps the page masked"
+            );
+            assert!(app.height > height);
+            assert!(
+                app.height < 380,
+                "expanded card should stay readable without crowding"
+            );
+            assert_eq!(app.rows[0].0, objective);
+            click_boss(&mut app);
+            app.draw(&surface);
+            assert_eq!(app.height, height);
+            app.tracker.on_zone(Some(town.into()));
+            app.draw(&surface);
+            click_boss(&mut app);
+            app.draw(&surface);
+            assert_eq!(app.details.open_boss_prep.as_deref(), Some(boss.as_str()));
+            assert!(!app.tracker.objectives().any(|row| row.checked));
+        }
 
         app.tracker = Tracker::new(Guide::load(None).unwrap(), None);
         app.prefs.compact = false;

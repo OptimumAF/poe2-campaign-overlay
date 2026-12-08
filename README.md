@@ -12,6 +12,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | --- | --- |
 | Campaign guide | Follow zones from the game log, browse with **[** and **]**, and see the next objective in compact mode. Unlock the overlay to hover over recommendations for context. Pin a step before a detour, use **Resume route** to return, and pick up where you left off when switching characters. |
 | Landmark hints | Reveal terrain cues on four Early Access campaign objectives, with backtracking help if the layout differs or you take a listed wrong exit. [Covered zones](docs/landmarks.md) |
+| Boss preparation | Reveal combat cues and retry tips for the first three Early Access act finales, including during a town break. [Encounters and sources](docs/boss-preparation.md) |
 | Town Errands | Batch the hand-ins ready in your current town. Save optional vendor searches per character and act or linked build, defer them, and copy the saved text on request. |
 | Permanent Rewards | Share per-character reward checks between the guide and checklist. Recognized grants are marked **Detected**. Check other rewards by hand, and record the actual benefit for rewards with a choice. |
 | Reward Cleanup | Filter unconfirmed bonuses by act or benefit, review nearby stops and their claim instructions, and pin a trip to the HUD. Defer it to restore the campaign guide and pick it up later. [Coverage and directions](docs/reward-cleanup.md) |

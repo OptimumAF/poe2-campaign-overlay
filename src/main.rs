@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod boss_prep;
 mod build;
 #[cfg(windows)]
 mod build_screen;

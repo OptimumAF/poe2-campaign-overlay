@@ -28,6 +28,8 @@ Add `landmark` to a step to show optional directions for that objective. Use a s
 
 Only list `wrong_exits` that are known connections and that players might reasonably take while the objective is pending. If the log shows a listed exit, the overlay offers a return to the objective. Players can choose **Follow here** if the detour was intentional. Leave unverified layouts to the **Cue doesn't match** instruction. [Pilot coverage and sources](landmarks.md)
 
+Add an optional `boss_prep` object to a manual boss objective. Include `encounter`, the reviewed numeric `patch`, a recognizable `cue`, an actionable `response`, a `retry` tip and a `source` with a publisher `name` and HTTPS `url`. Use `prep` for optional build or gear advice. Keep each instruction within 140 characters and give players a visual cue where possible. The card applies only on a matching Early Access route and starts collapsed. Keep boss completion and rewards as their own objectives. [Boss preparation coverage](boss-preparation.md)
+
 Use the optional route-level `coverage_notice` for release coverage and a page's optional `review_notice` for a specific uncertainty. The overlay displays both below the guide steps. Each accepts one line of up to 72 characters.
 
 The v0.1.0 key map records the original English text and area aliases from the released bundled route. Keep it frozen. The overlay upgrades old saves against this map, including per-character and shared progress. Old saves have no route identity. Only exact matches to the released keys migrate automatically, and unmatched entries stay in the local save for review.

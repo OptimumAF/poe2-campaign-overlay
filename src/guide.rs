@@ -7,6 +7,7 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
+    boss_prep,
     campaign_edition::{Edition, Start},
     client_log::{Event, RewardSession, Update},
     guide_progress::{
@@ -48,7 +49,7 @@ pub struct Page {
 #[serde(untagged)]
 pub enum Step {
     Text(String),
-    WithRules(ObjectiveRules),
+    WithRules(Box<ObjectiveRules>),
 }
 
 #[derive(Default, Deserialize)]
@@ -69,6 +70,7 @@ pub struct ObjectiveRules {
     category: Option<Category>,
     league: Option<Box<LeagueEncounter>>,
     landmark: Option<Box<Landmark>>,
+    boss_prep: Option<Box<boss_prep::Card>>,
 }
 
 #[derive(Deserialize, Eq, PartialEq)]
@@ -146,11 +148,11 @@ impl Step {
         let fallback = format!("{area}:{}", self.text());
         match self {
             Self::Text(text) => {
-                *self = Self::WithRules(ObjectiveRules {
+                *self = Self::WithRules(Box::new(ObjectiveRules {
                     text: std::mem::take(text),
                     id: fallback,
                     ..ObjectiveRules::default()
-                });
+                }));
             }
             Self::WithRules(rules) if rules.id.is_empty() => rules.id = fallback,
             Self::WithRules(_) => {}
@@ -557,6 +559,14 @@ impl Guide {
                         )));
                     }
                 }
+                if let Some(card) = &rules.boss_prep
+                    && (!card.valid() || rules.enter.is_some() || rules.reward_id.is_some())
+                {
+                    return Err(io::Error::other(format!(
+                        "Invalid boss preparation for {}",
+                        rules.id
+                    )));
+                }
                 if let Some(hint) = &rules.landmark {
                     let destination = self.page_ids.get(&hint.destination);
                     let mut exits = BTreeSet::new();
@@ -628,7 +638,11 @@ impl Guide {
     }
 
     fn landmark_patch_matches(&self, hint: &Landmark) -> bool {
-        !self.full_release() && self.version.split_whitespace().next() == Some(hint.patch.as_str())
+        self.early_access_patch_matches(&hint.patch)
+    }
+
+    fn early_access_patch_matches(&self, patch: &str) -> bool {
+        !self.full_release() && self.version.split_whitespace().next() == Some(patch)
     }
 
     fn zone_page(&self, zone: Option<&str>, saved_page: &str) -> Option<usize> {
@@ -1257,7 +1271,7 @@ impl Tracker {
         Some((&page.title, objective))
     }
 
-    fn route_return_page(&self) -> Option<&Page> {
+    fn saved_return_page(&self) -> Option<&Page> {
         if !self.follow || self.detour_page().is_some() || self.holding_edition_destination() {
             return None;
         }
@@ -1266,7 +1280,11 @@ impl Tracker {
             .get(self.route_profile())?
             .return_to
             .as_deref()?;
-        let page = self.guide.page_with_id(target)?;
+        self.guide.page_with_id(target)
+    }
+
+    fn route_return_page(&self) -> Option<&Page> {
+        let page = self.saved_return_page()?;
         let actionable_errand = self
             .zone
             .as_deref()
@@ -1663,9 +1681,7 @@ impl Tracker {
         let returning = self.route_return_page();
         let rules = match returning {
             Some(page) => self.pending_story_on(page)?,
-            None => self.guide.pages[self.page]
-                .objective(self.next_objective()?.index)?
-                .rules()?,
+            None => self.next_objective_rules()?,
         };
         let cue = rules.landmark.as_deref()?;
         Some(LandmarkContext {
@@ -1675,6 +1691,28 @@ impl Tracker {
             returning: returning.is_some(),
             patch_matches: self.guide.landmark_patch_matches(cue),
         })
+    }
+
+    fn next_objective_rules(&self) -> Option<&ObjectiveRules> {
+        self.guide.pages[self.page]
+            .objective(self.next_objective()?.index)?
+            .rules()
+    }
+
+    pub fn boss_prep(&self) -> Option<(&str, &boss_prep::Card)> {
+        if self.atlas() || self.holding_edition_destination() || self.cleaning_up() {
+            return None;
+        }
+        let from_town = self
+            .active_town()
+            .and_then(|_| self.saved_return_page())
+            .and_then(|page| self.pending_story_on(page))
+            .filter(|rules| rules.boss_prep.is_some());
+        let rules = from_town.or_else(|| self.next_objective_rules())?;
+        let card = rules.boss_prep.as_deref()?;
+        self.guide
+            .early_access_patch_matches(&card.patch)
+            .then_some((&rules.id, card))
     }
 
     fn route_confirmed(&self, objective: &str) -> bool {
@@ -2212,6 +2250,85 @@ mod tests {
         tracker.sync_route_profiles(profiles());
         tracker.select_profile(Some("Test_Story".into()));
         assert_eq!(visible(&tracker), ["advance"]);
+    }
+
+    #[test]
+    fn boss_prep_remains_available_after_leaving_and_reentering_without_confirming_the_fight() {
+        for (id, encounter, arena, town) in [
+            ("count-geonor", "Count Geonor", "G1_15", "G1_town"),
+            (
+                "cross-dreadnought",
+                "Jamanra, the Abomination",
+                "G2_12",
+                "G2_town",
+            ),
+            (
+                "defeat-doryani",
+                "Doryani, Royal Thaumaturge",
+                "G3_17",
+                "G3_town",
+            ),
+        ] {
+            let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+            tracker.select_profile(Some("Fixture_Ranger".into()));
+            tracker.on_zone(Some(arena.into()));
+            let (objective, prep) = tracker.boss_prep().unwrap();
+            assert_eq!(objective, id);
+            assert_eq!(prep.encounter, encounter);
+            assert_eq!(prep.patch, "0.5.5");
+
+            // A failed encounter can reload the same zone or put the player back in town.
+            tracker.on_zone(Some(arena.into()));
+            tracker.on_zone(Some(town.into()));
+            assert_eq!(tracker.boss_prep().unwrap().0, id);
+            assert!(!tracker.completed_key(id));
+            assert!(!tracker.completed_key("ogham-manor-optional-reward"));
+            assert!(!tracker.completed_key("claim-ancient-vows"));
+
+            tracker.on_zone(Some(arena.into()));
+            assert_eq!(tracker.boss_prep().unwrap().0, id);
+            assert!(!tracker.completed_key(id));
+            let next = tracker.next_objective().unwrap().index;
+            assert!(tracker.toggle_objective(next));
+            assert!(tracker.completed_key(id));
+            assert!(tracker.boss_prep().is_none());
+        }
+    }
+
+    #[test]
+    fn boss_prep_requires_reviewed_patch_evidence_and_manual_objective() {
+        let mut full = Tracker::new(Guide::bundled(Edition::FullRelease).unwrap(), None);
+        full.on_zone(Some("G1_15".into()));
+        assert!(full.boss_prep().is_none());
+        let mut other_patch = Tracker::new(Guide::load(None).unwrap(), None);
+        other_patch.guide.version = "0.6.0 custom route".into();
+        other_patch.on_zone(Some("G1_15".into()));
+        assert!(other_patch.boss_prep().is_none());
+
+        for (pointer, value) in [
+            ("/boss_prep/patch", json!("0..5")),
+            ("/boss_prep/retry", json!("")),
+            ("/boss_prep/source/url", json!("file:///example")),
+        ] {
+            let mut route: Value = serde_json::from_str(DEFAULT_ROUTE).unwrap();
+            let manor = route["pages"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|page| page["id"] == "ogham-manor")
+                .unwrap();
+            *manor["steps"][0].pointer_mut(pointer).unwrap() = value;
+            assert!(Guide::parse(&route.to_string()).is_err());
+        }
+        let mut route: Value = serde_json::from_str(DEFAULT_ROUTE).unwrap();
+        let manor = route["pages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|page| page["id"] == "ogham-manor")
+            .unwrap();
+        manor["steps"][0]["enter"] = json!("clearfell-encampment");
+        assert!(Guide::parse(&route.to_string()).is_err());
     }
 
     #[test]
