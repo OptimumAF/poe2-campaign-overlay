@@ -93,6 +93,9 @@ use trade_controls::TradeControls;
 #[path = "town_controls.rs"]
 mod town_controls;
 use town_controls::TownControls;
+#[path = "cleanup_controls.rs"]
+mod cleanup_controls;
+use cleanup_controls::CleanupControls;
 #[path = "waystone_controls.rs"]
 mod waystone_controls;
 use waystone_controls::WaystoneControls;
@@ -111,6 +114,7 @@ const BACKDROP: u16 = 133;
 const PIN: u16 = 134;
 const REVEAL_PAGE: u32 = WM_APP + 3;
 const FILTER_REWARDS: usize = 0x4361_5200;
+const FILTER_CLEANUP: usize = FILTER_REWARDS + 16;
 const OPACITY: u16 = 135;
 const BUILD_NAV: u16 = 136;
 const BUILD_SOURCE: u16 = 137;
@@ -214,6 +218,7 @@ enum Section {
     Trade,
     Review,
     Town,
+    Cleanup,
 }
 
 impl Section {
@@ -288,6 +293,8 @@ struct Dialog {
     trade: TradeControls,
     review: ReviewControls,
     town: TownControls,
+    cleanup: RefCell<CleanupControls>,
+    open_cleanup: HWND,
     quest_fields: [HWND; 4],
     quest_open_build: HWND,
     quest_group: usize,
@@ -776,6 +783,24 @@ pub fn show_filtered(
     .map(|_| ())
 }
 
+pub fn show_cleanup(
+    path: Option<PathBuf>,
+    log_path: PathBuf,
+    character: &str,
+    observed: &Observations,
+) -> io::Result<()> {
+    open(
+        path,
+        false,
+        0,
+        true,
+        Section::Cleanup,
+        log_path,
+        Some((character, observed)),
+    )
+    .map(|_| ())
+}
+
 pub fn preview_unconfirmed(
     observed: &Observations,
     character: &str,
@@ -813,7 +838,11 @@ fn open(
                 }
                 // The desktop shortcut can own the existing settings window in another process.
                 let data = COPYDATASTRUCT {
-                    dwData: FILTER_REWARDS + group,
+                    dwData: if page == Section::Cleanup {
+                        FILTER_CLEANUP
+                    } else {
+                        FILTER_REWARDS + group
+                    },
                     cbData: character.len() as u32,
                     lpData: character.as_ptr().cast_mut().cast(),
                 };
@@ -913,7 +942,7 @@ fn open(
                 if preview {
                     dialog.checklist.sync_observed(observed.clone(), "");
                 }
-                dialog.show_filtered(group, character)?;
+                dialog.show_filtered(group, character, page)?;
             }
             Ok(dialog)
         });
@@ -1213,7 +1242,20 @@ impl Dialog {
             USE_CHARACTER,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
-        let header = control(window, w!("STATIC"), "", (222, 173, 595, 24), 0, 0)?;
+        let header = control(window, w!("STATIC"), "", (222, 173, 432, 24), 0, 0)?;
+        let open_cleanup = control(
+            window,
+            w!("BUTTON"),
+            "Plan cleanup trip",
+            (667, 167, 150, 32),
+            cleanup_controls::OPEN,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let cleanup = RefCell::new(CleanupControls::new(
+            window,
+            progress_path.clone(),
+            group_limit,
+        )?);
         let section = control(
             window,
             w!("COMBOBOX"),
@@ -1398,6 +1440,8 @@ impl Dialog {
             trade,
             review,
             town,
+            cleanup,
+            open_cleanup,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_open_build,
             quest_group: 0,
@@ -1418,6 +1462,13 @@ impl Dialog {
                     (SECTION, "Campaign section"),
                     (CLAIM_REWARD, "Reward with a choice"),
                     (CLAIM_BENEFIT, "Benefit actually received"),
+                    (cleanup_controls::ACT, "Filter by campaign act"),
+                    (cleanup_controls::BENEFIT, "Filter by benefit"),
+                    (cleanup_controls::TRIP, "Unconfirmed rewards or saved trip"),
+                    (
+                        cleanup_controls::REPORT,
+                        "Cleanup trip directions and claim status",
+                    ),
                     (BACKDROP, "Guide background"),
                     (OPACITY, "Dimmed background transparency"),
                     (TRACKING_LOG, "Watched game log"),
@@ -1587,6 +1638,10 @@ impl Dialog {
         if page == Section::Rewards {
             self.update_observed();
             self.request_tracking();
+        } else if page == Section::Cleanup {
+            self.update_observed();
+            self.cleanup.get_mut().open();
+            self.request_tracking();
         } else if page == Section::Overlay {
             self.reload_appearance();
             self.request_tracking();
@@ -1619,7 +1674,7 @@ impl Dialog {
         if self.preview || overlay.is_null() {
             if self.page == Section::Review {
                 self.review.update_tracking(None);
-            } else if self.page == Section::Rewards {
+            } else if matches!(self.page, Section::Rewards | Section::Cleanup) {
                 self.update_reward_tracking(None);
             } else if self.page == Section::Town {
                 self.town
@@ -1807,7 +1862,7 @@ impl Dialog {
         plans.save(folder)
     }
 
-    fn show_filtered(&mut self, group: usize, character: &str) -> io::Result<()> {
+    fn show_filtered(&mut self, group: usize, character: &str, page: Section) -> io::Result<()> {
         if group >= self.group_limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1818,7 +1873,7 @@ impl Dialog {
         self.group = group;
         unsafe { SendMessageW(self.reward_fields[2], CB_SETCURSEL, group, 0) };
         self.reload_names(None);
-        self.navigate(Section::Rewards);
+        self.navigate(page);
         Ok(())
     }
 
@@ -1840,6 +1895,10 @@ impl Dialog {
             Section::Review => self.review.first(),
             Section::Tools => self.hub.first(),
             Section::Town => self.town.first(),
+            Section::Cleanup => self
+                .cleanup
+                .borrow()
+                .first(self.checklist.active_name().is_some()),
         }
     }
 
@@ -2321,6 +2380,10 @@ impl Dialog {
                 "Town Errands",
                 "Finish ready hand-ins and prepare vendor searches for this character.",
             ),
+            Section::Cleanup => (
+                "Reward Cleanup",
+                "Find an unconfirmed bonus and pin the return trip.",
+            ),
         };
         draw_text(
             dc,
@@ -2660,8 +2723,13 @@ impl Dialog {
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
+        let cleanup_action = cleanup_controls::button(item.CtlID as u16);
+        let cleanup_title = cleanup_action.then(|| window_text(item.hwndItem));
         let (title, selected) = match item.CtlID as u16 {
-            REWARDS_NAV => ("Permanent Rewards", self.page == Section::Rewards),
+            REWARDS_NAV => (
+                "Permanent Rewards",
+                matches!(self.page, Section::Rewards | Section::Cleanup),
+            ),
             TOWN_NAV => ("Town Errands", self.page == Section::Town),
             town_controls::CONFIRM => ("Mark hand-in done", false),
             town_controls::SAVE_SEARCH => ("Save search", false),
@@ -2716,6 +2784,7 @@ impl Dialog {
                 .button(id)
                 .or_else(|| self.trade.button(id))
                 .or_else(|| self.craft.button_title(id))
+                .or_else(|| cleanup_title.as_deref().map(|title| (title, false)))
                 .or_else(|| {
                     gear_controls::button_title(id)
                         .or_else(|| waystone_controls::button_title(id))
@@ -2766,6 +2835,7 @@ impl Dialog {
             || self.trade.button(item.CtlID as u16).is_some()
             || self.review.button(item.CtlID as u16).is_some()
             || self.craft.button_title(item.CtlID as u16).is_some();
+        let action = action || cleanup_action;
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -2778,6 +2848,7 @@ impl Dialog {
                 | EDITION_PREVIEW
                 | SAVE_CHOICE
                 | PREVIEW_OVERLAY
+                | cleanup_controls::PIN
                 | OPEN_TOOL
         );
         let background = if selected || pressed || focused {
@@ -2890,6 +2961,8 @@ impl Dialog {
         if notification == BN_CLICKED {
             let page = match id {
                 REWARDS_NAV => Some(Section::Rewards),
+                cleanup_controls::OPEN => Some(Section::Cleanup),
+                cleanup_controls::BACK => Some(Section::Rewards),
                 SETTINGS_NAV => Some(Section::Overlay),
                 BUILD_NAV => Some(Section::Build),
                 PROGRESS_NAV => Some(Section::Progress),
@@ -2980,6 +3053,14 @@ impl Dialog {
                 self.navigate(Section::Build);
                 return Some(());
             }
+        }
+        if self.page == Section::Cleanup {
+            self.cleanup
+                .get_mut()
+                .command(&mut self.checklist, id, notification)?;
+            self.refresh(None);
+            unsafe { InvalidateRect(self.window, null(), 0) };
+            return Some(());
         }
         if self.page == Section::Tools {
             if let Some(tool) = self.hub.command(id, notification)? {
@@ -3251,6 +3332,15 @@ impl Dialog {
         for handle in self.reward_fields.into_iter().chain([self.header]) {
             set_visible(handle, rewards_visible);
         }
+        set_visible(self.open_cleanup, rewards_visible);
+        {
+            let mut cleanup = self.cleanup.borrow_mut();
+            let open = self.page == Section::Cleanup;
+            cleanup.show(open);
+            if open {
+                cleanup.render(&self.checklist, self.group_limit);
+            }
+        }
         for handle in self.settings_fields.into_iter().chain(self.tracking_fields) {
             set_visible(handle, self.page == Section::Overlay);
         }
@@ -3408,6 +3498,13 @@ impl Dialog {
     fn refresh_status(&self, error: Option<&io::Error>) {
         let text = if let Some(notice) = &self.tool_notice {
             notice.clone()
+        } else if self.page == Section::Cleanup {
+            let cleanup = self.cleanup.borrow();
+            if cleanup.status.is_empty() {
+                "Unconfirmed rewards may have been claimed before the available log began.".into()
+            } else {
+                cleanup.status.clone()
+            }
         } else if self.page == Section::Tools {
             if self.hub.status.is_empty() {
                 "Pin one result from a tool. Clear it here or from any tool.".into()
@@ -3546,7 +3643,7 @@ unsafe extern "system" fn window_proc(
                     && let Some(dialog) = slot.as_mut()
                 {
                     match dialog.page {
-                        Section::Rewards => {
+                        Section::Rewards | Section::Cleanup => {
                             dialog.update_observed();
                             dialog.request_tracking();
                         }
@@ -3669,7 +3766,7 @@ unsafe extern "system" fn window_proc(
                         };
                         if dialog.page == Section::Overlay {
                             dialog.update_tracking(Some(&tracking));
-                        } else if dialog.page == Section::Rewards {
+                        } else if matches!(dialog.page, Section::Rewards | Section::Cleanup) {
                             dialog.update_reward_tracking(Some(&tracking));
                         } else if dialog.page == Section::Town {
                             let character = tracking
@@ -3696,10 +3793,18 @@ unsafe extern "system" fn window_proc(
                 }
                 return 0;
             }
-            let group = data
-                .dwData
-                .checked_sub(FILTER_REWARDS)
-                .filter(|&group| group < GROUPS.len());
+            let page = if data.dwData == FILTER_CLEANUP {
+                Section::Cleanup
+            } else {
+                Section::Rewards
+            };
+            let group = if page == Section::Cleanup {
+                Some(0)
+            } else {
+                data.dwData
+                    .checked_sub(FILTER_REWARDS)
+                    .filter(|&group| group < GROUPS.len())
+            };
             if let Some(group) = group
                 && (1..=160).contains(&data.cbData)
                 && !data.lpData.is_null()
@@ -3711,7 +3816,7 @@ unsafe extern "system" fn window_proc(
                     return isize::from(DIALOG.with(|slot| {
                         slot.try_borrow_mut().ok().is_some_and(|mut slot| {
                             slot.as_mut().is_some_and(|dialog| {
-                                dialog.show_filtered(group, character).is_ok()
+                                dialog.show_filtered(group, character, page).is_ok()
                             })
                         })
                     }));
@@ -3740,6 +3845,7 @@ unsafe extern "system" fn window_proc(
                         13 => Section::Trade,
                         14 => Section::Review,
                         15 => Section::Town,
+                        16 => Section::Cleanup,
                         _ => Section::Overlay,
                     });
                 }
@@ -3935,7 +4041,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rewards-window-{stamp}"));
         fs::create_dir(&dir)?;
         let path = dir.join("rewards.json");
-        for phase in ["first", "restore", "confirm", "layout"] {
+        for phase in ["first", "restore", "confirm", "layout", "cleanup"] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
                 .env(PATH_ENV, &path)
@@ -3952,6 +4058,7 @@ mod tests {
         fs::remove_file(path.with_extension("lock"))?;
         fs::remove_file(path.with_file_name("reward-claims.json"))?;
         fs::remove_file(path.with_file_name("reward-claims.lock"))?;
+        fs::remove_file(path.with_file_name("reward-cleanup.json"))?;
         fs::remove_file(path.with_file_name("overlay-settings.json"))?;
         fs::remove_file(path.with_file_name("overlay-settings.lock"))?;
         fs::remove_file(path.with_file_name("progress.json"))?;
@@ -5022,6 +5129,51 @@ mod tests {
                 preview.click(FIRST_ROW + 1);
                 assert_eq!(preview_unconfirmed(&observed, "Preview_Ranger", 0), Some(3));
             }
+            "cleanup" => {
+                use cleanup_controls::{
+                    ACT, ALTERNATIVE, BACK, BENEFIT, CANCEL, CLAIM, OPEN, PAUSE, PIN, REPORT, TRIP,
+                };
+                window.choose("Fixture_Endgame");
+                window.click(OPEN);
+                window.select(ACT, 1);
+                window.select(BENEFIT, 1);
+                assert_eq!(
+                    window_text(window.item(TRIP)),
+                    "Hunting Grounds and Freythorn"
+                );
+                assert!(window_text(window.item(REPORT)).contains("Unlock status unknown"));
+                window.select(BENEFIT, 0);
+                window.select(TRIP, 1);
+                window.click(ALTERNATIVE);
+                assert!(window_text(window.item(REPORT)).contains("Alternate start"));
+                window.click(PIN);
+                assert!(window_text(window.item(REPORT)).contains("Pinned"));
+                window.click(PAUSE);
+                assert!(window_text(window.item(REPORT)).contains("Deferred"));
+                window.click(BACK);
+                window.choose("Test_Monk");
+                window.click(OPEN);
+                assert!(!window_text(window.item(TRIP)).contains("Saved trip"));
+                window.click(BACK);
+                window.choose("Fixture_Endgame");
+                window.click(OPEN);
+                assert!(window_text(window.item(REPORT)).contains("Deferred"));
+                window.click(PAUSE);
+                window.click(CLAIM);
+                let report = window_text(window.item(REPORT));
+                assert!(report.contains("Crowbell · Recorded"));
+                assert!(report.contains("King in the Mists · Next stop"));
+                window.click(CLAIM);
+                assert!(window_text(window.item(REPORT)).contains("Trip complete"));
+                window.click(CANCEL);
+                window.click(BACK);
+                assert!(window.checked(1) && window.checked(2));
+                assert!(
+                    crate::reward_cleanup::Plans::load(&path)?
+                        .get("Fixture_Endgame")
+                        .is_none()
+                );
+            }
             "layout" => {
                 let _dpi = PerMonitorDpi::enter();
                 for (dpi, left) in [(96, 0), (144, 0), (192, -1080)] {
@@ -5051,6 +5203,7 @@ mod tests {
                         Section::Trade,
                         Section::Review,
                         Section::Town,
+                        Section::Cleanup,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

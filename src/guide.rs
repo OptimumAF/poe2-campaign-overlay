@@ -10,10 +10,11 @@ use crate::{
     campaign_edition::{Edition, Start},
     client_log::{Event, RewardSession, Update},
     guide_progress::{
-        Detour, Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry, SessionProgress,
-        Unresolved,
+        CleanupReturn, Detour, Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry,
+        SessionProgress, Unresolved,
     },
     reward_catalog,
+    reward_cleanup::{Plans as CleanupPlans, Trip as CleanupTrip},
     reward_log::{
         BEIRA_EFFECT, ClaimSource, Confirmation as RewardConfirmation, ManualRewards, Observations,
     },
@@ -555,6 +556,9 @@ pub struct Tracker {
     completed: BTreeMap<String, BTreeSet<String>>,
     observed_rewards: Observations,
     manual_rewards: ManualRewards,
+    cleanup: CleanupPlans,
+    cleanup_owner: Option<String>,
+    cleanup_returns: BTreeMap<String, CleanupReturn>,
     reward_session: RewardSession,
     sessions: BTreeMap<String, SessionProgress>,
     starts: BTreeMap<String, Start>,
@@ -608,6 +612,9 @@ impl Tracker {
             completed: state.completed,
             observed_rewards: progress.observed_rewards,
             manual_rewards: ManualRewards::default(),
+            cleanup: CleanupPlans::default(),
+            cleanup_owner: None,
+            cleanup_returns: state.cleanup_returns,
             reward_session: RewardSession::default(),
             sessions: state.sessions,
             starts: state.starts,
@@ -796,8 +803,9 @@ impl Tracker {
     }
 
     pub fn on_zone(&mut self, zone: Option<String>) -> bool {
-        if self.atlas() {
+        if self.atlas() || self.cleaning_up() {
             self.zone = zone;
+            self.transition_ready = false;
             return false;
         }
         let previous = self.zone.as_deref().and_then(|area| self.guide.find(area));
@@ -1024,6 +1032,9 @@ impl Tracker {
         Some((&page.title, objective))
     }
     pub fn follow_current_zone(&mut self) -> bool {
+        if self.cleaning_up() {
+            return false;
+        }
         let route = self.route_profile().to_owned();
         if self
             .sessions
@@ -1082,6 +1093,7 @@ impl Tracker {
         }
         let key = name.to_lowercase();
         if (self.live_only || self.starts.contains_key(&key))
+            && !self.cleaning_up()
             && let Some(&page) = self
                 .sessions
                 .get(&key)
@@ -1089,12 +1101,15 @@ impl Tracker {
         {
             self.show_page(page);
         }
-        self.resume =
-            if self.atlas() || self.campaign_notice().is_some() || self.detour_page().is_some() {
-                None
-            } else {
-                self.resume_for(&name)
-            };
+        self.resume = if self.atlas()
+            || self.cleaning_up()
+            || self.campaign_notice().is_some()
+            || self.detour_page().is_some()
+        {
+            None
+        } else {
+            self.resume_for(&name)
+        };
         self.transition_ready = false;
         if previous.is_some() {
             self.review_act = None;
@@ -1103,7 +1118,11 @@ impl Tracker {
     }
 
     fn remember_zone(&mut self) -> bool {
-        if self.atlas() || self.detour_page().is_some() || self.route_return().is_some() {
+        if self.atlas()
+            || self.cleaning_up()
+            || self.detour_page().is_some()
+            || self.route_return().is_some()
+        {
             return false;
         }
         let Some((name, area)) = self.session_character().zip(self.zone.as_deref()) else {
@@ -1211,6 +1230,103 @@ impl Tracker {
             return false;
         }
         self.manual_rewards = manual;
+        true
+    }
+
+    pub fn cleanup_stop(&self) -> Option<(&CleanupTrip, usize, &'static reward_catalog::Reward)> {
+        let name = self.session_character()?;
+        let trip = self.cleanup.get(name).filter(|trip| !trip.deferred)?;
+        let key = self.route_profile();
+        let (index, reward) = trip
+            .pending(|id| {
+                let legacy = reward_catalog::by_id(id)
+                    .and_then(|reward| reward.legacy_objective)
+                    .is_some_and(|objective| self.legacy_checked(objective));
+                self.manual_rewards
+                    .confirmation(&self.observed_rewards, key, id, legacy)
+                    .is_some()
+            })
+            .next()?;
+        Some((trip, index, reward))
+    }
+
+    fn cleaning_up(&self) -> bool {
+        self.cleanup_stop().is_some()
+            || self
+                .cleanup_owner
+                .as_deref()
+                .zip(self.session_character())
+                .is_some_and(|(owner, character)| owner.eq_ignore_ascii_case(character))
+    }
+
+    pub fn sync_cleanup(&mut self, plans: CleanupPlans) -> bool {
+        if self.cleanup == plans {
+            return self.refresh_cleanup();
+        }
+        self.cleanup = plans;
+        self.refresh_cleanup();
+        true
+    }
+
+    pub fn refresh_cleanup(&mut self) -> bool {
+        let owner = self.session_character().map(str::to_lowercase);
+        let next = self.cleanup_stop().and(owner.clone());
+        let changed = self.cleanup_owner != next;
+        if changed {
+            self.cleanup_owner = next;
+            self.transition_ready = false;
+        }
+        let Some(owner) = owner else {
+            return changed;
+        };
+        if self.cleanup_owner.is_some() {
+            if changed {
+                if let Some(anchor) = self.cleanup_returns.get(&owner).cloned() {
+                    self.restore_cleanup_page(&anchor);
+                } else {
+                    self.cleanup_returns.insert(
+                        owner,
+                        CleanupReturn {
+                            area: self.guide.pages[self.page].id.clone(),
+                            follow: self.follow,
+                            detour: self.detour.clone(),
+                        },
+                    );
+                }
+                self.resume = None;
+                self.review_act = None;
+            }
+            return changed;
+        }
+        if let Some(anchor) = self.cleanup_returns.remove(&owner) {
+            if !self.atlas()
+                && self.restore_cleanup_page(&anchor)
+                && self.follow
+                && self.zone.as_deref().and_then(|area| self.guide.find(area)) != Some(self.page)
+            {
+                self.detour
+                    .get_or_insert(Detour::Returning { area: anchor.area });
+                self.follow = false;
+            }
+            return true;
+        }
+        changed
+    }
+
+    fn restore_cleanup_page(&mut self, anchor: &CleanupReturn) -> bool {
+        let Some(&page) = self.guide.page_ids.get(&anchor.area) else {
+            self.unresolved.insert(Unresolved {
+                route: Some(self.guide.route.clone()),
+                character: self.session_character().map(str::to_lowercase),
+                kind: SavedEntry::DetourPage,
+                value: anchor.area.clone(),
+                recent_index: None,
+            });
+            return false;
+        };
+        self.show_page(page);
+        self.follow = anchor.follow;
+        self.detour.clone_from(&anchor.detour);
         true
     }
 
@@ -1478,7 +1594,7 @@ impl Tracker {
         }
     }
     pub fn manual(&mut self, offset: isize) {
-        if self.atlas() {
+        if self.atlas() || self.cleaning_up() {
             return;
         }
         let new_page = self
@@ -1495,6 +1611,9 @@ impl Tracker {
     }
 
     pub fn toggle_follow(&mut self) {
+        if self.cleaning_up() {
+            return;
+        }
         if self.returning_to_detour() {
             self.detour = None;
         }
@@ -1525,7 +1644,7 @@ impl Tracker {
     }
 
     pub fn pin_step(&mut self) {
-        if self.atlas() {
+        if self.atlas() || self.cleaning_up() {
             return;
         }
         self.unavailable_page = None;
@@ -1538,6 +1657,9 @@ impl Tracker {
     }
 
     pub fn resume_route(&mut self) -> bool {
+        if self.cleaning_up() {
+            return false;
+        }
         let Some(page) = self.detour_page() else {
             return false;
         };
@@ -1590,6 +1712,7 @@ impl Tracker {
                 sessions: self.sessions.clone(),
                 starts: self.starts.clone(),
                 detour: self.detour.clone(),
+                cleanup_returns: self.cleanup_returns.clone(),
             },
         });
         progress
@@ -2304,6 +2427,124 @@ mod tests {
         assert!(tracker.detour_status().is_none());
         tracker.on_zone(Some("G1_4".into()));
         assert_eq!(tracker.guide.find("g1_4"), Some(tracker.page));
+    }
+
+    #[test]
+    fn cleanup_trip_waits_for_the_right_receipts_and_restores_story_or_atlas() {
+        use crate::{
+            client_log::Area,
+            reward_cleanup::{Trip, candidates},
+        };
+
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        tracker.on_zone(Some("G1_4".into()));
+        let story = tracker.page;
+        let goal = tracker.next_objective().unwrap().text.to_owned();
+        let close_stops = candidates(5, Some(0), 0, |_| false)
+            .into_iter()
+            .find(|trip| trip.stops == ["crowbell", "gembloom"])
+            .unwrap();
+        let trip = Trip::from_candidate(&close_stops, true);
+        let mut plans = CleanupPlans::default();
+        plans.set("Fixture_Ranger", Some(trip.clone()));
+        tracker.sync_cleanup(plans.clone());
+        assert_eq!(tracker.cleanup_stop().unwrap().2.id, "crowbell");
+        let zone = |id: &str| {
+            Event::Area(Area {
+                id: id.into(),
+                level: 12,
+            })
+        };
+        let grant = |name: &str, effect| Event::Reward {
+            character: Some(name.into()),
+            effect,
+        };
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![
+                zone("G1_11"),
+                grant("Fixture_Monk", "2 Weapon Set Passive Skill Points."),
+            ],
+        });
+        assert_eq!(tracker.cleanup_stop().unwrap().2.id, "crowbell");
+        assert_eq!(tracker.page, story);
+        tracker.manual(1);
+        assert_eq!(tracker.page, story);
+
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![
+                grant("Fixture_Ranger", "2 Weapon Set Passive Skill Points."),
+                zone("G1_12"),
+            ],
+        });
+        assert_eq!(tracker.cleanup_stop().unwrap().2.id, "gembloom");
+        assert_eq!(tracker.page, story);
+
+        tracker.select_profile(Some("Fixture_Monk".into()));
+        tracker.refresh_cleanup();
+        tracker.on_zone(Some("G2_town".into()));
+        assert_ne!(tracker.page, story);
+        assert!(tracker.cleanup_stop().is_none());
+        let progress = serde_json::to_string(&tracker.progress()).unwrap();
+        let mut tracker = Tracker::new(
+            Guide::load(None).unwrap(),
+            serde_json::from_str(&progress).unwrap(),
+        );
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        tracker.sync_cleanup(plans.clone());
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![zone("G1_12")],
+        });
+        assert_eq!(tracker.cleanup_stop().unwrap().2.id, "gembloom");
+        assert_eq!(tracker.page, story);
+
+        let mut deferred = trip.clone();
+        deferred.deferred = true;
+        plans.set("Fixture_Ranger", Some(deferred));
+        tracker.sync_cleanup(plans.clone());
+        assert!(tracker.cleanup_stop().is_none());
+        assert_eq!(tracker.page, story);
+        assert_eq!(tracker.next_objective().unwrap().text, goal);
+        assert!(tracker.detour_status().unwrap().1);
+
+        plans.set("Fixture_Ranger", Some(trip));
+        tracker.sync_cleanup(plans.clone());
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![grant("Fixture_Ranger", "+30 to [Spirit|Spirit].")],
+        });
+        tracker.refresh_cleanup();
+        assert!(tracker.cleanup_stop().is_none());
+        assert_eq!(tracker.page, story);
+        assert!(
+            tracker
+                .detected_rewards()
+                .get("fixture_ranger")
+                .unwrap()
+                .claimed
+                .contains("gembloom")
+        );
+        tracker.on_zone(Some("G1_4".into()));
+        assert!(tracker.follow && tracker.detour_status().is_none());
+
+        tracker.select_profile(Some("Fixture_Atlas".into()));
+        tracker.starts.insert("fixture_atlas".into(), Start::Atlas);
+        let spirit = candidates(5, Some(0), 1, |_| false).pop().unwrap();
+        plans.set("Fixture_Atlas", Some(Trip::from_candidate(&spirit, false)));
+        tracker.sync_cleanup(plans.clone());
+        assert_eq!(tracker.cleanup_stop().unwrap().2.id, "gembloom");
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![
+                zone("G1_12"),
+                grant("Fixture_Atlas", "+30 to [Spirit|Spirit]."),
+            ],
+        });
+        tracker.refresh_cleanup();
+        assert!(tracker.atlas() && tracker.cleanup_stop().is_none());
     }
 
     #[test]

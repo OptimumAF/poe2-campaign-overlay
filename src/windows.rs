@@ -970,6 +970,9 @@ impl Overlay {
     }
 
     fn change_detour(&mut self) {
+        if self.tracker.cleanup_stop().is_some() {
+            return;
+        }
         if !self.tracker.resume_route() {
             self.tracker.pin_step();
         }
@@ -1018,7 +1021,22 @@ impl Overlay {
             .as_ref()
             .is_some_and(|rect| contains(rect, point))
         {
-            if self.tracker.route_return().is_some() {
+            if self.tracker.cleanup_stop().is_some() {
+                if let Some(character) = self.tracker.session_character() {
+                    let path = self
+                        .state_path
+                        .as_deref()
+                        .map(|path| paired_file(path, "rewards"));
+                    if let Err(error) = rewards_window::show_cleanup(
+                        path,
+                        self.log.path.clone(),
+                        character,
+                        self.tracker.detected_rewards(),
+                    ) {
+                        show_rewards_error(&error);
+                    }
+                }
+            } else if self.tracker.route_return().is_some() {
                 if point.x >= WIDTH - 116 && self.tracker.follow_current_zone() {
                     self.persist();
                     self.clear_hover();
@@ -1443,7 +1461,11 @@ impl Overlay {
         let before_zone = self.tracker.zone.clone();
         let page = self.tracker.page;
         let previous_error = self.log_error;
-        let mut completed = false;
+        let mut completed = self
+            .state_path
+            .as_deref()
+            .and_then(|path| crate::reward_cleanup::Plans::load(path).ok())
+            .is_some_and(|plans| self.tracker.sync_cleanup(plans));
         if !(self.preview && self.log.path.as_os_str().is_empty()) {
             if !self.preview {
                 self.refresh_game_session(game_window());
@@ -1472,7 +1494,7 @@ impl Overlay {
                                 Event::Reward { .. } => EventKind::RewardGrant,
                             };
                         }
-                        completed = self.tracker.apply_log(update);
+                        completed |= self.tracker.apply_log(update);
                     }
                 }
                 Err(error) => {
@@ -1492,6 +1514,7 @@ impl Overlay {
                 }
             }
         }
+        completed |= self.tracker.refresh_cleanup();
         let profile_changed =
             profile_changed || self.tracker.session_character() != previous_profile.as_deref();
         if page != self.tracker.page || completed || self.save_failed || profile_changed {
@@ -1749,7 +1772,10 @@ impl Overlay {
     fn draw(&mut self, surface: &Surface) {
         let page = &self.tracker.guide.pages[self.tracker.page];
         let dc = surface.dc;
-        let title = if self.tracker.atlas() {
+        let cleanup = self.tracker.cleanup_stop();
+        let title = if cleanup.is_some() {
+            "Reward Cleanup"
+        } else if self.tracker.atlas() {
             "Endgame"
         } else {
             &page.title
@@ -1778,14 +1804,18 @@ impl Overlay {
         let body_limit = MAX_HEIGHT - PIN_HEIGHT - 26;
         let mut action_end = self.header_height;
         let mut resume_lines = Vec::new();
-        let route_return = self.tracker.route_return();
-        let detour = self
-            .tracker
-            .detour_status()
+        let route_return = cleanup
+            .is_none()
+            .then(|| self.tracker.route_return())
+            .flatten();
+        let detour = cleanup
+            .is_none()
+            .then(|| self.tracker.detour_status())
+            .flatten()
             .or_else(|| route_return.map(|(target, _)| (target, true)));
         let concise_resume = compact || (detour.is_some() && self.details.review.is_some());
         self.details.resume_rect = None;
-        if let Some(notice) = &self.details.resume {
+        if let Some(notice) = self.details.resume.as_ref().filter(|_| cleanup.is_none()) {
             let resume = &notice.details;
             let mut y = action_end + 28;
             for (label, value) in [
@@ -1821,17 +1851,26 @@ impl Overlay {
             self.details.resume_rect = Some(box_at(0, action_end, WIDTH, end));
             action_end = end;
         }
-        self.details.review_rect = self.details.review.as_ref().map(|_| {
+        self.details.review_rect = self
+            .details
+            .review
+            .as_ref()
+            .filter(|_| cleanup.is_none())
+            .map(|_| {
+                let top = action_end;
+                action_end += 27;
+                box_at(0, top, WIDTH, action_end)
+            });
+        self.details.detour_rect = (detour.is_some() || cleanup.is_some()).then(|| {
             let top = action_end;
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
-        self.details.detour_rect = detour.map(|_| {
-            let top = action_end;
-            action_end += 27;
-            box_at(0, top, WIDTH, action_end)
-        });
-        let town_count = self.tracker.town_visit().map(|visit| visit.errands.len());
+        let town_count = cleanup
+            .is_none()
+            .then(|| self.tracker.town_visit())
+            .flatten()
+            .map(|visit| visit.errands.len());
         self.details.town_rect = town_count.filter(|count| *count > 0 || !compact).map(|_| {
             let top = action_end;
             action_end += 27;
@@ -1844,10 +1883,14 @@ impl Overlay {
             .tracker
             .objectives()
             .filter(|objective| {
-                route_return.is_none() && (!compact || Some(objective.index) == primary)
+                cleanup.is_none()
+                    && route_return.is_none()
+                    && (!compact || Some(objective.index) == primary)
             })
             .collect();
-        let next_line = if let Some((_, objective)) = route_return {
+        let next_line = if cleanup.is_some() {
+            None
+        } else if let Some((_, objective)) = route_return {
             objective.map(|text| (text.to_owned(), false))
         } else if self.tracker.atlas() {
             Some(("Campaign guide paused".into(), false))
@@ -1899,8 +1942,36 @@ impl Overlay {
                 y += 22;
                 box_at(16, top, WIDTH - 16, y)
             });
+        let cleanup_body = cleanup.map(|(trip, _, reward)| {
+            use crate::reward_cleanup::directions;
+            let text = if let Some(route) = directions(reward.id) {
+                let here = self.tracker.zone.as_deref().is_some_and(|zone| {
+                    let title = self
+                        .tracker
+                        .guide
+                        .find(zone)
+                        .map(|index| self.tracker.guide.pages[index].title.as_str());
+                    crate::reward_cleanup::at_stop(reward.id, zone, title, &route)
+                });
+                if here {
+                    route.claim.to_owned()
+                } else if trip.via_alternative {
+                    route.alternative.into()
+                } else {
+                    format!(
+                        "Use the {} waypoint if unlocked. Open the trip for directions.",
+                        route.waypoint
+                    )
+                }
+            } else {
+                "Use the act map to locate this reward. Open the trip to review the claim.".into()
+            };
+            let top = y + 3;
+            y = top + measure(dc, &text, WIDTH - 34).min(64) + 9;
+            (box_at(17, top, WIDTH - 17, y), text)
+        });
         let mut choices = Vec::new();
-        for reminder in &self.reminders {
+        for reminder in self.reminders.iter().filter(|_| cleanup.is_none()) {
             let start = y + 3;
             let end = start
                 + 23
@@ -1916,7 +1987,10 @@ impl Overlay {
             choices.push((box_at(9, start, WIDTH - 9, y), reminder));
         }
         let guidance_start = y + 5;
-        let hint = if self.prefs.screen_guidance_beta && guidance_start + 72 < body_limit {
+        let hint = if cleanup.is_none()
+            && self.prefs.screen_guidance_beta
+            && guidance_start + 72 < body_limit
+        {
             self.guidance.hint.as_ref()
         } else {
             None
@@ -1945,7 +2019,9 @@ impl Overlay {
             .flatten()
             .count()
                 > 1;
-        let edition_notice = if self.preview {
+        let edition_notice = if cleanup.is_some() {
+            None
+        } else if self.preview {
             Some("Manual guide · Drag to position · [ ] Browse · Esc close")
         } else if stacked_notices {
             None
@@ -1957,7 +2033,8 @@ impl Overlay {
             .chain(
                 self.tracker
                     .campaign_notice()
-                    .or(page.review_notice.as_deref()),
+                    .or(page.review_notice.as_deref())
+                    .filter(|_| cleanup.is_none()),
             )
             .take(((body_limit - y) / 16).max(0) as usize)
             .map(|notice| {
@@ -1970,7 +2047,9 @@ impl Overlay {
         self.height = self.body_end + if self.pin.is_some() { PIN_HEIGHT } else { 0 };
         debug_assert!(self.height <= MAX_HEIGHT);
         fill(dc, box_at(0, 0, WIDTH, self.height), MASK);
-        let (label, count) = if self.tracker.atlas() {
+        let (label, count) = if cleanup.is_some() {
+            ("Trip".into(), String::new())
+        } else if self.tracker.atlas() {
             ("Atlas".into(), String::new())
         } else {
             (
@@ -2167,6 +2246,36 @@ impl Overlay {
                 Font::Body,
                 line | DT_CENTER,
             );
+        }
+        if let (Some(rect), Some((trip, index, reward))) = (self.details.detour_rect, cleanup) {
+            fill(dc, rect, rgb(38, 35, 30));
+            let text = format!(
+                "Stop {}/{} · {}",
+                index + 1,
+                trip.stops.len(),
+                reward.source
+            );
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH - 38, rect.bottom),
+                &text,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+            draw_label(
+                dc,
+                box_at(WIDTH - 38, rect.top, WIDTH - 12, rect.bottom),
+                "›",
+                ACCENT,
+                19,
+                Font::Body,
+                line | DT_CENTER,
+            );
+        }
+        if let Some((rect, text)) = cleanup_body {
+            draw_label(dc, rect, &text, TEXT, 15, Font::Body, DT_WORDBREAK);
         }
         if let (Some(rect), Some((location, returning))) = (self.details.detour_rect, detour) {
             fill(dc, rect, rgb(38, 35, 30));

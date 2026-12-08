@@ -32,6 +32,7 @@ mod preferences;
 #[cfg(windows)]
 mod quest_choices;
 mod reward_catalog;
+mod reward_cleanup;
 mod reward_log;
 #[cfg(windows)]
 mod rewards;

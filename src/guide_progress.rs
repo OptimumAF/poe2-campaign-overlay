@@ -66,6 +66,8 @@ pub struct RouteState {
     pub starts: BTreeMap<String, Start>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detour: Option<Detour>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cleanup_returns: BTreeMap<String, CleanupReturn>,
 }
 
 impl Default for RouteState {
@@ -77,8 +79,17 @@ impl Default for RouteState {
             sessions: BTreeMap::new(),
             starts: BTreeMap::new(),
             detour: None,
+            cleanup_returns: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct CleanupReturn {
+    pub area: String,
+    pub follow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detour: Option<Detour>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

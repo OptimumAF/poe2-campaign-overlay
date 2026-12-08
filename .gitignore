@@ -34,3 +34,4 @@ town-searches*.json
 town-searches*.lock
 reward-claims*.json
 reward-claims*.lock
+reward-cleanup*.json
