@@ -1196,8 +1196,10 @@ impl Overlay {
         if !self.preview {
             self.refresh_game_session(game);
             let status_value = self.log_status(game, foreground);
-            let continuing =
-                status_value == Status::UnknownZone && self.tracker.route_return().is_some();
+            let continuing = (status_value == Status::UnknownZone
+                && self.tracker.route_return().is_some())
+                || (matches!(status_value, Status::WaitingForEvent | Status::UnknownZone)
+                    && self.tracker.holding_edition_destination());
             if let Some(status) = &mut self.status_window {
                 status.update(status_value, self.last_log_event, continuing);
             }
@@ -1808,8 +1810,7 @@ impl Overlay {
             .is_none()
             .then(|| self.tracker.route_return())
             .flatten();
-        let detour = cleanup
-            .is_none()
+        let detour = (cleanup.is_none() && !self.tracker.holding_edition_destination())
             .then(|| self.tracker.detour_status())
             .flatten()
             .or_else(|| route_return.map(|(target, _)| (target, true)));
@@ -1894,6 +1895,11 @@ impl Overlay {
             objective.map(|text| (text.to_owned(), false))
         } else if self.tracker.atlas() {
             Some(("Campaign guide paused".into(), false))
+        } else if self.tracker.holding_edition_destination() {
+            Some((
+                "Follow the story quest in Kingsmarch to start Act 5.".into(),
+                false,
+            ))
         } else if let Some(zone) = route_destination {
             Some((format!("Continue to {zone}"), true))
         } else if primary.is_none() {
@@ -2034,7 +2040,10 @@ impl Overlay {
                 self.tracker
                     .campaign_notice()
                     .or(page.review_notice.as_deref())
-                    .filter(|_| cleanup.is_none()),
+                    .filter(|_| {
+                        cleanup.is_none()
+                            && (self.tracker.atlas() || !self.tracker.holding_edition_destination())
+                    }),
             )
             .take(((body_limit - y) / 16).max(0) as usize)
             .map(|notice| {

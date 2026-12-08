@@ -240,6 +240,12 @@ impl Guide {
         self.objective(id).map(Step::text)
     }
 
+    pub fn is_reward_objective(&self, id: &str) -> bool {
+        self.objective(id)
+            .and_then(Step::rules)
+            .is_some_and(|rules| rules.reward_id.is_some())
+    }
+
     pub fn full_release(&self) -> bool {
         self.route.family == "poe2" && self.route.edition == "full-release"
     }
@@ -641,9 +647,25 @@ impl Tracker {
         self.starts.get(self.route_profile()) == Some(&Start::Atlas)
     }
 
+    fn at_story_handoff(&self) -> bool {
+        self.guide.full_release()
+            && self.guide.pages[self.page].id == "kingsmarch"
+            && matches!(
+                self.starts.get(self.route_profile()),
+                Some(Start::Interludes | Start::NewStory)
+            )
+    }
+
+    pub fn holding_edition_destination(&self) -> bool {
+        self.atlas() || self.at_story_handoff()
+    }
+
     pub fn campaign_notice(&self) -> Option<&'static str> {
         if self.atlas() {
             return Some("Atlas retained · Choose the new story in Campaign Edition");
+        }
+        if self.at_story_handoff() {
+            return Some("Act 5 handoff · Follow the story quest in Kingsmarch");
         }
         if self.guide.full_release() {
             if self
@@ -652,14 +674,6 @@ impl Tracker {
                 .is_some_and(|area| self.guide.find(area).is_none())
             {
                 return Some("Area outside provisional coverage · Check Campaign Edition");
-            }
-            if self.guide.pages[self.page].id == "kingsmarch"
-                && matches!(
-                    self.starts.get(self.route_profile()),
-                    Some(Start::Interludes | Start::NewStory)
-                )
-            {
-                return Some("Act 5 handoff · Follow the story quest in Kingsmarch");
             }
             if self.starts.get(self.route_profile()) == Some(&Start::Campaign)
                 && self
@@ -940,7 +954,7 @@ impl Tracker {
     fn active_town(&self) -> Option<&Page> {
         let area = self.zone.as_deref()?;
         let page = &self.guide.pages[self.guide.find(area)?];
-        (!self.atlas() && page.town()).then_some(page)
+        (!self.holding_edition_destination() && page.town()).then_some(page)
     }
 
     pub fn town_visit(&self) -> Option<Visit> {
@@ -1006,7 +1020,7 @@ impl Tracker {
         true
     }
     pub fn route_return(&self) -> Option<(&str, Option<&str>)> {
-        if !self.follow || self.detour_page().is_some() || self.atlas() {
+        if !self.follow || self.detour_page().is_some() || self.holding_edition_destination() {
             return None;
         }
         let target = self
@@ -1379,7 +1393,7 @@ impl Tracker {
         let page = &self.guide.pages[self.page];
         page.objectives()
             .enumerate()
-            .filter(move |(_, step)| !self.atlas() && self.step_visible(step))
+            .filter(move |(_, step)| !self.holding_edition_destination() && self.step_visible(step))
             .map(move |(index, step)| VisibleObjective {
                 index,
                 text: step.text(),
@@ -1558,7 +1572,7 @@ impl Tracker {
     }
 
     pub fn toggle_objective(&mut self, index: usize) -> bool {
-        if self.atlas() {
+        if self.holding_edition_destination() {
             return false;
         }
         let page = &self.guide.pages[self.page];

@@ -1,7 +1,6 @@
-use std::{collections::BTreeMap, fmt::Write, io, path::Path, ptr::null};
+use std::{collections::BTreeMap, io, path::Path};
 
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 
 use crate::{build::Build, reward_log::Observations, storage};
 
@@ -229,30 +228,10 @@ pub struct Reminder {
 
 pub fn build_key(build: &Build) -> io::Result<String> {
     // The Build schema uses ordered values, so identical imports share a key.
-    let bytes = serde_json::to_vec(build)?;
-    let length = u32::try_from(bytes.len()).map_err(io::Error::other)?;
-    let mut digest = [0; 32];
-    let result = unsafe {
-        BCryptHash(
-            BCRYPT_SHA256_ALG_HANDLE,
-            null(),
-            0,
-            bytes.as_ptr(),
-            length,
-            digest.as_mut_ptr(),
-            digest.len() as u32,
-        )
-    };
-    if result < 0 {
-        return Err(io::Error::other(format!(
-            "Could not identify the linked build ({result:#x})."
-        )));
-    }
-    let mut key = String::from("v1-");
-    for byte in digest {
-        write!(key, "{byte:02x}").expect("a string can hold hexadecimal digits");
-    }
-    Ok(key)
+    Ok(format!(
+        "v1-{}",
+        storage::fingerprint(&serde_json::to_vec(build)?)?
+    ))
 }
 
 impl QuestPlans {

@@ -41,8 +41,8 @@ use windows_sys::{
 use crate::{
     build::{self, Build, Link},
     campaign_edition::{
-        Config as EditionConfig, Edition, Selection as EditionSelection, Start, is_full_release,
-        paired_file,
+        Config as EditionConfig, Edition, Preview as EditionPreview, Selection as EditionSelection,
+        Start, is_full_release, paired_file,
     },
     client_log::history::HistoryStatus,
     guide::{Guide, Tracker},
@@ -138,6 +138,7 @@ const EDITION_START: u16 = 152;
 const EDITION_PREVIEW: u16 = 153;
 const EDITION_SAVE: u16 = 154;
 const EDITION_REVIEW: u16 = 155;
+const EDITION_DISCARD: u16 = 241;
 const EDITION_RESTART: &str = "Close Settings and the campaign overlay, then reopen the overlay to apply the saved selection.";
 const CRAFT_NAV: u16 = 156;
 const CRAFT_NAME: u16 = 157;
@@ -322,8 +323,9 @@ struct EditionControls {
     start: HWND,
     preview: HWND,
     save: HWND,
+    discard: HWND,
     review: HWND,
-    previewed: Option<(EditionSelection, String)>,
+    previewed: Option<(EditionSelection, EditionPreview)>,
 }
 
 struct InspectControls {
@@ -483,6 +485,11 @@ impl EditionControls {
         let start = combo(EDITION_START, (530, 269, 287, 153))?;
         let preview = button(EDITION_PREVIEW, "Preview selection", (222, 315, 169, 32))?;
         let save = button(EDITION_SAVE, "Save for next launch", (407, 315, 186, 32))?;
+        let discard = button(
+            EDITION_DISCARD,
+            "Discard queued change",
+            (609, 315, 208, 32),
+        )?;
         let review = control(
             window,
             w!("EDIT"),
@@ -504,6 +511,7 @@ impl EditionControls {
             SendMessageW(league, EM_SETLIMITTEXT, 32, 0);
             SendMessageW(character, EM_SETLIMITTEXT, 80, 0);
             EnableWindow(save, 0);
+            EnableWindow(discard, 0);
         }
         Ok(Self {
             current,
@@ -514,12 +522,13 @@ impl EditionControls {
             start,
             preview,
             save,
+            discard,
             review,
             previewed: None,
         })
     }
 
-    fn handles(&self) -> [HWND; 9] {
+    fn handles(&self) -> [HWND; 10] {
         [
             self.current,
             self.queued,
@@ -529,6 +538,7 @@ impl EditionControls {
             self.start,
             self.preview,
             self.save,
+            self.discard,
             self.review,
         ]
     }
@@ -2001,16 +2011,32 @@ impl Dialog {
             &current,
             config.pending.as_ref().map(|pending| &pending.selection),
         );
+        unsafe { EnableWindow(self.edition.discard, i32::from(config.pending.is_some())) };
         label(
             self.edition.review,
             &config.pending.as_ref().map_or_else(
-                || "Choose the route and starting point, then select Preview selection to see what will happen to your local progress.".into(),
+                || "The game log identifies zones. Choose your edition, league profile, and starting point here. Select Preview selection to see the destination and any changes to your saved progress.".into(),
                 |pending| format!("{EDITION_RESTART}\r\n\r\n{}", pending.review),
             ),
         );
     }
 
     fn edition_command(&mut self, id: u16, notification: u32) -> Option<()> {
+        if id == EDITION_DISCARD && notification == BN_CLICKED {
+            let root = self.prefs_path.as_deref()?.parent()?;
+            match EditionConfig::discard(root) {
+                Ok(()) => {
+                    self.load_edition();
+                    unsafe { SetFocus(self.edition.edition) };
+                    label(
+                        self.edition.review,
+                        "Queued change discarded. The current campaign profile stays active.",
+                    );
+                }
+                Err(error) => label(self.edition.review, &error.to_string()),
+            }
+            return Some(());
+        }
         if [
             CAMPAIGN_EDITION,
             LEAGUE_PROFILE,
@@ -2036,7 +2062,7 @@ impl Dialog {
                 let review = selection.preview(&root)?;
                 self.edition.previewed = Some((selection, review.clone()));
                 unsafe { EnableWindow(self.edition.save, 1) };
-                Ok(review)
+                Ok(review.text)
             } else {
                 let Some((_, reviewed)) = self
                     .edition
@@ -2051,7 +2077,8 @@ impl Dialog {
                 EditionConfig::stage(&root, selection, &reviewed)?;
                 self.load_edition();
                 Ok(format!(
-                    "Selection saved. {EDITION_RESTART}\r\n\r\n{reviewed}"
+                    "Selection saved. {EDITION_RESTART}\r\n\r\n{}",
+                    reviewed.text
                 ))
             }
         });
@@ -2757,6 +2784,7 @@ impl Dialog {
             INSPECT_CRAFT => ("Use in Smart Rolling", false),
             EDITION_PREVIEW => ("Preview selection", false),
             EDITION_SAVE => ("Save for next launch", false),
+            EDITION_DISCARD => ("Discard queued change", false),
             QUEST_NAV => ("Quest Choices", self.page == Section::Choices),
             REVIEW_NAV => ("Character Review", self.page == Section::Review),
             USE_CHARACTER => ("Use character", false),
@@ -2808,6 +2836,7 @@ impl Dialog {
             SAVE_PLANNER_COPY,
             EDITION_PREVIEW,
             EDITION_SAVE,
+            EDITION_DISCARD,
             CRAFT_PREVIEW,
             CRAFT_SAVE,
             INSPECT_PASTE,

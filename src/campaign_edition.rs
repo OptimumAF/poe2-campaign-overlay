@@ -78,6 +78,45 @@ pub struct Selection {
     pub start: Start,
 }
 
+#[derive(Clone, Eq, PartialEq)]
+pub struct Preview {
+    pub text: String,
+    revision: Revision,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+struct Revision {
+    before: Option<String>,
+    after: Option<String>,
+}
+
+struct Preparation {
+    preview: Preview,
+    progress: Option<Vec<u8>>,
+}
+
+impl Revision {
+    fn backup(&self, target: &Path) -> Option<PathBuf> {
+        let before = self.before.as_deref()?;
+        Some(target.with_extension(format!("before-edition-switch-{before}.json")))
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if self.before.is_some() && self.after.is_none()
+            || self
+                .before
+                .iter()
+                .chain(&self.after)
+                .any(|hash| hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err(invalid(
+                "Invalid campaign migration receipt. Preview the selection again.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Selection {
     pub fn new(edition: Edition, league: &str, character: &str, start: Start) -> io::Result<Self> {
         let selection = Self {
@@ -142,13 +181,46 @@ impl Selection {
         self.character.to_lowercase()
     }
 
-    pub fn preview(&self, root: &Path) -> io::Result<String> {
+    pub fn preview(&self, root: &Path) -> io::Result<Preview> {
         let guide = Guide::bundled(self.edition)?;
-        let (_, review) = self.prepare(root, &guide)?;
-        Ok(review)
+        let target = storage::read_bytes(&self.file(root, "progress"))?;
+        Ok(self.inspect(root, &guide, target.as_deref())?.preview)
     }
 
-    fn prepare(&self, root: &Path, guide: &Guide) -> io::Result<(Option<Progress>, String)> {
+    fn inspect(
+        &self,
+        root: &Path,
+        guide: &Guide,
+        target: Option<&[u8]>,
+    ) -> io::Result<Preparation> {
+        let current = target.map(serde_json::from_slice).transpose()?;
+        let (progress, mut text) = self.prepare(root, guide, current)?;
+        let progress = progress.as_ref().map(serde_json::to_vec).transpose()?;
+        let revision = Revision {
+            before: target
+                .filter(|_| progress.is_some())
+                .map(storage::fingerprint)
+                .transpose()?,
+            after: progress.as_deref().map(storage::fingerprint).transpose()?,
+        };
+        if let Some(backup) = revision.backup(&self.file(root, "progress")) {
+            text.push_str(&format!(
+                "\r\n\r\nRecovery copy of the current destination progress\r\n{}",
+                backup.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+        Ok(Preparation {
+            preview: Preview { text, revision },
+            progress,
+        })
+    }
+
+    fn prepare(
+        &self,
+        root: &Path,
+        guide: &Guide,
+        target: Option<Progress>,
+    ) -> io::Result<(Option<Progress>, String)> {
         self.validate()?;
         let label = if self.league.is_empty() {
             "Default"
@@ -159,8 +231,6 @@ impl Selection {
         if !self.character.is_empty() {
             review.push_str(&format!("\r\nCharacter: {}", self.character));
         }
-        let target_path = self.file(root, "progress");
-        let target: Option<Progress> = storage::read(&target_path)?;
         if self.start == Start::Saved {
             let description = if target.is_some() || self.file(root, "rewards").is_file() {
                 "Continue the selected profile."
@@ -228,10 +298,11 @@ impl Selection {
             .map(|session| session.recent.as_slice())
             .unwrap_or_default();
         let checked = old.and_then(|state| state.completed.get(&key));
+        let can_import = |id: &str| guide.has_objective(id) && !guide.is_reward_objective(id);
         let eligible = checked
             .into_iter()
             .flatten()
-            .filter(|id| guide.has_objective(id))
+            .filter(|id| can_import(id))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
         let checkpoint = match self.start {
@@ -261,7 +332,7 @@ impl Selection {
                     area: String::new(),
                     recent: history
                         .iter()
-                        .filter(|id| guide.has_objective(id))
+                        .filter(|id| can_import(id))
                         .cloned()
                         .collect(),
                 },
@@ -326,6 +397,8 @@ pub struct Config {
 pub struct Pending {
     pub selection: Selection,
     pub(crate) review: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<Revision>,
 }
 
 impl Config {
@@ -341,16 +414,20 @@ impl Config {
         Ok(config)
     }
 
-    pub fn stage(root: &Path, selection: Selection, reviewed: &str) -> io::Result<()> {
+    pub fn stage(root: &Path, selection: Selection, reviewed: &Preview) -> io::Result<()> {
         let _lock = Self::lock(root)?;
         let review = selection.preview(root)?;
-        if review != reviewed {
+        if &review != reviewed {
             return Err(invalid(
                 "Saved progress changed. Preview this selection again.",
             ));
         }
         let mut config = Self::load(root)?;
-        config.pending = Some(Pending { selection, review });
+        config.pending = Some(Pending {
+            selection,
+            review: review.text,
+            revision: Some(review.revision),
+        });
         storage::write(&root.join("campaign-edition.json"), &config)
     }
 
@@ -361,21 +438,21 @@ impl Config {
         }
         let _lock = Self::lock(root)?;
         let mut config = Self::load(root)?;
-        if let Some(Pending { selection, review }) = config.pending.take() {
-            let guide = Guide::bundled(selection.edition)?;
-            let (progress, latest) = selection.prepare(root, &guide)?;
-            if let Some(progress) = progress {
-                if latest != review {
-                    return Err(invalid(
-                        "Saved progress changed since the preview. Review Campaign Edition again.",
-                    ));
-                }
-                storage::write(&selection.file(root, "progress"), &progress)?;
-            }
-            config.active = Some(selection);
+        if let Some(pending) = config.pending.take() {
+            pending.apply(root)?;
+            config.active = Some(pending.selection);
             storage::write(&root.join("campaign-edition.json"), &config)?;
         }
         Ok(config.active)
+    }
+
+    pub fn discard(root: &Path) -> io::Result<()> {
+        let _lock = Self::lock(root)?;
+        let mut config = Self::load(root)?;
+        if config.pending.take().is_some() {
+            storage::write(&root.join("campaign-edition.json"), &config)?;
+        }
+        Ok(())
     }
 
     fn lock(root: &Path) -> io::Result<File> {
@@ -386,6 +463,55 @@ impl Config {
             .truncate(false)
             .share_mode(0)
             .open(root.join("campaign-edition.lock"))
+    }
+}
+
+impl Pending {
+    fn apply(&self, root: &Path) -> io::Result<()> {
+        let revision = self.revision.as_ref().ok_or_else(|| invalid(
+            "This selection was saved with an older overlay. Preview and save it again in Campaign Edition.",
+        ))?;
+        revision.validate()?;
+        let target = self.selection.file(root, "progress");
+        let original = storage::read_bytes(&target)?;
+        let actual = original.as_deref().map(storage::fingerprint).transpose()?;
+        if actual.is_some() && actual == revision.after {
+            // The progress write can succeed before the active selection is updated.
+            if let Some(backup) = revision.backup(&target) {
+                let matching = storage::read_bytes(&backup)?
+                    .as_deref()
+                    .map(storage::fingerprint)
+                    .transpose()?;
+                if matching != revision.before {
+                    return Err(invalid(
+                        "The recovery copy is missing or changed. Review Campaign Edition again.",
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        let guide = Guide::bundled(self.selection.edition)?;
+        let prepared = self.selection.inspect(root, &guide, original.as_deref())?;
+        if prepared.preview.text != self.review || &prepared.preview.revision != revision {
+            return Err(invalid(
+                "Saved progress changed since the preview. Review Campaign Edition again.",
+            ));
+        }
+        if let Some(progress) = prepared.progress {
+            if let (Some(backup), Some(original)) = (revision.backup(&target), original) {
+                match storage::read_bytes(&backup)? {
+                    Some(previous) if previous == original => {}
+                    Some(_) => {
+                        return Err(invalid(
+                            "The existing recovery copy differs. Keep it and review Campaign Edition again.",
+                        ));
+                    }
+                    None => storage::write_new_bytes(&backup, &original)?,
+                }
+            }
+            storage::write_bytes(&target, &progress)?;
+        }
+        Ok(())
     }
 }
 
@@ -436,9 +562,13 @@ mod tests {
             let campaign = progress.route_state_mut(&RouteIdentity::bundled());
             campaign.completed.insert(
                 "test_ranger".into(),
-                ["find-grelwood-exit", "retired-objective"]
-                    .map(str::to_owned)
-                    .into(),
+                [
+                    "find-grelwood-exit",
+                    "retired-objective",
+                    "beira-cold-resistance",
+                ]
+                .map(str::to_owned)
+                .into(),
             );
             campaign
                 .completed
@@ -448,7 +578,11 @@ mod tests {
                 SessionProgress {
                     return_to: None,
                     area: "clearfell".into(),
-                    recent: vec!["find-grelwood-exit".into(), "retired-objective".into()],
+                    recent: vec![
+                        "find-grelwood-exit".into(),
+                        "retired-objective".into(),
+                        "beira-cold-resistance".into(),
+                    ],
                 },
             );
             campaign.sessions.insert(
@@ -477,7 +611,7 @@ mod tests {
         fn stage(&self, selection: &Selection) -> io::Result<String> {
             let review = selection.preview(&self.0)?;
             Config::stage(&self.0, selection.clone(), &review)?;
-            Ok(review)
+            Ok(review.text)
         }
 
         fn start(&self, selection: &Selection) -> io::Result<Tracker> {
@@ -513,22 +647,29 @@ mod tests {
         let full = |name, start| Selection::new(Edition::FullRelease, "", name, start);
 
         let campaign = full("Test_Ranger", Start::Campaign)?;
-        let review = campaign.preview(&fixture.0)?;
+        let review = campaign.preview(&fixture.0)?.text;
         assert!(review.contains("Destination: Clearfell"));
         assert!(review.contains("Find the Grelwood exit"));
         assert!(!review.contains("retired-objective"));
+        assert!(!review.contains("Winter Wolf"));
         let tracker = fixture.start(&campaign)?;
         assert_eq!(tracker.guide.pages[tracker.page].id(), "clearfell");
         assert!(tracker.objectives().next().unwrap().checked);
+        assert!(tracker.objectives().skip(1).all(|step| !step.checked));
         assert!(tracker.detected_rewards().is_empty());
 
         let interludes = full("Test_Oracle", Start::Interludes)?;
-        let review = interludes.preview(&fixture.0)?;
+        let review = interludes.preview(&fixture.0)?.text;
         assert!(review.contains("Saved Interlude rewards"));
         assert!(review.contains("Wolvenhold"));
         assert!(review.contains("Molten Shrine"));
         let mut tracker = fixture.start(&interludes)?;
-        assert!(interludes.preview(&fixture.0)?.contains("Molten Shrine"));
+        assert!(
+            interludes
+                .preview(&fixture.0)?
+                .text
+                .contains("Molten Shrine")
+        );
         assert_eq!(tracker.guide.pages[tracker.page].id(), "kingsmarch");
         assert!(tracker.campaign_notice().unwrap().contains("Act 5 handoff"));
         tracker.apply_log(Update {
@@ -547,6 +688,12 @@ mod tests {
         assert!(tracker.detected_rewards().is_empty());
         tracker.on_zone(Some("future_area".into()));
         assert_eq!(tracker.guide.pages[tracker.page].id(), "kingsmarch");
+        assert!(tracker.holding_edition_destination());
+        assert!(tracker.campaign_notice().unwrap().contains("Act 5 handoff"));
+        assert!(tracker.objectives().next().is_none());
+        tracker.on_zone(Some("G4_town".into()));
+        assert!(tracker.town_visit().is_none());
+        assert!(!tracker.toggle_objective(0));
         assert!(
             tracker
                 .guide
@@ -565,8 +712,23 @@ mod tests {
             tracker.atlas(),
             "a portal into a story area must not change the Atlas choice"
         );
+        assert!(tracker.holding_edition_destination());
         let corrected = full("Test_Monk", Start::NewStory)?;
+        let target = atlas.file(&fixture.0, "progress");
+        let bytes_before_correction = fs::read(&target)?;
+        let correction_preview = corrected.preview(&fixture.0)?;
+        let backup = correction_preview
+            .revision
+            .backup(&target)
+            .expect("existing destination progress");
+        assert!(
+            correction_preview
+                .text
+                .contains(backup.file_name().unwrap().to_str().unwrap())
+        );
+        assert!(!backup.exists(), "preview has no filesystem side effects");
         let mut tracker = fixture.start(&corrected)?;
+        assert_eq!(fs::read(&backup)?, bytes_before_correction);
         assert!(!tracker.atlas());
         assert_eq!(tracker.guide.pages[tracker.page].id(), "kingsmarch");
         assert!(tracker.campaign_notice().unwrap().contains("Act 5 handoff"));
@@ -637,29 +799,97 @@ mod tests {
         );
 
         let returning = Selection::new(Edition::FullRelease, "", "Test_Ranger", Start::Campaign)?;
-        assert!(Config::stage(&fixture.0, returning.clone(), "stale preview").is_err());
-        fixture.stage(&returning)?;
         let guide = Guide::bundled(Edition::FullRelease)?;
         let path = returning.file(&fixture.0, "progress");
-        let (pending, _) = returning.prepare(&fixture.0, &guide)?;
-        let mut pending = pending.expect("migration prepares a target");
-        let state = pending.route_state_mut(guide.identity());
+        let original = fs::read(&path)?;
+        let reviewed = returning.preview(&fixture.0)?;
+        let prepared = returning.inspect(&fixture.0, &guide, Some(&original))?;
+        let bytes = prepared.progress.expect("migration prepares a target");
+        let mut edited: Progress = serde_json::from_slice(&bytes)?;
+        let state = edited.route_state_mut(guide.identity());
         state
             .completed
             .get_mut("test_ranger")
             .unwrap()
             .remove("find-grelwood-exit");
-        storage::write(&path, &pending)?;
+        storage::write(&path, &edited)?;
+        assert!(Config::stage(&fixture.0, returning.clone(), &reviewed).is_err());
+        storage::write_bytes(&path, &original)?;
+        Config::stage(&fixture.0, returning.clone(), &reviewed)?;
+
+        // Seeing the requested starting point is insufficient. It could be a
+        // distinct edit made after the player reviewed the copy.
+        storage::write(&path, &edited)?;
+        let edited_bytes = fs::read(&path)?;
+        assert!(Config::activate(&fixture.0).is_err());
+        assert_eq!(Config::load(&fixture.0)?.active, Some(unknown));
+        assert_eq!(fs::read(&path)?, edited_bytes);
+        assert!(Config::load(&fixture.0)?.pending.is_some());
 
         // The target write succeeded before the selection file could activate.
+        let backup = reviewed.revision.backup(&path).unwrap();
+        storage::write_bytes(&path, &bytes)?;
+        assert!(
+            Config::activate(&fixture.0).is_err(),
+            "reject a missing recovery copy"
+        );
+        storage::write_new_bytes(&backup, &original)?;
         assert_eq!(Config::activate(&fixture.0)?, Some(returning.clone()));
         let before = fs::read(&path)?;
         assert_eq!(Config::activate(&fixture.0)?, Some(returning));
         assert_eq!(fs::read(&path)?, before);
         let restored: Progress = storage::read(&path)?.unwrap();
-        assert!(
-            restored.route_state(guide.identity()).unwrap().completed["test_ranger"].is_empty()
+        assert_eq!(
+            restored.route_state(guide.identity()).unwrap().completed["test_ranger"],
+            ["find-grelwood-exit".to_owned()].into()
         );
+        assert_eq!(fs::read(&backup)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn a_preview_that_would_no_longer_start_clean_can_be_discarded() -> io::Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.legacy()?;
+        let original = Selection::new(Edition::EarlyAccess, "", "Test_Ranger", Start::Saved)?;
+        fixture.start(&original)?;
+        let new_league = Selection::new(
+            Edition::FullRelease,
+            "new-league",
+            "Test_Ranger",
+            Start::Saved,
+        )?;
+        let preview = fixture.stage(&new_league)?;
+        assert!(preview.contains("start with a clean guide"));
+
+        let target = new_league.file(&fixture.0, "progress");
+        storage::write(&target, &Progress::current())?;
+        let changed = fs::read(&target)?;
+        assert!(Config::activate(&fixture.0).is_err());
+        assert_eq!(Config::load(&fixture.0)?.active, Some(original.clone()));
+        Config::discard(&fixture.0)?;
+        assert_eq!(Config::activate(&fixture.0)?, Some(original));
+        assert!(Config::load(&fixture.0)?.pending.is_none());
+        assert_eq!(fs::read(target)?, changed);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_an_exact_recovery_copy_in_a_long_windows_folder() -> io::Result<()> {
+        let parent = Fixture::new()?;
+        let fixture = Fixture(parent.0.join("campaign".repeat(18)));
+        fs::create_dir(&fixture.0)?;
+        let atlas = Selection::new(Edition::FullRelease, "", "Test_Ranger", Start::Atlas)?;
+        fixture.start(&atlas)?;
+        let target = atlas.file(&fixture.0, "progress");
+        let prior = fs::read(&target)?;
+        let new_story = Selection::new(Edition::FullRelease, "", "Test_Ranger", Start::NewStory)?;
+        let preview = new_story.preview(&fixture.0)?;
+        let backup = preview.revision.backup(&target).unwrap();
+        assert!(backup.as_os_str().len() > 260);
+        fixture.start(&new_story)?;
+        assert_eq!(fs::read(&backup)?, prior);
+        assert_eq!(Config::activate(&fixture.0)?, Some(new_story));
         Ok(())
     }
 }
