@@ -31,6 +31,7 @@ pub struct Preferences {
     pub compact: bool,
     pub position_offset: (i32, i32),
     pub pace: crate::campaign_pace::Settings,
+    pub timer_hud: bool,
 }
 
 impl Default for Preferences {
@@ -43,6 +44,7 @@ impl Default for Preferences {
             compact: false,
             position_offset: (0, 0),
             pace: Default::default(),
+            timer_hud: false,
         }
     }
 }
@@ -164,7 +166,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("campaign-settings-{stamp}.json"));
         let default = Preferences::load(Some(&path))?;
         assert!(default.pin && default.backdrop == Backdrop::Dim && default.transparency == 38);
-        assert!(!default.screen_guidance_beta);
+        assert!(!default.screen_guidance_beta && !default.timer_hud);
         fs::write(&path, br#"{"backdrop":"dim","pin":true}"#)?;
         assert!(!Preferences::load(Some(&path))?.screen_guidance_beta);
         let selected = Preferences {
@@ -174,6 +176,7 @@ mod tests {
             screen_guidance_beta: true,
             compact: true,
             position_offset: (48, 19),
+            timer_hud: true,
             pace: crate::campaign_pace::Settings {
                 show: true,
                 estimate_055: true,

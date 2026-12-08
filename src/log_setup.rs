@@ -352,6 +352,8 @@ pub struct TrackingStatus {
     pub town: Option<crate::town_errands::Visit>,
     #[serde(default)]
     pub pace: Option<crate::campaign_pace::Report>,
+    #[serde(default)]
+    pub timer: Option<crate::campaign_timer::Context>,
 }
 
 impl TrackingStatus {

@@ -93,6 +93,9 @@ use trade_controls::TradeControls;
 #[path = "pace_controls.rs"]
 mod pace_controls;
 use pace_controls::PaceControls;
+#[path = "timer_controls.rs"]
+mod timer_controls;
+use timer_controls::TimerControls;
 #[path = "campaign_controls.rs"]
 mod campaign_controls;
 use campaign_controls::BrowserControls;
@@ -243,6 +246,7 @@ enum Section {
     Ascendancy,
     Campaign,
     Pace,
+    Timer,
 }
 
 impl Section {
@@ -335,6 +339,7 @@ struct Dialog {
     ascendancy: AscendancyControls,
     campaign: BrowserControls,
     pace: PaceControls,
+    timer: TimerControls,
     details_revealed: bool,
     open_cleanup: HWND,
     quest_fields: [HWND; 4],
@@ -1460,6 +1465,7 @@ impl Dialog {
         let ascendancy = AscendancyControls::new(window, progress_path.clone())?;
         let campaign = BrowserControls::new(window)?;
         let pace = PaceControls::new(window)?;
+        let timer = TimerControls::new(window, progress_path.clone())?;
         let mut dialog = Self {
             window,
             checklist,
@@ -1518,6 +1524,7 @@ impl Dialog {
             ascendancy,
             campaign,
             pace,
+            timer,
             details_revealed: false,
             open_cleanup,
             quest_fields: [quest, reward_choice, reason, save_choice],
@@ -1545,6 +1552,12 @@ impl Dialog {
                     (ascendancy_controls::REPORT, "Trial status and next step"),
                     (ascendancy_controls::TOTAL, "Ascendancy point total"),
                     (campaign_controls::QUERY, "Search the campaign"),
+                    (timer_controls::CHARACTER, "Character or run label"),
+                    (timer_controls::COURSE, "Campaign"),
+                    (timer_controls::IDLE, "Pause after idle"),
+                    (timer_controls::HISTORY, "View run"),
+                    (timer_controls::COMPARE, "Comparable run"),
+                    (timer_controls::REPORT, "Run status and splits"),
                     (pace_controls::TARGET, "Personal pace target"),
                     (pace_controls::CHARACTER, "Current character name"),
                     (pace_controls::LEVEL, "Manual character level"),
@@ -1754,6 +1767,12 @@ impl Dialog {
         } else if page == Section::Choices {
             self.reload_quest_choices();
         }
+        if page == Section::Timer {
+            let character = self.route_character();
+            self.timer.enter(character.as_deref());
+            self.reload_appearance();
+            self.request_tracking();
+        }
         if page == Section::Pace {
             self.pace.status.clear();
             self.reload_appearance();
@@ -1822,6 +1841,10 @@ impl Dialog {
 
     fn request_tracking(&mut self) {
         let overlay = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+        if self.page == Section::Timer && crate::windows::timer_overlay().is_none() {
+            self.timer.sync(None);
+            return;
+        }
         if self.preview || overlay.is_null() {
             if self.page == Section::Review {
                 self.review.update_tracking(None);
@@ -2100,6 +2123,7 @@ impl Dialog {
             Section::Ascendancy => self.ascendancy.first(self.selector),
             Section::Campaign => self.campaign.first(),
             Section::Pace => self.pace.first(),
+            Section::Timer => self.timer.first(),
         }
     }
 
@@ -2610,6 +2634,10 @@ impl Dialog {
                 "Ascendancy Trials",
                 "Plan a campaign trial and record points after the altar grants them.",
             ),
+            Section::Timer => (
+                "Run Timer",
+                "Time a campaign and compare splits under matching rules.",
+            ),
             Section::Pace => (
                 "Campaign Pace",
                 "Compare character and area levels, with optional XP and pace guidance.",
@@ -3015,7 +3043,7 @@ impl Dialog {
             }
             draw_text(
                 dc,
-                box_at(240, 570, 800, 587),
+                box_at(240, 570, 630, 587),
                 "[  Previous page       ]  Next page",
                 MUTED,
                 14,
@@ -3032,11 +3060,15 @@ impl Dialog {
         if self.page == Section::Pace {
             self.pace.paint(dc);
         }
+        if self.page == Section::Timer {
+            self.timer.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
         let cleanup_action = cleanup_controls::button(item.CtlID as u16);
-        let cleanup_title = cleanup_action.then(|| window_text(item.hwndItem));
+        let timer_action = timer_controls::BUTTONS.contains(&(item.CtlID as u16));
+        let cleanup_title = (cleanup_action || timer_action).then(|| window_text(item.hwndItem));
         let (title, selected) = match item.CtlID as u16 {
             REWARDS_NAV => (
                 "Permanent Rewards",
@@ -3046,6 +3078,9 @@ impl Dialog {
             ROUTE_NAV => ("Route Preferences", self.page == Section::Route),
             ASCENDANCY_NAV => ("Ascendancy Trials", self.page == Section::Ascendancy),
             CAMPAIGN_NAV => ("Campaign Guide", self.page == Section::Campaign),
+            id if timer_controls::BUTTONS.contains(&id) => {
+                (cleanup_title.as_deref().unwrap_or_default(), false)
+            }
             pace_controls::OPEN => ("Campaign Pace", false),
             pace_controls::BACK => ("Overlay & Tracking", false),
             pace_controls::APPLY => ("Use manual level", false),
@@ -3063,7 +3098,7 @@ impl Dialog {
             town_controls::BACK_TO_HUD => (self.town.back_title(), false),
             SETTINGS_NAV => (
                 "Overlay & Tracking",
-                matches!(self.page, Section::Overlay | Section::Pace),
+                matches!(self.page, Section::Overlay | Section::Pace | Section::Timer),
             ),
             BUILD_NAV => ("Build Guidance", self.page == Section::Build),
             PROGRESS_NAV => ("Saved Progress", self.page == Section::Progress),
@@ -3175,7 +3210,7 @@ impl Dialog {
             || self.review.button(item.CtlID as u16).is_some()
             || self.craft.button_title(item.CtlID as u16).is_some()
             || ascendancy_controls::BUTTONS.contains(&(item.CtlID as u16));
-        let action = action || cleanup_action;
+        let action = action || cleanup_action || timer_action;
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -3191,6 +3226,7 @@ impl Dialog {
                 | cleanup_controls::PIN
                 | ascendancy_controls::ADVANCE
                 | OPEN_TOOL
+                | timer_controls::CLOCK
         );
         let background = if selected || pressed || focused {
             SELECTED
@@ -3320,6 +3356,8 @@ impl Dialog {
                 ROUTE_NAV => Some(Section::Route),
                 ASCENDANCY_NAV => Some(Section::Ascendancy),
                 CAMPAIGN_NAV => Some(Section::Campaign),
+                timer_controls::OPEN => Some(Section::Timer),
+                timer_controls::BACK => Some(Section::Overlay),
                 pace_controls::OPEN => Some(Section::Pace),
                 pace_controls::BACK => Some(Section::Overlay),
                 _ => None,
@@ -3533,6 +3571,16 @@ impl Dialog {
                     unsafe { InvalidateRect(self.window, null(), 0) };
                 }
                 Err(error) => self.refresh(Some(&error)),
+            }
+            return Some(());
+        }
+        if self.page == Section::Timer {
+            if id == timer_controls::SHOW && notification == BN_CLICKED {
+                self.apply_appearance(|next| next.timer_hud = !next.timer_hud);
+            } else {
+                self.timer
+                    .command(self.window, id, notification, &self.linked)?;
+                self.refresh_status(None);
             }
             return Some(());
         }
@@ -3761,6 +3809,11 @@ impl Dialog {
         self.ascendancy
             .show(self.page == Section::Ascendancy && !gated);
         self.campaign.show(self.page == Section::Campaign);
+        self.timer.show(
+            self.page == Section::Timer,
+            self.page == Section::Overlay,
+            self.preferences.timer_hud,
+        );
         self.pace.show(
             self.page == Section::Pace,
             self.page == Section::Overlay,
@@ -3950,6 +4003,14 @@ impl Dialog {
             } else {
                 self.route.status.clone()
             }
+        } else if self.page == Section::Timer {
+            if let Some(error) = error {
+                format!("Could not save the timer display setting. {error}")
+            } else if self.timer.status.is_empty() {
+                "Runs are saved locally. The HUD timer is optional.".into()
+            } else {
+                self.timer.status.clone()
+            }
         } else if self.page == Section::Pace {
             if let Some(error) = error {
                 format!("Could not save campaign pace settings. {error}")
@@ -4111,6 +4172,7 @@ unsafe extern "system" fn window_proc(
                 if let Ok(mut slot) = slot.try_borrow_mut()
                     && let Some(dialog) = slot.as_mut()
                 {
+                    dialog.timer.pulse(window, dialog.page == Section::Timer);
                     match dialog.page {
                         Section::Rewards
                         | Section::Cleanup
@@ -4126,9 +4188,10 @@ unsafe extern "system" fn window_proc(
                         }
                         Section::Town => dialog.request_tracking(),
                         Section::Campaign => dialog.request_campaign(),
-                        Section::Pace => {
+                        Section::Pace | Section::Timer => {
                             dialog.reload_appearance();
                             dialog.request_tracking();
+                            dialog.refresh_status(None);
                         }
                         Section::Review => {
                             dialog.request_tracking();
@@ -4274,6 +4337,8 @@ unsafe extern "system" fn window_proc(
                         };
                         if dialog.page == Section::Overlay {
                             dialog.update_tracking(Some(&tracking));
+                        } else if dialog.page == Section::Timer {
+                            dialog.timer.sync(tracking.timer);
                         } else if dialog.page == Section::Pace {
                             let status_changed = dialog.pace.sync(tracking.pace);
                             dialog.pace.show(true, false, dialog.preferences.pace);
@@ -4367,6 +4432,7 @@ unsafe extern "system" fn window_proc(
                         18 => Section::Ascendancy,
                         19 => Section::Campaign,
                         20 => Section::Pace,
+                        21 => Section::Timer,
                         _ => Section::Overlay,
                     });
                 }
@@ -4409,6 +4475,22 @@ fn browse_build(owner: HWND) -> Option<PathBuf> {
 }
 
 fn save_planner_file(owner: HWND, filename: &str) -> io::Result<Option<PathBuf>> {
+    save_local_file(
+        owner,
+        filename,
+        w!("PoE 2 Build Planner (*.build)\0*.build\0"),
+        w!("build"),
+        w!("Save a Build Planner copy"),
+    )
+}
+
+fn save_local_file(
+    owner: HWND,
+    filename: &str,
+    filter: *const u16,
+    extension: *const u16,
+    title: *const u16,
+) -> io::Result<Option<PathBuf>> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     let mut selected = [0_u16; 32_768];
     let filename = wide(filename);
@@ -4416,11 +4498,11 @@ fn save_planner_file(owner: HWND, filename: &str) -> io::Result<Option<PathBuf>>
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
-        lpstrFilter: w!("PoE 2 Build Planner (*.build)\0*.build\0"),
+        lpstrFilter: filter,
         lpstrFile: selected.as_mut_ptr(),
         nMaxFile: selected.len() as u32,
-        lpstrDefExt: w!("build"),
-        lpstrTitle: w!("Save a Build Planner copy"),
+        lpstrDefExt: extension,
+        lpstrTitle: title,
         Flags: OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_NOTESTFILECREATE,
         ..Default::default()
     };
@@ -4880,6 +4962,7 @@ mod tests {
                         reward_history: Some(HistoryStatus::Checking),
                         town: None,
                         pace: None,
+                        timer: None,
                     }));
                     assert_eq!(
                         window_text(window.item(TRACKING_LOG)),
@@ -5559,6 +5642,7 @@ mod tests {
                     reward_history: None,
                     town: None,
                     pace: None,
+                    timer: None,
                 };
                 DIALOG.with(|slot| {
                     slot.borrow_mut()
@@ -5930,6 +6014,7 @@ mod tests {
                         Section::Ascendancy,
                         Section::Campaign,
                         Section::Pace,
+                        Section::Timer,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

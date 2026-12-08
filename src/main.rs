@@ -10,6 +10,8 @@ mod campaign_edition;
 #[cfg(windows)]
 mod campaign_pace;
 #[cfg(windows)]
+mod campaign_timer;
+#[cfg(windows)]
 mod character_review;
 mod client_log;
 mod craft_check;

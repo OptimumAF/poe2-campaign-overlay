@@ -826,6 +826,15 @@ impl Tracker {
             .route_objectives(&self.route_options, &self.league);
     }
 
+    #[cfg(windows)]
+    pub fn timer_scope(&self) -> crate::campaign_timer::Scope {
+        crate::campaign_timer::Scope::for_guide(
+            &self.guide,
+            self.league.clone(),
+            self.route_options.clone(),
+        )
+    }
+
     pub fn route_options(&self) -> &RouteOptions {
         &self.route_options
     }

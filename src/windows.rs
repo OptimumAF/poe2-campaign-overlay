@@ -21,14 +21,18 @@ use windows_sys::{
             Com::CoTaskMemFree,
             DataExchange::COPYDATASTRUCT,
             LibraryLoader::GetModuleHandleW,
-            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            SystemInformation::GetTickCount,
+            Threading::{
+                GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
         },
         UI::{
             Input::{
                 GetRawInputData, HRAWINPUT,
                 KeyboardAndMouse::{
-                    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_OEM_4,
-                    VK_OEM_6, VK_SHIFT,
+                    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CONTROL, VK_ESCAPE,
+                    VK_LBUTTON, VK_MENU, VK_OEM_4, VK_OEM_6, VK_SHIFT,
                 },
                 RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE,
                 RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
@@ -45,6 +49,10 @@ use crate::{
     build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
     campaign_edition::{Selection as CampaignSelection, paired_file},
     campaign_pace::{self, Session as PaceSession},
+    campaign_timer::{
+        self, Book as TimerBook, Context as TimerContext, Owner as TimerOwner,
+        Sample as TimerSample,
+    },
     client_log::{
         Area, ClientLog, Event, Update,
         history::{HistoryStatus, RewardHistory},
@@ -200,6 +208,7 @@ struct Overlay {
     log: ClientLog,
     last_detected_zone: Option<Area>,
     pace: PaceSession,
+    timer_line: Option<String>,
     reminders: Vec<Reminder>,
     next_log_detection: Instant,
     reward_history: Option<RewardHistory>,
@@ -440,6 +449,7 @@ pub fn run(
             log,
             last_detected_zone: None,
             pace: PaceSession::default(),
+            timer_line: None,
             reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history,
@@ -1585,6 +1595,61 @@ impl Overlay {
         self.pace.report(stale, supported)
     }
 
+    fn timer_context(&self, game: Option<HWND>) -> TimerContext {
+        TimerContext {
+            scope: self.tracker.timer_scope(),
+            in_hideout: self
+                .last_detected_zone
+                .as_ref()
+                .is_some_and(|area| campaign_timer::is_hideout(&area.id)),
+            character: self.tracker.logged_character().map(str::to_owned),
+            ready: game.is_some()
+                && !self.log_is_old()
+                && self.log_error.is_none()
+                && self.last_detected_zone.is_some(),
+        }
+    }
+
+    fn tick_run_timer(&mut self, window: HWND, game: Option<HWND>, update: Option<&Update>) {
+        let Some(path) = self
+            .state_path
+            .as_deref()
+            .map(TimerBook::path)
+            .filter(|path| path.is_file())
+        else {
+            return;
+        };
+        let Some(owner) = timer_owner(window) else {
+            return;
+        };
+        let context = self.timer_context(game);
+        let sample = timer_sample(game, self.last_detected_zone.as_ref());
+        let line = TimerBook::edit(&path, |book| {
+            if book
+                .active
+                .as_ref()
+                .is_some_and(|run| run.scope.course != campaign_timer::Course::PoeOne)
+            {
+                book.tick(
+                    campaign_timer::now_ms(),
+                    owner,
+                    sample,
+                    Some(&context),
+                    update,
+                );
+            }
+            Ok(())
+        })
+        .ok()
+        .and_then(|book| book.active)
+        .filter(|run| run.scope.course != campaign_timer::Course::PoeOne)
+        .map(|run| run.hud());
+        if self.timer_line != line {
+            self.timer_line = line;
+            self.dirty |= self.prefs.timer_hud;
+        }
+    }
+
     fn tracking_status(&self) -> TrackingStatus {
         let zone = self.last_detected_zone.as_ref().map(|area| {
             self.tracker.guide.find(&area.id).map_or_else(
@@ -1606,6 +1671,7 @@ impl Overlay {
             reward_history: self.history_status,
             town: self.tracked_town(),
             pace: (!self.preview && game_window().is_some()).then(|| self.pace_report()),
+            timer: (!self.preview).then(|| self.timer_context(game_window())),
         }
     }
 
@@ -1783,9 +1849,11 @@ impl Overlay {
             .as_deref()
             .and_then(|path| crate::reward_cleanup::Plans::load(path).ok())
             .is_some_and(|plans| self.tracker.sync_cleanup(plans));
+        let game = if self.preview { None } else { game_window() };
+        let mut timer_ticked = false;
         if !(self.preview && self.log.path.as_os_str().is_empty()) {
             if !self.preview {
-                self.refresh_game_session(game_window());
+                self.refresh_game_session(game);
             }
             match self.log.poll() {
                 Ok(update) => {
@@ -1815,6 +1883,8 @@ impl Overlay {
                                 Event::Reward { .. } => EventKind::RewardGrant,
                             };
                         }
+                        self.tick_run_timer(window, game, Some(&update));
+                        timer_ticked = true;
                         completed |= self.tracker.apply_log(update);
                     }
                 }
@@ -1826,6 +1896,9 @@ impl Overlay {
                     });
                 }
             }
+        }
+        if !timer_ticked && !self.preview {
+            self.tick_run_timer(window, game, None);
         }
         if let Some(history) = &self.reward_history {
             for update in history.updates() {
@@ -2422,6 +2495,15 @@ impl Overlay {
             y += boss_space;
             (box_at(8, top, WIDTH - 8, y), rows)
         });
+        let timer_line = self
+            .timer_line
+            .as_deref()
+            .filter(|_| self.prefs.timer_hud && y + 22 <= body_limit)
+            .map(|text| {
+                let bounds = box_at(16, y + 2, WIDTH - 16, y + 22);
+                y += 22;
+                (bounds, text)
+            });
         let mut choices = Vec::new();
         for reminder in self
             .reminders
@@ -2620,6 +2702,9 @@ impl Overlay {
                 Font::Body,
                 line | DT_RIGHT,
             );
+        }
+        if let Some((bounds, timer)) = timer_line {
+            draw_label(dc, bounds, timer, MUTED, 13, Font::Body, line);
         }
         if let Some((bounds, pace)) = pace_line {
             draw_label(dc, bounds, &pace, TEXT, 13, Font::Body, line);
@@ -3719,7 +3804,70 @@ pub(crate) fn game_window() -> Option<HWND> {
     (!window.is_null()).then_some(window)
 }
 
-fn game_start(window: HWND) -> Option<SystemTime> {
+pub(crate) fn timer_overlay() -> Option<HWND> {
+    let window = unsafe { FindWindowW(w!("CampaignOverlay"), null()) };
+    let running = window_executable(window)?;
+    let current = std::env::current_exe().ok()?;
+    (std::fs::canonicalize(running).ok()? == std::fs::canonicalize(current).ok()?).then_some(window)
+}
+
+pub(crate) fn poe_one_window() -> Option<HWND> {
+    let window = unsafe { FindWindowW(w!("POEWindowClass"), w!("Path of Exile")) };
+    (!window.is_null()).then_some(window)
+}
+
+pub(crate) fn window_executable(window: HWND) -> Option<PathBuf> {
+    if window.is_null() {
+        return None;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let mut buffer = vec![0_u16; 32_768];
+    let mut length = buffer.len() as u32;
+    let result =
+        unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut length) };
+    unsafe { CloseHandle(process) };
+    if result == 0 {
+        return None;
+    }
+    use std::os::windows::ffi::OsStringExt;
+    Some(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..length as usize],
+    )))
+}
+
+pub(crate) fn timer_owner(window: HWND) -> Option<TimerOwner> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    Some(TimerOwner {
+        pid,
+        started_ms: campaign_timer::epoch_ms(game_start(window)?),
+    })
+}
+
+pub(crate) fn timer_sample(game: Option<HWND>, area: Option<&Area>) -> TimerSample {
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    let idle_seconds = if unsafe { GetLastInputInfo(&mut input) } != 0 {
+        (unsafe { GetTickCount() }.wrapping_sub(input.dwTime) / 1000).min(u32::from(u16::MAX))
+            as u16
+    } else {
+        0
+    };
+    TimerSample {
+        unfocused: game.is_some_and(|game| unsafe { GetForegroundWindow() } != game),
+        hideout: area.is_some_and(|area| campaign_timer::is_hideout(&area.id)),
+        idle_seconds,
+    }
+}
+
+pub(crate) fn game_start(window: HWND) -> Option<SystemTime> {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, &mut pid) };
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -4014,6 +4162,7 @@ mod tests {
             log: ClientLog::new(PathBuf::new()),
             last_detected_zone: None,
             pace: PaceSession::default(),
+            timer_line: None,
             reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history: None,
