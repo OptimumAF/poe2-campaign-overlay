@@ -27,6 +27,12 @@ function Wait-For([scriptblock]$Test, [string]$Label) {
     throw "Timed out waiting for $Label."
 }
 
+function Read-CampaignArea([string]$Progress) {
+    if (-not (Test-Path -LiteralPath $Progress)) { return }
+    $saved = Get-Content -LiteralPath $Progress -Raw | ConvertFrom-Json
+    ($saved.routes | Where-Object { $_.route.family -eq 'poe2' -and $_.route.edition -eq 'early-access' }).area
+}
+
 function Run([string]$Path, [string[]]$Arguments) {
     $process = Start-Process -FilePath $Path -ArgumentList $Arguments -WindowStyle Hidden -Wait -PassThru
     Require ($process.ExitCode -eq 0) "Setup or uninstall failed ($($process.ExitCode))."
@@ -169,9 +175,9 @@ public static class TestWindow {
     $logPreference = Join-Path $custom 'log-settings.json'
     Require ((Get-Content -LiteralPath $logPreference -Raw | ConvertFrom-Json) -eq $fixture) 'Selected log path was not persisted.'
     $progress = Join-Path $custom 'progress.json'
-    [void](Wait-For { (Test-Path -LiteralPath $progress) -and ((Get-Content -LiteralPath $progress -Raw | ConvertFrom-Json).area -eq 'g1_2') } 'fixture route progress')
+    [void](Wait-For { (Read-CampaignArea $progress) -eq 'clearfell' } 'fixture route progress')
     '2026/01/01 00:00:04 13 3ef23348 [DEBUG Client 42] Generating level 4 area "G1_4" with seed 1' | Add-Content -LiteralPath $fixture -Encoding ascii
-    [void](Wait-For { (Get-Content -LiteralPath $progress -Raw | ConvertFrom-Json).area -eq 'g1_4' } 'live fixture area transition')
+    [void](Wait-For { (Read-CampaignArea $progress) -eq 'grelwood' } 'live fixture area transition')
     Require ((Get-Content -LiteralPath $progress -Raw | ConvertFrom-Json).observed_rewards.example_ranger.claimed -contains 'beira') 'Fixture Beira grant was not saved.'
     [void][TestWindow]::Post($status, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     Require ($app.WaitForExit(8000)) 'Overlay did not close from readiness window.'

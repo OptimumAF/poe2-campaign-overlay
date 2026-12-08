@@ -58,6 +58,7 @@ struct Options {
     rewards: bool,
     tools: bool,
     settings: bool,
+    smart_rolling: bool,
     log: Option<PathBuf>,
     route: Option<PathBuf>,
     state: Option<PathBuf>,
@@ -67,6 +68,7 @@ impl Options {
     fn parse() -> Result<Self, Box<dyn std::error::Error>> {
         let mut args = std::env::args_os().skip(1);
         let (mut preview, mut rewards, mut tools, mut settings) = (false, false, false, false);
+        let mut smart_rolling = false;
         let (mut log, mut route) = (None, None);
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -74,6 +76,7 @@ impl Options {
                 Some("--rewards") => rewards = true,
                 Some("--tools") => tools = true,
                 Some("--settings") => settings = true,
+                Some("--smart-rolling") => smart_rolling = true,
                 Some("--log") => {
                     log = Some(PathBuf::from(args.next().ok_or("--log needs a path")?))
                 }
@@ -83,13 +86,16 @@ impl Options {
                 _ => return Err(format!("Unrecognized argument: {}", arg.to_string_lossy()).into()),
             }
         }
-        if [preview, rewards, tools, settings]
+        if [preview, rewards, tools, settings, smart_rolling]
             .into_iter()
             .filter(|on| *on)
             .count()
             > 1
         {
-            return Err("Choose one mode: --preview, --rewards, --tools or --settings.".into());
+            return Err(
+                "Choose one mode: --preview, --rewards, --tools, --settings or --smart-rolling."
+                    .into(),
+            );
         }
         let state = if preview {
             None
@@ -101,6 +107,7 @@ impl Options {
             rewards,
             tools,
             settings,
+            smart_rolling,
             log,
             route,
             state,
@@ -119,7 +126,7 @@ fn main() {
 #[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse()?;
-    let detached = options.rewards || options.tools || options.settings;
+    let detached = options.rewards || options.tools || options.settings || options.smart_rolling;
     let log = options.log.or_else(|| {
         (!options.preview)
             .then(|| {
@@ -158,7 +165,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if detached {
         let root = root.ok_or("Could not find the application folder.")?;
-        let open = if options.tools {
+        let open = if options.smart_rolling {
+            rewards_window::run_smart_rolling
+        } else if options.tools {
             rewards_window::run_tools
         } else if options.settings {
             rewards_window::run_settings

@@ -283,6 +283,15 @@ pub fn open_preview() -> io::Result<()> {
     Ok(())
 }
 
+const RESET_PREVIEW_POSITION: u32 = WM_APP + 7;
+
+pub fn reset_preview_position() -> bool {
+    unsafe {
+        let window = FindWindowW(w!("CampaignOverlayPreview"), null());
+        !window.is_null() && PostMessageW(window, RESET_PREVIEW_POSITION, 0, 0) != 0
+    }
+}
+
 pub fn run(
     preview: bool,
     state_path: Option<PathBuf>,
@@ -381,7 +390,7 @@ pub fn run(
             w!("Campaign Overlay")
         };
         let (x, y) = if preview {
-            preview_position()
+            preview_position(GetForegroundWindow())
         } else {
             (96, 120)
         };
@@ -501,9 +510,9 @@ pub fn run(
     Ok(())
 }
 
-fn preview_position() -> (i32, i32) {
+fn preview_position(reference: HWND) -> (i32, i32) {
     unsafe {
-        let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        let monitor = MonitorFromWindow(reference, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -557,6 +566,20 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
         let app = state.as_mut()?;
         unsafe {
             match msg {
+                RESET_PREVIEW_POSITION if app.preview => {
+                    let (x, y) = preview_position(window);
+                    SetWindowPos(
+                        window,
+                        null_mut(),
+                        x,
+                        y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    app.position_tasks(window, false);
+                    Some(0)
+                }
                 WM_TIMER if wp == LOG_TIMER => {
                     app.poll_log(window);
                     Some(0)
@@ -1519,16 +1542,18 @@ impl Overlay {
         let page = &self.tracker.guide.pages[self.tracker.page];
         let dc = surface.dc;
         let title = if self.tracker.atlas() {
-            "Endgame".into()
-        } else if self.preview {
-            format!("{} · Preview", page.title)
+            "Endgame"
         } else {
-            page.title.clone()
+            &page.title
         };
+        let fold = self.fold_control();
+        let warning = self.save_failed || !self.readable;
+        let title_inset = if warning { 30 } else { 4 };
+        let title_width = (fold.left - title_inset - 166).max(1);
         let title_line = measure_text(dc, "A", WIDTH, Font::Label, 17);
-        let separate_title = measure_text(dc, &title, WIDTH - 204, Font::Label, 17) > title_line;
+        let separate_title = measure_text(dc, title, title_width, Font::Label, 17) > title_line;
         let title_height = if separate_title {
-            measure_text(dc, &title, WIDTH - 35, Font::Label, 17).min(54)
+            measure_text(dc, title, WIDTH - 32, Font::Label, 17).min(54)
         } else {
             0
         };
@@ -1633,9 +1658,10 @@ impl Overlay {
             bounds
         });
         for objective in &objectives {
-            let width =
-                WIDTH - objective_text_x(objective.optional, Some(objective.index) == primary) - 18;
-            let height = measure(dc, objective.text, width).min(108) + 8;
+            let is_next = Some(objective.index) == primary;
+            let width = WIDTH - objective_text_x(objective.optional, is_next) - 18;
+            let font = objective_font(objective.checked, is_next);
+            let height = measure_text(dc, objective.text, width, font, 15).min(108) + 8;
             if y + height > body_limit {
                 break;
             }
@@ -1687,8 +1713,21 @@ impl Overlay {
                 y = start + 29 + measure(dc, text, WIDTH - 52).min(120);
                 (box_at(8, start, WIDTH - 8, y), text)
             });
-        let edition_notice = if !self.edition_chosen && self.tracker.guide.coverage_notice.is_some()
-        {
+        let stacked_notices = compact
+            && [
+                self.details.resume_rect,
+                self.details.review_rect,
+                self.details.detour_rect,
+            ]
+            .into_iter()
+            .flatten()
+            .count()
+                > 1;
+        let edition_notice = if self.preview {
+            Some("Desktop preview · Progress will not be saved")
+        } else if stacked_notices {
+            None
+        } else if !self.edition_chosen && self.tracker.guide.coverage_notice.is_some() {
             Some("Early Access 0.5.5 · Choose Campaign Edition in Settings")
         } else {
             self.tracker.guide.coverage_notice.as_deref()
@@ -1744,10 +1783,8 @@ impl Overlay {
         );
         let [settings, follow] = self.header_settings_and_follow();
         let pin = self.pin_control();
-        let warning = self.save_failed || !self.readable;
-        let fold = self.fold_control();
         let header_right = if self.hover { fold.left } else { WIDTH - 14 };
-        let title_right = header_right - if warning { 30 } else { 4 };
+        let title_right = header_right - title_inset;
         let (title_rect, title_style) = if separate_title {
             (
                 box_at(16, 32, WIDTH - 16, self.header_height),
@@ -1756,7 +1793,7 @@ impl Overlay {
         } else {
             (box_at(166, 4, title_right, 33), line)
         };
-        draw_label(dc, title_rect, &title, TEXT, 17, Font::Label, title_style);
+        draw_label(dc, title_rect, title, TEXT, 17, Font::Label, title_style);
         if self.hover {
             let (following, follow_color) = if self.tracker.follow {
                 ("⟳", ACCENT)
@@ -1948,13 +1985,7 @@ impl Overlay {
             } else {
                 "•"
             };
-            let font = if done {
-                Font::Completed
-            } else if is_next {
-                Font::Label
-            } else {
-                Font::Body
-            };
+            let font = objective_font(done, is_next);
             if is_next && self.prefs.background_alpha() != 0 {
                 fill(
                     dc,
@@ -2798,6 +2829,16 @@ fn objective_text_x(optional: bool, primary: bool) -> i32 {
     }
 }
 
+fn objective_font(completed: bool, primary: bool) -> Font {
+    if completed {
+        Font::Completed
+    } else if primary {
+        Font::Label
+    } else {
+        Font::Body
+    }
+}
+
 fn measure_text(dc: HDC, text: &str, width: i32, face: Font, pixels: i32) -> i32 {
     let mut rect = box_at(0, 0, width, 0);
     let font = font_handle(face, pixels);
@@ -2994,6 +3035,12 @@ mod tests {
         app.tracker.page = 0;
         app.draw(&surface);
         assert_eq!(app.header_height, HEADER_HEIGHT);
+        let objective = app.tracker.next_objective().unwrap();
+        let (index, row) = app.rows[0];
+        let width = WIDTH - objective_text_x(objective.optional, true) - 18;
+        let required = measure_text(surface.dc, objective.text, width, Font::Label, 15);
+        assert_eq!(index, objective.index);
+        assert!(row.bottom - row.top >= required + 8);
         surface.apply_alpha(app.height, 110);
         let pixel = |surface: &Surface, x: i32, y: i32| unsafe {
             *(surface
@@ -3176,7 +3223,13 @@ mod tests {
                 .next_objective()
                 .map(|objective| objective.index)
         );
-        assert!(app.height < 250);
+        assert!(
+            app.height < 250,
+            "compact HUD with stacked notices grew to {} px (header {} px, notices through {} px)",
+            app.height,
+            app.header_height,
+            app.action_end,
+        );
         Ok(())
     }
 

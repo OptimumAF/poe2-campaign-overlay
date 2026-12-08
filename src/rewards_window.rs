@@ -596,6 +596,10 @@ pub fn run_settings(path: PathBuf, log_path: PathBuf) -> io::Result<()> {
     run_page(path, log_path, Section::Overlay)
 }
 
+pub fn run_smart_rolling(path: PathBuf, log_path: PathBuf) -> io::Result<()> {
+    run_page(path, log_path, Section::Craft)
+}
+
 fn run_page(path: PathBuf, log_path: PathBuf, page: Section) -> io::Result<()> {
     if open(Some(path), true, 0, true, page, log_path, None)?.is_none() {
         return Ok(());
@@ -1226,7 +1230,7 @@ impl Dialog {
             window,
             w!("BUTTON"),
             "Keep the guide visible when PoE 2 loses focus",
-            (222, 335, 590, 30),
+            (222, 335, 407, 30),
             PIN,
             WS_TABSTOP | BS_CHECKBOX as u32,
         )?;
@@ -2047,6 +2051,15 @@ impl Dialog {
             }
             (PIN, BN_CLICKED) => |next| next.pin = !next.pin,
             (COMPACT_HUD, BN_CLICKED) => |next| next.compact = !next.compact,
+            (RESET_HUD_POSITION, BN_CLICKED) if self.preview => {
+                let message = if crate::windows::reset_preview_position() {
+                    "Preview position reset on its monitor."
+                } else {
+                    "Open Preview overlay to reset its position."
+                };
+                label(self.status, message);
+                return Some(());
+            }
             (RESET_HUD_POSITION, BN_CLICKED) => |next| next.position_offset = (0, 0),
             _ => return None,
         };
@@ -3202,7 +3215,7 @@ impl Dialog {
             "Preview changes before switching profiles. Original Early Access saves stay available."
                 .to_owned()
         } else if self.page == Section::Craft {
-            "Ctrl+Shift+L checks the item. Ctrl+Shift+K spends one selected currency after a check."
+            "Save target to apply hotkey changes. Ctrl+Shift+L checks. Ctrl+Shift+K rolls once when ready."
                 .to_owned()
         } else if self.preview {
             "Preview only • Checks are discarded when you close this window.".to_owned()
@@ -4361,12 +4374,48 @@ mod tests {
                 let visible =
                     |item| unsafe { GetWindowLongW(item, GWL_STYLE) as u32 & WS_VISIBLE != 0 };
                 assert!(visible(window.item(trade::OPEN_TRADE)));
+                label(window.item(trade::URL), "unfinished URL");
+                label(window.item(trade::BUDGET), "unfinished budget");
+                window.click(trade::LISTING_VIEW);
+                let comparisons = window.item(trade::REPORT);
+                assert!(window_text(comparisons).contains("Budget needs attention"));
+                assert!(window_text(comparisons).contains("0 comparable out of 0 recorded"));
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .trade
+                        .use_comparable(&fixture)
+                })?;
+                for (id, value) in [
+                    (trade::OBS_PRICE, "4 Exalted Orbs"),
+                    (trade::OBS_DATE, "2026-12-05"),
+                    (
+                        trade::OBS_SOURCE,
+                        "Fixture listing with a longer source description",
+                    ),
+                ] {
+                    label(window.item(id), value);
+                }
+                window.click(trade::ADD_LISTING);
+                assert!(window_text(comparisons).contains("1 comparable out of 1 recorded"));
+                assert!(window_text(comparisons).contains("2026-12-05"));
+                window.click(trade::BRIEF_VIEW);
+                label(window.item(trade::URL), url);
+                label(window.item(trade::BUDGET), "3 Exalted Orbs");
+                window.click(trade::LISTING_VIEW);
+                assert!(window_text(comparisons).contains("Above budget"));
+                window.click(trade::BRIEF_VIEW);
                 unsafe { SendMessageW(window.item(trade::SSF), BM_SETCHECK, 1, 0) };
                 window.click(trade::SSF);
                 assert!(!visible(window.item(trade::OPEN_TRADE)));
                 window.click(trade::LISTING_VIEW);
                 assert!(!visible(window.item(trade::PASTE_LISTING)));
                 assert!(window_text(window.item(trade::REPORT)).contains("wanted item checklist"));
+                assert_eq!(
+                    window_text(window.item(trade::LISTING_VIEW)),
+                    "SSF checklist"
+                );
                 window.click(trade::RETIRE);
                 drop(window);
 
@@ -4574,6 +4623,16 @@ mod tests {
                                     section as usize
                                 );
                                 assert_ne!(GetNextDlgTabItem(window.0, first, 0), first);
+                                if section == Section::Overlay {
+                                    let mut visibility = RECT::default();
+                                    let mut reset = RECT::default();
+                                    GetWindowRect(window.item(PIN), &mut visibility);
+                                    GetWindowRect(window.item(RESET_HUD_POSITION), &mut reset);
+                                    assert!(
+                                        visibility.right <= reset.left,
+                                        "Reset HUD position overlaps the focus checkbox at {dpi} DPI"
+                                    );
+                                }
                                 if section == Section::Compare {
                                     use gear_controls::{
                                         BASELINE, CANDIDATE, COMPARE_PANE, COMPARE_ROLE,

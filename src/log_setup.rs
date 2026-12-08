@@ -37,7 +37,10 @@ use windows_sys::{
     w,
 };
 
-use crate::windows::{Font, box_at, draw_text, fill, font_handle, rgb};
+use crate::{
+    native_layout::{NativeLayout, PerMonitorDpi},
+    windows::{Font, box_at, draw_text, fill, font_handle, rgb},
+};
 
 pub const ACTION: u32 = WM_APP + 4;
 pub const TRACKING_REQUEST: u32 = WM_APP + 5;
@@ -53,6 +56,7 @@ pub const INSPECT: usize = 204;
 pub const SETTINGS: usize = 205;
 pub const PREVIEW: usize = 206;
 const SURFACE: u32 = rgb(22, 25, 31);
+const READINESS_SIZE: (i32, i32) = (596, 200);
 const STEAM_LOG: &str = r"steamapps\common\Path of Exile 2\logs\Client.txt";
 const STANDALONE_LOG: &str = r"Grinding Gear Games\Path of Exile 2\logs\Client.txt";
 
@@ -212,13 +216,42 @@ pub struct StatusWindow {
     heading: HWND,
     detail: HWND,
     status: Status,
-    body_font: HFONT,
+}
+
+struct ReadinessLayout {
+    native: NativeLayout,
+    heading: HWND,
     heading_font: HFONT,
+}
+
+impl ReadinessLayout {
+    fn fit(&mut self, window: HWND, bounds: Option<RECT>, dpi: Option<u32>) {
+        self.native.fit(window, bounds, dpi);
+        let font = font_handle(Font::Label, self.native.px(24).max(1));
+        if !font.is_null() {
+            unsafe {
+                SendMessageW(self.heading, WM_SETFONT, font as WPARAM, 1);
+                if !self.heading_font.is_null() {
+                    DeleteObject(self.heading_font);
+                }
+            }
+            self.heading_font = font;
+        }
+    }
+}
+
+impl Drop for ReadinessLayout {
+    fn drop(&mut self) {
+        if !self.heading_font.is_null() {
+            unsafe { DeleteObject(self.heading_font) };
+        }
+    }
 }
 
 impl StatusWindow {
     pub fn create(owner: HWND) -> io::Result<Self> {
         let class = w!("CampaignOverlayReadiness");
+        let _dpi = PerMonitorDpi::enter();
         unsafe {
             let instance = GetModuleHandleW(null());
             let definition = WNDCLASSW {
@@ -228,7 +261,10 @@ impl StatusWindow {
                 lpszClassName: class,
                 ..Default::default()
             };
-            if RegisterClassW(&definition) == 0 {
+            let mut registered = WNDCLASSW::default();
+            if GetClassInfoW(instance, class, &mut registered) == 0
+                && RegisterClassW(&definition) == 0
+            {
                 return Err(io::Error::last_os_error());
             }
             let handle = CreateWindowExW(
@@ -263,8 +299,8 @@ impl StatusWindow {
                 0,
                 0,
             );
-            let heading = control(handle, w!("STATIC"), w!(""), (22, 37, 548, 30), 0, 0);
-            let detail = control(handle, w!("STATIC"), w!(""), (22, 73, 550, 42), 0, 0);
+            let heading = control(handle, w!("STATIC"), w!(""), (22, 36, 550, 36), 0, 0);
+            let detail = control(handle, w!("STATIC"), w!(""), (22, 77, 550, 43), 0, 0);
             control(
                 handle,
                 w!("BUTTON"),
@@ -326,25 +362,18 @@ impl StatusWindow {
                 DestroyWindow(handle);
                 return Err(error);
             }
-            let heading_font = font_handle(Font::Label, 24);
-            let body_font = font_handle(Font::Body, 14);
-            let mut child = GetWindow(handle, GW_CHILD);
-            while !child.is_null() {
-                let font = if child == heading {
-                    heading_font
-                } else {
-                    body_font
-                };
-                SendMessageW(child, WM_SETFONT, font as WPARAM, 0);
-                child = GetWindow(child, GW_HWNDNEXT);
-            }
+            let mut layout = Box::new(ReadinessLayout {
+                native: NativeLayout::capture(handle, READINESS_SIZE),
+                heading,
+                heading_font: null_mut(),
+            });
+            layout.fit(handle, None, None);
+            SetWindowLongPtrW(handle, GWLP_USERDATA, Box::into_raw(layout) as isize);
             Ok(Self {
                 handle,
                 heading,
                 detail,
                 status: Status::Attached,
-                body_font,
-                heading_font,
             })
         }
     }
@@ -394,8 +423,6 @@ impl Drop for StatusWindow {
             if IsWindow(self.handle) != 0 {
                 DestroyWindow(self.handle);
             }
-            DeleteObject(self.body_font);
-            DeleteObject(self.heading_font);
         }
     }
 }
@@ -450,6 +477,29 @@ unsafe extern "system" fn status_proc(
     }
     match message {
         WM_ERASEBKGND => return 1,
+        WM_DPICHANGED | WM_DISPLAYCHANGE => unsafe {
+            let _dpi = PerMonitorDpi::enter();
+            let layout = SetWindowLongPtrW(window, GWLP_USERDATA, 0) as *mut ReadinessLayout;
+            if let Some(layout) = layout.as_mut() {
+                if message == WM_DPICHANGED && lp != 0 {
+                    layout.fit(window, Some(*(lp as *const RECT)), Some(wp as u32 & 0xffff));
+                } else {
+                    layout.fit(window, None, None);
+                }
+                SetWindowLongPtrW(
+                    window,
+                    GWLP_USERDATA,
+                    layout as *mut ReadinessLayout as isize,
+                );
+                return 0;
+            }
+        },
+        WM_NCDESTROY => unsafe {
+            let layout = SetWindowLongPtrW(window, GWLP_USERDATA, 0) as *mut ReadinessLayout;
+            if !layout.is_null() {
+                drop(Box::from_raw(layout));
+            }
+        },
         WM_DRAWITEM if lp != 0 => {
             let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
             let title = match item.CtlID as usize {
@@ -469,12 +519,15 @@ unsafe extern "system" fn status_proc(
                 rgb(41, 47, 58)
             };
             fill(item.hDC, item.rcItem, background);
+            let mut client = RECT::default();
+            unsafe { GetClientRect(window, &mut client) };
+            let font_size = ((14 * client.right + READINESS_SIZE.0 / 2) / READINESS_SIZE.0).max(1);
             draw_text(
                 item.hDC,
                 item.rcItem,
                 title,
                 rgb(240, 241, 245),
-                14,
+                font_size,
                 Font::Label,
                 DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER,
             );
@@ -530,5 +583,61 @@ mod tests {
                 PathBuf::from(r"W:\Games Drive\SteamLibrary")
             ]
         );
+    }
+
+    #[test]
+    fn readiness_explains_each_state_and_keeps_every_button_reachable() -> io::Result<()> {
+        use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
+        let mut window = StatusWindow::create(null_mut())?;
+        for (state, expected) in [
+            (Status::Missing, "Game log not found"),
+            (Status::Unreadable, "Game log could not be read"),
+            (Status::Waiting, "Waiting for PoE 2"),
+        ] {
+            window.update(state);
+            let mut title = [0; 128];
+            let size = unsafe { GetWindowTextW(window.heading, &mut title[0], 128) };
+            assert_eq!(String::from_utf16_lossy(&title[..size as usize]), expected);
+            assert_ne!(unsafe { GetWindowTextLengthW(window.detail) }, 0);
+        }
+        window.update(Status::Attached);
+        assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
+        let ids = [BROWSE, PREVIEW, SETTINGS, INSPECT, EXIT, EDITION, BROWSE];
+        for dpi in [96, 144, 192] {
+            let suggested = box_at(80, 70, 920, 510);
+            unsafe {
+                SendMessageW(
+                    window.handle,
+                    WM_DPICHANGED,
+                    dpi,
+                    &suggested as *const RECT as LPARAM,
+                );
+                let mut client = RECT::default();
+                GetClientRect(window.handle, &mut client);
+                for pair in ids.windows(2) {
+                    let first = GetDlgItem(window.handle, pair[0] as i32);
+                    let next = GetDlgItem(window.handle, pair[1] as i32);
+                    assert!(!first.is_null() && !next.is_null());
+                    assert_eq!(GetNextDlgTabItem(window.handle, first, 0), next);
+                    let mut bounds = RECT::default();
+                    GetWindowRect(first, &mut bounds);
+                    MapWindowPoints(
+                        null_mut(),
+                        window.handle,
+                        (&mut bounds as *mut RECT).cast(),
+                        2,
+                    );
+                    assert!(
+                        bounds.left >= 0
+                            && bounds.top >= 0
+                            && bounds.right <= client.right
+                            && bounds.bottom <= client.bottom,
+                        "readiness control {} clipped at {dpi} DPI",
+                        pair[0],
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }

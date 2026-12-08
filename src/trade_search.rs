@@ -535,7 +535,11 @@ impl Brief {
             "{count} comparable out of {} recorded\n",
             self.listings.len()
         );
-        if count < 3 {
+        if self.listings.is_empty() {
+            out.push_str(
+                "Paste an observed item and enter its asking price, league, date and source.\n",
+            );
+        } else if count < 3 {
             out.push_str(
                 "Limited sample. Record more matching examples before drawing a conclusion.\n",
             );

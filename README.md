@@ -1,6 +1,6 @@
 # PoE 2 Campaign Overlay
 
-**[Download the Windows x64 beta](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.2.0-beta.1/PoE2-Campaign-Overlay-v0.2.0-beta.1-Windows-x64-Setup.exe)** · [Beta release, portable ZIP, and checksums](https://github.com/OptimumAF/poe2-campaign-overlay/releases/tag/v0.2.0-beta.1) · [Stable release](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
+**[Download the Windows x64 beta](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.2.0-beta.2/PoE2-Campaign-Overlay-v0.2.0-beta.2-Windows-x64-Setup.exe)** · [Beta release, portable ZIP, and checksums](https://github.com/OptimumAF/poe2-campaign-overlay/releases/tag/v0.2.0-beta.2) · [Stable release](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
 
 A Windows companion that follows your PoE 2 campaign, tracks permanent rewards per character, and helps you review gear, builds, and crafting targets. The campaign guide covers Early Access 0.5.5 Acts 1–4, with a checklist for rewards in the Interludes. Full Release routing is provisional. [Campaign coverage](docs/campaign-coverage.md)
 
@@ -10,28 +10,35 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 
 | Feature | What you can do |
 | --- | --- |
-| Campaign guide | Follow zones from the game log, browse with **[** and **]**, hover over objectives for context, and pin a step before taking a detour. **Resume route** returns you to the pinned step. |
-| Permanent Rewards | Keep separate checklists for your characters. Recognized reward grants are checked automatically, and unconfirmed rewards can be checked by hand. |
-| Overlay Settings | Adjust the backdrop and opacity, lock objective rows for click-through, and see the watched log, last zone, and active checklist. **Preview overlay** lets you try placement and hotkeys from the desktop. |
+| Campaign guide | Follow zones from the game log, browse with **[** and **]**, see the next objective in compact mode, and hover over recommendations for context. Pin a step before a detour, use **Resume route** to return, and pick up where you left off when switching characters. |
+| Permanent Rewards | Keep separate checklists for each character. The overlay checks recognized grants and flags unconfirmed rewards before leaving an act. Use the checklist to mark other rewards by hand. |
+| Overlay Settings | Adjust the backdrop, opacity, and position, lock objective rows for click-through, and see the watched log, last zone, and active checklist. **Preview overlay** lets you try placement and hotkeys from the desktop. |
 | Campaign Edition and Saved Progress | Choose a route and local profile, preview a character migration, and review saved checkmarks that could not be matched. [Campaign editions](docs/campaign-editions.md) |
 | Build Guidance and Quest Choices | Connect a PoB2 build, add it to the in-game Build Planner or save a `.build` copy, and save quest choices per build. Optional beta screen guidance adds manual scans for supported skill and passive-tree screens. |
-| Character Review | Watch a character’s PoB2 save, see the current area level, and get gear and support suggestions focused on **Low damage** or **Taking too much damage**. [Character Review](docs/character-review.md) |
-| Smart Rolling | Build a target from the offline starter catalog, exact custom entries, and minimum rolls. Preview a copied item or the Check banner and export a compatible stash or vendor search. Manual Check and Roll shortcuts start disabled. [Smart Rolling](docs/craft-check.md) |
-| Item Tools | Inspect a copied item, compare gear, check Waystones and Tablets against saved rules, trace a local loot filter, review Spirit reservation, and prepare trade briefs or SSF wish lists. Search and favorite tools and pin one result to the campaign HUD. [Item Tools](docs/item-tools.md) |
+| Character Review | Watch a character’s PoB2 save, see the current area level and save freshness, and get gear and support suggestions focused on **Low damage** or **Taking too much damage**. [Character Review](docs/character-review.md) |
+| Smart Rolling | Build a target from the offline starter catalog, exact custom entries, and minimum rolls. Preview a copied item or the Check banner and export a compatible stash or vendor search. Open it from Start or Settings. Manual Check and Roll shortcuts start disabled. [Smart Rolling](docs/craft-check.md) |
+| Inspect Item and Compare Gear | Inspect a copied item, hand it to another tool, or compare it with equipped gear on a specific weapon set. |
+| Waystone Check, Spirit Check, and Loot Filter Trace | Check Waystones and Tablets against saved thresholds, calculate Spirit headroom per weapon set, and trace which rules match in a local filter. |
+| Trade Search | Create search briefs, record comparable asks with their source and date, and keep SSF wanted-item checklists. |
+| Item Tools | Find and favorite tools, return to recent tools, and pin one tool result to the campaign HUD. [Item Tools](docs/item-tools.md) |
 
 ## Screenshots
 
-| Permanent Rewards | Smart Rolling | Item Tools |
+| Permanent Rewards | Smart Rolling | Overlay Settings |
 | --- | --- | --- |
-| [![Permanent Rewards with an example Ranger checklist](docs/screenshots/permanent-rewards.jpg)](docs/screenshots/permanent-rewards.jpg) | [![Smart Rolling matching 26 percent Attack Speed on a sample item](docs/screenshots/smart-rolling.jpg)](docs/screenshots/smart-rolling.jpg) | [![The searchable Item Tools hub with Inspect Item selected](docs/screenshots/item-tools.jpg)](docs/screenshots/item-tools.jpg) |
+| [![Permanent Rewards with an example Ranger checklist](docs/screenshots/permanent-rewards.jpg)](docs/screenshots/permanent-rewards.jpg) | [![Smart Rolling matching Attack Speed on a sample item](docs/screenshots/smart-rolling-beta2.png)](docs/screenshots/smart-rolling-beta2.png) | [![Overlay Settings with placement, opacity, preview, and tracking controls](docs/screenshots/overlay-settings.png)](docs/screenshots/overlay-settings.png) |
 
-The settings screenshots use synthetic character and item data. The gameplay image is cropped from the live client.
+| Character Review | Compare Gear | Trade Comparables |
+| --- | --- | --- |
+| [![Character Review with a synthetic Ranger save and gear recommendations](docs/screenshots/character-review.png)](docs/screenshots/character-review.png) | [![Compare Gear showing a bow comparison and damage changes](docs/screenshots/compare-gear.png)](docs/screenshots/compare-gear.png) | [![Trade Comparables showing an example recorded listing above budget](docs/screenshots/trade-comparables.png)](docs/screenshots/trade-comparables.png) |
+
+The tool screenshots use synthetic character, item, and build data. The gameplay screenshots are cropped from the live client, including [the campaign HUD in the Cemetery of the Eternals](docs/screenshots/cemetery-hud.png).
 
 ## Install and play
 
 1. Run the Windows x64 installer and choose a writable folder, including a folder on your games drive. Setup installs for your Windows user. For the portable ZIP, extract it to a writable folder and run **Campaign Overlay.exe**.
 2. Open **Campaign Overlay** from Start and launch PoE 2 in windowed or borderless mode. The app checks Steam libraries and the standard standalone location for the log. If it shows **Game log not found**, select **Find Client.txt** and choose `logs/Client.txt` in your game folder. **Waiting for PoE 2** means the log is readable.
-3. Enter a character to start tracking. Hover over the overlay header for settings, tracking, and lock controls. Open **Permanent Rewards** or **Item Tools** from Settings or Start.
+3. Enter a character to start tracking. Hover over the overlay header for settings, tracking, and lock controls. Open **Permanent Rewards**, **Item Tools**, or **Smart Rolling** from Settings or Start.
 
 The app runs on Windows 10 22H2 or Windows 11 with x64 compatibility. Players can use campaign tracking and Smart Rolling’s starter catalog without Git, Rust, a terminal, or PoB2. Character Review and build guidance use PoB2 data.
 

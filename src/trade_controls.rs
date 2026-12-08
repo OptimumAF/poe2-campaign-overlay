@@ -4,8 +4,9 @@ use super::*;
 use crate::trade_search::{
     self, Book, Brief, FACT_LIMIT, ItemFacts, Listing, Origin, Price, Range,
 };
+use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 
-const BRIEF_VIEW: u16 = 280;
+pub(super) const BRIEF_VIEW: u16 = 280;
 pub(super) const LISTING_VIEW: u16 = 281;
 pub(super) const SAVED: u16 = 282;
 pub(super) const OPEN: u16 = 283;
@@ -14,11 +15,11 @@ const PASTE: u16 = 285;
 pub(super) const USE_INSPECTED: u16 = 286;
 pub(super) const SAVE: u16 = 287;
 pub(super) const RETIRE: u16 = 288;
-const NAME: u16 = 289;
+pub(super) const NAME: u16 = 289;
 const CLASS: u16 = 290;
 const BASE: u16 = 291;
 pub(super) const LEAGUE: u16 = 292;
-const BUDGET: u16 = 293;
+pub(super) const BUDGET: u16 = 293;
 pub(super) const SSF: u16 = 294;
 pub(super) const URL: u16 = 295;
 pub(super) const OPEN_TRADE: u16 = 296;
@@ -36,13 +37,14 @@ const ADD_STAT: u16 = 307;
 const COPY_BRIEF: u16 = 308;
 pub(super) const PASTE_LISTING: u16 = 309;
 const OBS_ITEM: u16 = 310;
-const OBS_PRICE: u16 = 311;
-const OBS_LEAGUE: u16 = 312;
-const OBS_DATE: u16 = 313;
-const OBS_SOURCE: u16 = 314;
-const ADD_LISTING: u16 = 315;
+pub(super) const OBS_PRICE: u16 = 311;
+pub(super) const OBS_LEAGUE: u16 = 312;
+pub(super) const OBS_DATE: u16 = 313;
+pub(super) const OBS_SOURCE: u16 = 314;
+pub(super) const ADD_LISTING: u16 = 315;
 pub(super) const REPORT: u16 = 316;
 const SSF_REPORT: u16 = 317;
+const REPORT_CONTEXT: u16 = 318;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -50,6 +52,7 @@ enum View {
     Brief,
     Trade,
     Listings,
+    ListingsHeader,
     Prices,
     SsfReport,
 }
@@ -101,11 +104,18 @@ impl TradeControls {
                 PASTE_LISTING,
                 "Paste comparable",
                 222,
-                227,
+                261,
                 235,
                 View::Prices,
             ),
-            (ADD_LISTING, "Add comparable", 222, 518, 235, View::Prices),
+            (
+                ADD_LISTING,
+                "Record comparable",
+                222,
+                542,
+                235,
+                View::Prices,
+            ),
         ] {
             create(
                 w!("BUTTON"),
@@ -142,21 +152,21 @@ impl TradeControls {
                 "Wanted stat (use # for a roll)",
                 240,
             ),
-            (OBS_PRICE, 222, 324, 235, View::Prices, "4 Exalted Orbs", 80),
+            (OBS_PRICE, 222, 352, 235, View::Prices, "4 Exalted Orbs", 80),
             (
                 OBS_LEAGUE,
                 222,
-                369,
+                396,
                 235,
                 View::Prices,
                 "Listing league",
                 FACT_LIMIT,
             ),
-            (OBS_DATE, 222, 414, 235, View::Prices, "YYYY-MM-DD", 10),
+            (OBS_DATE, 222, 440, 235, View::Prices, "YYYY-MM-DD", 10),
             (
                 OBS_SOURCE,
                 222,
-                459,
+                484,
                 235,
                 View::Prices,
                 "Where you saw the listing",
@@ -213,8 +223,8 @@ impl TradeControls {
         )?;
         for (id, bounds, view) in [
             (STAT_TEXT, (548, 378, 269, 34), View::Brief),
-            (REPORT, (468, 227, 349, 351), View::Listings),
-            (SSF_REPORT, (222, 227, 595, 351), View::SsfReport),
+            (REPORT, (468, 261, 349, 317), View::Listings),
+            (SSF_REPORT, (222, 261, 595, 317), View::SsfReport),
         ] {
             create(
                 w!("EDIT"),
@@ -253,14 +263,14 @@ impl TradeControls {
             ),
             (
                 "Asking price · amount and currency",
-                (222, 304, 236, 19),
+                (222, 331, 236, 19),
                 View::Prices,
             ),
-            ("League as listed", (222, 350, 236, 19), View::Prices),
-            ("Date seen", (222, 395, 236, 19), View::Prices),
+            ("League as listed", (222, 375, 236, 19), View::Prices),
+            ("Date seen", (222, 419, 236, 19), View::Prices),
             (
                 "Source · link or description",
-                (222, 440, 236, 19),
+                (222, 463, 236, 19),
                 View::Prices,
             ),
         ] {
@@ -269,10 +279,18 @@ impl TradeControls {
         create(
             w!("STATIC"),
             "",
-            (222, 269, 235, 34),
+            (222, 297, 235, 33),
             OBS_ITEM,
             0,
             View::Prices,
+        )?;
+        create(
+            w!("STATIC"),
+            "",
+            (222, 229, 595, 23),
+            REPORT_CONTEXT,
+            SS_ENDELLIPSIS | SS_NOPREFIX,
+            View::ListingsHeader,
         )?;
         let mut result = Self {
             window,
@@ -409,6 +427,7 @@ impl TradeControls {
                     View::Common => true,
                     View::Brief => self.view == View::Brief,
                     View::Trade => self.view == View::Brief && trade,
+                    View::ListingsHeader => self.view == View::Listings,
                     View::Listings | View::Prices => self.view == View::Listings && trade,
                     View::SsfReport => self.view == View::Listings && !trade,
                 };
@@ -423,12 +442,16 @@ impl TradeControls {
         );
         self.enable(UNDO, self.draft.can_undo());
         self.enable(ADD_LISTING, self.listing.is_some());
+        self.set_text(LISTING_VIEW, self.listings_title());
+        for id in [OBS_PRICE, OBS_LEAGUE, OBS_DATE, OBS_SOURCE] {
+            self.enable(id, self.listing.is_some());
+        }
     }
 
     pub(super) fn button(&self, id: u16) -> Option<(&'static str, bool)> {
         let title = match id {
             BRIEF_VIEW => return Some(("Search brief", self.view == View::Brief)),
-            LISTING_VIEW => return Some(("Comparables", self.view == View::Listings)),
+            LISTING_VIEW => return Some((self.listings_title(), self.view == View::Listings)),
             OPEN => "Open",
             NEW => "New brief",
             PASTE => "Paste rare item",
@@ -443,7 +466,7 @@ impl TradeControls {
             ADD_STAT => "Add stat",
             COPY_BRIEF => "Copy brief",
             PASTE_LISTING => "Paste comparable",
-            ADD_LISTING => "Add comparable",
+            ADD_LISTING => "Record comparable",
             _ => return None,
         };
         Some((title, false))
@@ -655,12 +678,7 @@ impl TradeControls {
                 }
                 PASTE_LISTING if !self.is_ssf() => {
                     let copy = self.read_copy()?;
-                    let item = ItemFacts::from_snapshot(&copy).map_err(io::Error::other)?;
-                    self.set_text(OBS_ITEM, &item.title());
-                    self.listing = Some(item);
-                    if self.text(OBS_LEAGUE).is_empty() {
-                        self.set_text(OBS_LEAGUE, &self.text(LEAGUE));
-                    }
+                    self.use_comparable(&copy)?;
                     "Enter the observed asking price, league, date and source."
                 }
                 ADD_LISTING if !self.is_ssf() => {
@@ -676,7 +694,7 @@ impl TradeControls {
                         &self.text(OBS_SOURCE),
                     )
                     .map_err(io::Error::other)?;
-                    let mut draft = self.read_fields()?;
+                    let mut draft = self.read_identity()?;
                     draft.add_listing(observation).map_err(io::Error::other)?;
                     self.draft = draft;
                     self.dirty = true;
@@ -698,6 +716,16 @@ impl TradeControls {
         self.listing = None;
         self.source = None;
         self.render_fields();
+    }
+
+    pub(super) fn use_comparable(&mut self, copy: &ItemSnapshot) -> io::Result<()> {
+        let item = ItemFacts::from_snapshot(copy).map_err(io::Error::other)?;
+        self.set_text(OBS_ITEM, &item.title());
+        self.listing = Some(item);
+        if self.text(OBS_LEAGUE).is_empty() {
+            self.set_text(OBS_LEAGUE, &self.text(LEAGUE));
+        }
+        Ok(())
     }
 
     fn confirm_replace(&self) -> bool {
@@ -728,7 +756,7 @@ impl TradeControls {
             .ok_or_else(|| io::Error::other("Copy a rare item first."))
     }
 
-    fn read_fields(&self) -> io::Result<Brief> {
+    fn read_identity(&self) -> io::Result<Brief> {
         let mut brief = self.draft.clone();
         for (id, field) in [
             (NAME, &mut brief.name),
@@ -741,6 +769,11 @@ impl TradeControls {
                 .into();
         }
         brief.ssf = self.is_ssf();
+        Ok(brief)
+    }
+
+    fn read_fields(&self) -> io::Result<Brief> {
+        let mut brief = self.read_identity()?;
         if !brief.ssf {
             let budget = self.text(BUDGET);
             brief.budget = (!budget.trim().is_empty())
@@ -752,6 +785,14 @@ impl TradeControls {
             brief.url = url.trim().into();
         }
         Ok(brief)
+    }
+
+    fn listings_title(&self) -> &'static str {
+        if self.is_ssf() {
+            "SSF checklist"
+        } else {
+            "Comparables"
+        }
     }
 
     fn stat_settings(&self) -> io::Result<(bool, Option<(usize, Range)>)> {
@@ -898,9 +939,44 @@ impl TradeControls {
     }
 
     fn render_report(&self) {
-        let report = self
-            .read_fields()
-            .map_or_else(|error| error.to_string(), |brief| brief.report());
+        let report = match self.read_identity() {
+            Ok(mut brief) => {
+                let name = if brief.name.is_empty() {
+                    "Untitled brief"
+                } else {
+                    &brief.name
+                };
+                let league = if brief.league.is_empty() {
+                    "Choose a league in Search brief"
+                } else {
+                    &brief.league
+                };
+                self.set_text(
+                    REPORT_CONTEXT,
+                    &format!("{} · {name} · {league}", self.listings_title()),
+                );
+                let budget = self.text(BUDGET);
+                if brief.ssf || budget.trim().is_empty() {
+                    brief.budget = None;
+                    brief.report()
+                } else {
+                    match Price::parse(&budget) {
+                        Ok(price) => {
+                            brief.budget = Some(price);
+                            brief.report()
+                        }
+                        Err(error) => {
+                            brief.budget = None;
+                            format!(
+                                "Budget needs attention in Search brief. {error}\n\n{}",
+                                brief.report()
+                            )
+                        }
+                    }
+                }
+            }
+            Err(error) => error.to_string(),
+        };
         let report = report.replace('\n', "\r\n");
         for id in [REPORT, SSF_REPORT] {
             self.set_text(id, &report);
@@ -914,7 +990,10 @@ impl TradeControls {
         window_text(self.field(id))
     }
     fn set_text(&self, id: u16, value: &str) {
-        label(self.field(id), value);
+        let field = self.field(id);
+        if window_text(field) != value {
+            label(field, value);
+        }
     }
     fn enable(&self, id: u16, enabled: bool) {
         unsafe { EnableWindow(self.field(id), i32::from(enabled)) };

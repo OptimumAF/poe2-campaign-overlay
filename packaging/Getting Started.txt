@@ -13,6 +13,10 @@ Open Item Tools from Start to look up gear, Waystones, loot filters, or Spirit
 without launching the game. With the campaign HUD running, you can pin one
 result from the tool you are using and clear it from the Item Tools window.
 
+Open Smart Rolling from Start to build a target or try the Check banner with
+the sample item. Enable and save hotkeys only when you want to use them in
+PoE 2.
+
 The guide covers Early Access 0.5.5 Acts 1-4. The permanent rewards checklist
 also includes the Early Access Interludes.
 

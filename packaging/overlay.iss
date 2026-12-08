@@ -38,4 +38,5 @@ Name: "{userprograms}\PoE 2 Campaign Overlay\Campaign Overlay"; Filename: "{app}
 Name: "{userprograms}\PoE 2 Campaign Overlay\Permanent Rewards"; Filename: "{app}\Campaign Overlay.exe"; Parameters: "--rewards"; WorkingDir: "{app}"
 Name: "{userprograms}\PoE 2 Campaign Overlay\Item Tools"; Filename: "{app}\Campaign Overlay.exe"; Parameters: "--tools"; WorkingDir: "{app}"
 Name: "{userprograms}\PoE 2 Campaign Overlay\Overlay Settings"; Filename: "{app}\Campaign Overlay.exe"; Parameters: "--settings"; WorkingDir: "{app}"
+Name: "{userprograms}\PoE 2 Campaign Overlay\Smart Rolling"; Filename: "{app}\Campaign Overlay.exe"; Parameters: "--smart-rolling"; WorkingDir: "{app}"
 Name: "{userprograms}\PoE 2 Campaign Overlay\Getting Started"; Filename: "{app}\Getting Started.txt"; WorkingDir: "{app}"
