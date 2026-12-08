@@ -31,6 +31,7 @@ mod passive;
 mod preferences;
 #[cfg(windows)]
 mod quest_choices;
+mod reward_catalog;
 mod reward_log;
 #[cfg(windows)]
 mod rewards;

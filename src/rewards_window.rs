@@ -57,7 +57,8 @@ use crate::{
     open_pob,
     preferences::{Backdrop, Preferences},
     quest_choices::{self, QUESTS, QuestPlans, REASON_LIMIT},
-    reward_log::Observations,
+    reward_catalog::Reward,
+    reward_log::{ChoiceOverride, Observations},
     rewards::{Checklist, GROUPS},
     storage,
     tool_hub::{self, Pin, Tool},
@@ -99,6 +100,9 @@ use waystone_controls::WaystoneControls;
 const CHARACTER: u16 = 101;
 const USE_CHARACTER: u16 = 102;
 const SECTION: u16 = 103;
+const CLAIM_REWARD: u16 = 238;
+const CLAIM_BENEFIT: u16 = 239;
+const RECORD_BENEFIT: u16 = 240;
 const FIRST_ROW: u16 = 120;
 const ROWS: usize = 8;
 const REWARDS_NAV: u16 = 131;
@@ -263,6 +267,8 @@ struct Dialog {
     progress_path: Option<PathBuf>,
     preferences: Preferences,
     reward_fields: [HWND; 3],
+    reward_choice_fields: [HWND; 3],
+    reward_choice_context: RefCell<Option<(usize, Option<String>)>>,
     settings_fields: [HWND; 6],
     tracking_fields: [HWND; 7],
     reward_history: Option<HistoryStatus>,
@@ -1229,11 +1235,35 @@ impl Dialog {
                 window,
                 w!("BUTTON"),
                 "",
-                (222, 240 + index as i32 * 43, 595, 40),
+                (222, 235 + index as i32 * 37, 595, 36),
                 FIRST_ROW + index as u16,
                 WS_TABSTOP | BS_CHECKBOX as u32 | BS_MULTILINE as u32,
             )?;
         }
+        let claim_reward = control(
+            window,
+            w!("COMBOBOX"),
+            "",
+            (222, 553, 223, 170),
+            CLAIM_REWARD,
+            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        )?;
+        let claim_benefit = control(
+            window,
+            w!("COMBOBOX"),
+            "",
+            (455, 553, 233, 170),
+            CLAIM_BENEFIT,
+            WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+        )?;
+        let record_benefit = control(
+            window,
+            w!("BUTTON"),
+            "Record choice",
+            (698, 550, 119, 31),
+            RECORD_BENEFIT,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         let backdrop = control(
             window,
             w!("COMBOBOX"),
@@ -1328,6 +1358,8 @@ impl Dialog {
             selector,
             page: entry.1,
             reward_fields: [selector, use_character, section],
+            reward_choice_fields: [claim_reward, claim_benefit, record_benefit],
+            reward_choice_context: RefCell::default(),
             settings_fields: [backdrop, pin, slider, percentage, compact, reset_position],
             tracking_fields: [
                 tracking_state,
@@ -1384,6 +1416,8 @@ impl Dialog {
                 &[
                     (CHARACTER, "Character"),
                     (SECTION, "Campaign section"),
+                    (CLAIM_REWARD, "Reward with a choice"),
+                    (CLAIM_BENEFIT, "Benefit actually received"),
                     (BACKDROP, "Guide background"),
                     (OPACITY, "Dimmed background transparency"),
                     (TRACKING_LOG, "Watched game log"),
@@ -1586,7 +1620,7 @@ impl Dialog {
             if self.page == Section::Review {
                 self.review.update_tracking(None);
             } else if self.page == Section::Rewards {
-                self.update_reward_history(None);
+                self.update_reward_tracking(None);
             } else if self.page == Section::Town {
                 self.town
                     .set_context(None, self.checklist.active_name(), &self.linked);
@@ -1604,6 +1638,20 @@ impl Dialog {
             self.reward_history = status;
             self.refresh_status(None);
         }
+    }
+
+    fn update_reward_tracking(&mut self, tracking: Option<&TrackingStatus>) {
+        let previous = self.checklist.active_name().map(str::to_owned);
+        if self
+            .checklist
+            .sync_tracked(tracking.and_then(|status| status.character.as_deref()))
+        {
+            let entered = window_text(self.selector);
+            let edited = entered != previous.as_deref().unwrap_or("");
+            self.reload_names(edited.then_some(entered.as_str()));
+            self.refresh(None);
+        }
+        self.update_reward_history(tracking.and_then(|status| status.reward_history));
     }
 
     fn update_tracking(&self, tracking: Option<&TrackingStatus>) {
@@ -2319,8 +2367,19 @@ impl Dialog {
                 DT_SINGLELINE,
             );
             for index in 0..=GROUPS[self.group].1.len() as i32 {
-                let top = 237 + index * 43;
+                let top = 234 + index * 37;
                 fill(dc, box_at(222, top, 817, top + 1), RULE);
+            }
+            if self.choice_rewards().next().is_some() {
+                draw_text(
+                    dc,
+                    box_at(222, 532, 817, 550),
+                    "Reward choice received",
+                    BODY,
+                    14,
+                    Font::Label,
+                    DT_SINGLELINE,
+                );
             }
         } else if self.page == Section::Build {
             for (text, x, top) in [
@@ -2633,6 +2692,7 @@ impl Dialog {
             QUEST_NAV => ("Quest Choices", self.page == Section::Choices),
             REVIEW_NAV => ("Character Review", self.page == Section::Review),
             USE_CHARACTER => ("Use character", false),
+            RECORD_BENEFIT => ("Record choice", false),
             BROWSE_BUILD => ("Browse…", false),
             LINK_BUILD => ("Connect build", false),
             OPEN_POB => ("Use open PoB2 build", false),
@@ -2670,6 +2730,7 @@ impl Dialog {
         };
         let action = [
             USE_CHARACTER,
+            RECORD_BENEFIT,
             BROWSE_BUILD,
             LINK_BUILD,
             CLEAR_BUILD,
@@ -2779,7 +2840,7 @@ impl Dialog {
             return false;
         };
         let Ok(progress) = storage::read::<Progress>(path) else {
-            return false;
+            return self.checklist.sync_manual(None);
         };
         let linked = Link::load(Some(&path.with_file_name("build-link.json")))
             .unwrap_or_else(|_| self.linked.clone());
@@ -2788,10 +2849,11 @@ impl Dialog {
             .as_ref()
             .filter(|_| path.file_name().is_some_and(|name| name == "progress.json"))
             .map_or("", |_| linked.character.as_str());
+        let manual_changed = self.checklist.sync_manual(progress.as_ref());
         self.checklist.sync_observed(
             progress.map_or_else(Default::default, |progress| progress.observed_rewards),
             character,
-        )
+        ) || manual_changed
     }
 
     fn update_observed(&mut self) {
@@ -3026,6 +3088,29 @@ impl Dialog {
             if selection < self.group_limit {
                 self.group = selection;
                 self.refresh(None);
+                unsafe { InvalidateRect(self.window, null(), 0) };
+            }
+            return Some(());
+        }
+        if id == CLAIM_REWARD && notification == CBN_SELCHANGE {
+            self.load_claim_benefits();
+            return Some(());
+        }
+        if id == RECORD_BENEFIT && notification == BN_CLICKED {
+            let reward = self.selected_choice_reward()?;
+            let selection =
+                unsafe { SendMessageW(self.reward_choice_fields[1], CB_GETCURSEL, 0, 0) } as usize;
+            let benefit = match selection {
+                0 => None,
+                1 => Some(ChoiceOverride::Unknown),
+                index => Some(ChoiceOverride::Selected(
+                    reward.choices.get(index - 2)?.id.to_owned(),
+                )),
+            };
+            let result = self.checklist.record_choice(reward.id, benefit);
+            self.refresh(result.as_ref().err());
+            if result.is_ok() {
+                label(self.status, "Reward choice updated for this character.");
             }
             return Some(());
         }
@@ -3103,6 +3188,62 @@ impl Dialog {
             Err(error) => error.to_string(),
         });
         self.refresh(None);
+    }
+
+    fn choice_rewards(&self) -> impl Iterator<Item = &'static Reward> {
+        GROUPS[self.group]
+            .1
+            .iter()
+            .filter(|reward| !reward.choices.is_empty())
+    }
+
+    fn selected_choice_reward(&self) -> Option<&'static Reward> {
+        let selected = unsafe { SendMessageW(self.reward_choice_fields[0], CB_GETCURSEL, 0, 0) };
+        self.choice_rewards().nth(usize::try_from(selected).ok()?)
+    }
+
+    fn load_claim_benefits(&self) {
+        let options = self.reward_choice_fields[1];
+        unsafe { SendMessageW(options, CB_RESETCONTENT, 0, 0) };
+        let Some(reward) = self.selected_choice_reward() else {
+            return;
+        };
+        combo_add(options, "Use log evidence");
+        combo_add(options, "Choice unknown");
+        for benefit in reward.choices {
+            combo_add(options, benefit.title);
+        }
+        let selected = match self.checklist.choice(reward.id) {
+            Some(ChoiceOverride::Unknown) => 1,
+            Some(ChoiceOverride::Selected(id)) => reward
+                .choices
+                .iter()
+                .position(|choice| choice.id == id)
+                .map_or(0, |index| index + 2),
+            None => 0,
+        };
+        unsafe { SendMessageW(options, CB_SETCURSEL, selected, 0) };
+    }
+
+    fn refresh_reward_choices(&self) {
+        let active = self.checklist.active_name();
+        let visible = self.page == Section::Rewards && self.choice_rewards().next().is_some();
+        for handle in self.reward_choice_fields {
+            set_visible(handle, visible);
+            unsafe { EnableWindow(handle, i32::from(active.is_some())) };
+        }
+        let context = (self.group, active.map(str::to_owned));
+        if !visible || self.reward_choice_context.borrow().as_ref() == Some(&context) {
+            return;
+        }
+        self.reward_choice_context.replace(Some(context));
+        let rewards = self.reward_choice_fields[0];
+        unsafe { SendMessageW(rewards, CB_RESETCONTENT, 0, 0) };
+        for reward in self.choice_rewards() {
+            combo_add(rewards, reward.source);
+        }
+        unsafe { SendMessageW(rewards, CB_SETCURSEL, 0, 0) };
+        self.load_claim_benefits();
     }
 
     fn refresh(&self, error: Option<&io::Error>) {
@@ -3222,7 +3363,7 @@ impl Dialog {
         let active = self.checklist.active_name();
         let header = match active {
             Some(name) => format!(
-                "Tracking {name}    •    {claimed}/{} claimed in this section",
+                "Checklist for {name}    •    {claimed}/{} claimed in this section",
                 rewards.len()
             ),
             None => {
@@ -3233,18 +3374,26 @@ impl Dialog {
         for (index, &row) in self.rows.iter().enumerate() {
             if let Some(reward) = rewards.get(index) {
                 let observed = self.checklist.observed(reward.id);
-                let marker = if observed { " • Detected" } else { "" };
-                label(
-                    row,
-                    &format!("{}{}\r\n{}", reward.source, marker, reward.effect),
-                );
+                let confirmation = self.checklist.confirmation(reward.id);
+                let mut title = reward.source.to_owned();
+                let mut effect = reward.effect;
+                if let Some(confirmation) = &confirmation {
+                    title.push_str(" • ");
+                    title.push_str(confirmation.source.label());
+                    if !reward.choices.is_empty() {
+                        effect = reward
+                            .choices
+                            .iter()
+                            .find(|choice| Some(choice.id) == confirmation.benefit)
+                            .map_or("Choice unknown", |choice| choice.title);
+                        if confirmation.manual_choice && observed {
+                            title.push_str(" • Choice recorded");
+                        }
+                    }
+                }
+                label(row, &format!("{title}\r\n{effect}"));
                 unsafe {
-                    SendMessageW(
-                        row,
-                        BM_SETCHECK,
-                        usize::from(self.checklist.checked(reward.id)),
-                        0,
-                    );
+                    SendMessageW(row, BM_SETCHECK, usize::from(confirmation.is_some()), 0);
                     EnableWindow(row, i32::from(active.is_some() && !observed));
                     set_visible(row, rewards_visible);
                 }
@@ -3252,6 +3401,7 @@ impl Dialog {
                 unsafe { ShowWindow(row, SW_HIDE) };
             }
         }
+        self.refresh_reward_choices();
         self.refresh_status(error);
     }
 
@@ -3520,7 +3670,7 @@ unsafe extern "system" fn window_proc(
                         if dialog.page == Section::Overlay {
                             dialog.update_tracking(Some(&tracking));
                         } else if dialog.page == Section::Rewards {
-                            dialog.update_reward_history(tracking.reward_history);
+                            dialog.update_reward_tracking(Some(&tracking));
                         } else if dialog.page == Section::Town {
                             let character = tracking
                                 .character
@@ -3800,6 +3950,8 @@ mod tests {
             );
         }
         fs::remove_file(path.with_extension("lock"))?;
+        fs::remove_file(path.with_file_name("reward-claims.json"))?;
+        fs::remove_file(path.with_file_name("reward-claims.lock"))?;
         fs::remove_file(path.with_file_name("overlay-settings.json"))?;
         fs::remove_file(path.with_file_name("overlay-settings.lock"))?;
         fs::remove_file(path.with_file_name("progress.json"))?;
@@ -3933,6 +4085,11 @@ mod tests {
                     "+30 to [Spirit|Spirit].",
                     Some("G1_12")
                 ));
+                assert!(progress.observed_rewards.record(
+                    "Test_Monk",
+                    "+1 [Charm] Slot.",
+                    Some("G2_6")
+                ));
                 progress
                     .unresolved
                     .insert(crate::guide_progress::Unresolved {
@@ -3954,6 +4111,14 @@ mod tests {
                 unsafe { SendMessageW(window.0, WM_TIMER, REWARD_TIMER, 0) };
                 assert!(window.checked(2));
                 assert!(window_text(window.item(FIRST_ROW + 2)).contains("Detected"));
+                window.select(SECTION, 1);
+                assert!(window.checked(1));
+                assert!(window_text(window.item(FIRST_ROW + 1)).contains("Choice unknown"));
+                window.select(CLAIM_BENEFIT, 3);
+                window.click(RECORD_BENEFIT);
+                let choice = window_text(window.item(FIRST_ROW + 1));
+                assert!(choice.contains("Detected • Choice recorded"));
+                assert!(choice.contains("30% increased charm effect duration"));
                 let build = Build {
                     name: "Fixture route".into(),
                     skills: Vec::new(),
@@ -4110,6 +4275,20 @@ mod tests {
                 assert!(!window.checked(0));
                 assert!(window.checked(1));
                 assert!(window.checked(2));
+                window.select(SECTION, 1);
+                assert!(window.checked(1));
+                assert!(
+                    window_text(window.item(FIRST_ROW + 1))
+                        .contains("30% increased charm effect duration")
+                );
+                window.choose("Test_Ranger");
+                assert!(!window.checked(1));
+                window.choose("Test_Monk");
+                assert!(window.checked(1));
+                window.select(CLAIM_BENEFIT, 0);
+                window.click(RECORD_BENEFIT);
+                assert!(window_text(window.item(FIRST_ROW + 1)).contains("Choice unknown"));
+                window.select(SECTION, 0);
                 window.click(PROGRESS_NAV);
                 let report = window.item(PROGRESS_REPORT);
                 let text = window_text(report);

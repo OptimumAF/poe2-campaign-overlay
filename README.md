@@ -12,7 +12,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | --- | --- |
 | Campaign guide | Follow zones from the game log, browse with **[** and **]**, and see the next objective in compact mode. Unlock the overlay to hover over recommendations for context. Pin a step before a detour, use **Resume route** to return, and pick up where you left off when switching characters. |
 | Town Errands | Batch the hand-ins ready in your current town. Save optional vendor searches per character and act or linked build, defer them, and copy the saved text on request. |
-| Permanent Rewards | Keep separate checklists for each character. The overlay checks recognized grants and flags unconfirmed rewards before leaving an act. Use the checklist to mark other rewards by hand. |
+| Permanent Rewards | Share per-character reward checks between the guide and checklist. Recognized grants are marked **Detected**. Check other rewards by hand, and record the actual benefit for rewards with a choice. |
 | Overlay Settings | Adjust the backdrop, opacity, and position, lock objective rows for click-through, and see the watched log, last zone, and active checklist. **Preview overlay** lets you try placement and hotkeys from the desktop. |
 | Campaign Edition and Saved Progress | Choose a route and local profile, preview a character migration, and review saved checkmarks that could not be matched. [Campaign editions](docs/campaign-editions.md) |
 | Build Guidance and Quest Choices | Connect a PoB2 build, add it to the in-game Build Planner or save a `.build` copy, and save quest choices per build. Optional beta screen guidance adds manual scans for supported skill and passive-tree screens. |

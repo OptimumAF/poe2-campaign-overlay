@@ -2,137 +2,31 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub const BEIRA_EFFECT: &str = "+10% to [Resistances|Cold Resistance].";
-const LIGHTNING: &str = "+10% to [Resistances|Lightning Resistance].";
-const SPIRIT: &str = "+30 to [Spirit|Spirit].";
-const BOOK: &str = "2 Weapon Set Passive Skill Points.";
-
-struct Rule {
-    id: &'static str,
-    areas: &'static [&'static str],
-    effects: &'static [&'static str],
-}
-
-const fn rule(
-    id: &'static str,
-    areas: &'static [&'static str],
-    effects: &'static [&'static str],
-) -> Rule {
-    Rule { id, areas, effects }
-}
-
-// Shared effects need a source area. The passive-point receipt carries no item name,
-// so a generic book used in town cannot establish which quest granted it.
-const RULES: &[Rule] = &[
-    rule("beira", &[], &[BEIRA_EFFECT]),
-    rule("crowbell", &["G1_11"], &[BOOK]),
-    rule("gembloom", &["G1_12"], &[SPIRIT]),
-    rule("candlemass", &[], &["+20 to maximum Life."]),
-    rule("kabala", &["G2_4_1"], &[BOOK]),
-    rule(
-        "ancient-vows",
-        &["G2_6"],
-        &[
-            "+1 [Charm] Slot.",
-            "30% increased [Charm] Charges gained.",
-            "30% increased [Charm] Effect Duration.",
-        ],
-    ),
-    rule("garukhan", &["G2_9_2"], &[LIGHTNING]),
-    rule("silverfist", &["G3_3"], &[BOOK]),
-    rule(
-        "venom-draught",
-        &[],
-        &[
-            "25% increased [StunThreshold|Stun Threshold].",
-            "30% increased [AilmentThreshold|Elemental Ailment Threshold].",
-            "25% increased Mana Regeneration Rate.",
-        ],
-    ),
-    rule("blackjaw", &[], &["+10% to [Resistances|Fire Resistance]."]),
-    rule("gemrot", &["G3_7"], &[SPIRIT]),
-    rule("sacrificial-heart", &["G3_16"], &[BOOK]),
-    rule("sulphite", &["G4_1_1"], &[LIGHTNING]),
-    rule("mist-tome", &["G4_2_2"], &[BOOK]),
-    rule("navali-rest", &["G4_4_1"], &["5% increased maximum Mana."]),
-    rule(
-        "tawhoa",
-        &[],
-        &[
-            "+5 to [Dexterity|Dexterity].",
-            "+5% to [Resistances|Lightning Resistance].",
-        ],
-    ),
-    rule(
-        "tasalio",
-        &[],
-        &[
-            "+5 to [Intelligence|Intelligence].",
-            "+5% to [Resistances|Cold Resistance].",
-        ],
-    ),
-    rule(
-        "ngamahu",
-        &[],
-        &[
-            "+5 to [Strength|Strength].",
-            "+5% to [Resistances|Fire Resistance].",
-        ],
-    ),
-    rule("hinekora-tattoo", &["G4_4_3"], &[BOOK]),
-    rule(
-        "justice",
-        &[],
-        &[
-            "30% increased Life Recovery from [Flask|Flasks].",
-            "30% increased Mana Recovery from [Flask|Flasks].",
-        ],
-    ),
-    rule("warden-ledger", &["P1_5"], &[BOOK]),
-    rule("molten-gift", &[], &["5% increased maximum Life."]),
-    rule(
-        "seven-pillars",
-        &["P2_6"],
-        &[
-            "+5 to all [Attributes|Attributes].",
-            "15% increased Global Defences.",
-            "20% increased Presence Area of Effect.",
-            "12% increased Cooldown Recovery Rate.",
-            "3% increased Movement Speed.",
-            "+5% to all Elemental Resistances.",
-            "5% increased Experience Gain.",
-        ],
-    ),
-    rule("gemcrust", &[], &["+40 to [Spirit|Spirit]."]),
-];
+pub use crate::reward_catalog::BEIRA_EFFECT;
+use crate::reward_catalog::{self, Reward};
 
 pub fn effect(text: &str) -> Option<&'static str> {
-    RULES
-        .iter()
-        .flat_map(|rule| rule.effects)
-        .copied()
+    reward_catalog::all()
+        .flat_map(Reward::receipts)
         .find(|effect| *effect == text)
 }
 
-fn identify(effect: &str, area: Option<&str>) -> Option<&'static str> {
-    // Legacy Cruel areas granted some identical effects for different checklist rows.
+fn identify(effect: &str, area: Option<&str>) -> Option<&'static Reward> {
     let area = area?;
-    if area.starts_with("C_") {
+    if area.to_ascii_lowercase().starts_with("c_") {
         return None;
     }
-    RULES
-        .iter()
-        .find(|rule| {
-            rule.effects.contains(&effect)
-                && (rule.areas.is_empty()
-                    || rule
-                        .areas
-                        .iter()
-                        .any(|source| source.eq_ignore_ascii_case(area)))
-        })
-        .map(|rule| rule.id)
+    let mut matches = reward_catalog::all().filter(|reward| {
+        reward.receipts().any(|receipt| receipt == effect)
+            && (reward.areas.is_empty()
+                || reward
+                    .areas
+                    .iter()
+                    .any(|source| source.eq_ignore_ascii_case(area)))
+    });
+    let reward = matches.next()?;
+    matches.next().is_none().then_some(reward)
 }
-
 #[derive(Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Observations(BTreeMap<String, CharacterRewards>);
 
@@ -140,6 +34,8 @@ pub struct Observations(BTreeMap<String, CharacterRewards>);
 pub struct CharacterRewards {
     pub name: String,
     pub claimed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    benefits: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Observations {
@@ -148,29 +44,57 @@ impl Observations {
     }
 
     pub fn record(&mut self, character: &str, effect: &str, area: Option<&str>) -> bool {
-        let Some(id) = identify(effect, area) else {
+        let Some(reward) = identify(effect, area) else {
             return false;
         };
-        self.0
-            .entry(character.to_lowercase())
-            .or_insert_with(|| CharacterRewards {
-                name: character.to_owned(),
-                claimed: BTreeSet::new(),
-            })
-            .claimed
-            .insert(id.to_owned())
+        let character =
+            self.0
+                .entry(character.to_lowercase())
+                .or_insert_with(|| CharacterRewards {
+                    name: character.to_owned(),
+                    claimed: BTreeSet::new(),
+                    benefits: BTreeMap::new(),
+                });
+        let mut changed = character.claimed.insert(reward.id.to_owned());
+        if let Some(choice) = reward
+            .choices
+            .iter()
+            .find(|choice| choice.receipt == effect)
+        {
+            changed |= character
+                .benefits
+                .entry(reward.id.to_owned())
+                .or_default()
+                .insert(choice.id.to_owned());
+        }
+        changed
     }
 
+    pub fn benefit(&self, key: &str, reward: &str) -> Option<&str> {
+        let choices = self.get(key)?.benefits.get(reward)?;
+        if choices.len() == 1 {
+            choices.first().map(String::as_str)
+        } else {
+            None
+        }
+    }
     pub fn merge(&mut self, other: Self) -> bool {
         let mut changed = false;
         for (key, incoming) in other.0 {
             let target = self.0.entry(key).or_insert_with(|| CharacterRewards {
                 name: incoming.name,
                 claimed: BTreeSet::new(),
+                benefits: BTreeMap::new(),
             });
             let previous = target.claimed.len();
             target.claimed.extend(incoming.claimed);
             changed |= previous != target.claimed.len();
+            for (id, choices) in incoming.benefits {
+                let known = target.benefits.entry(id).or_default();
+                let previous = known.len();
+                known.extend(choices);
+                changed |= previous != known.len();
+            }
         }
         changed
     }
@@ -180,6 +104,137 @@ impl Observations {
     }
 
     pub fn characters(&self) -> impl Iterator<Item = (&str, &CharacterRewards)> {
-        self.0.iter().map(|(key, value)| (key.as_str(), value))
+        self.0
+            .iter()
+            .filter(|(key, _)| !key.is_empty())
+            .map(|(key, value)| (key.as_str(), value))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "source", content = "value", rename_all = "snake_case")]
+pub enum ChoiceOverride {
+    Unknown,
+    Selected(String),
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+struct ManualDecision {
+    checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice: Option<ChoiceOverride>,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+struct ManualCharacter {
+    name: String,
+    rewards: BTreeMap<String, ManualDecision>,
+}
+
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ManualRewards(BTreeMap<String, ManualCharacter>);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaimSource {
+    Log,
+    Manual,
+}
+
+impl ClaimSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Log => "Detected",
+            Self::Manual => "Recorded",
+        }
+    }
+}
+
+pub struct Confirmation<'a> {
+    pub source: ClaimSource,
+    pub benefit: Option<&'a str>,
+    pub manual_choice: bool,
+}
+
+impl ManualRewards {
+    pub fn names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(key, record)| (key.as_str(), record.name.as_str()))
+    }
+
+    pub fn set(
+        &mut self,
+        character: &str,
+        reward: &str,
+        checked: bool,
+        choice: Option<ChoiceOverride>,
+    ) {
+        self.0
+            .entry(character.to_lowercase())
+            .or_insert_with(|| ManualCharacter {
+                name: character.to_owned(),
+                rewards: BTreeMap::new(),
+            })
+            .rewards
+            .insert(reward.to_owned(), ManualDecision { checked, choice });
+    }
+
+    pub fn add_legacy(&mut self, character: &str, reward: &str) {
+        self.0
+            .entry(character.to_lowercase())
+            .or_insert_with(|| ManualCharacter {
+                name: character.to_owned(),
+                rewards: BTreeMap::new(),
+            })
+            .rewards
+            .entry(reward.to_owned())
+            .or_insert(ManualDecision {
+                checked: true,
+                choice: None,
+            });
+    }
+
+    pub fn choice(&self, key: &str, reward: &str) -> Option<&ChoiceOverride> {
+        self.decision(key, reward)?.choice.as_ref()
+    }
+
+    pub fn checked(&self, key: &str, reward: &str) -> bool {
+        self.decision(key, reward)
+            .is_some_and(|decision| decision.checked)
+    }
+
+    fn decision(&self, key: &str, reward: &str) -> Option<&ManualDecision> {
+        self.0.get(key)?.rewards.get(reward)
+    }
+
+    pub fn confirmation<'a>(
+        &'a self,
+        observed: &'a Observations,
+        key: &str,
+        reward: &str,
+        legacy_check: bool,
+    ) -> Option<Confirmation<'a>> {
+        let decision = self.decision(key, reward);
+        let detected = observed
+            .get(key)
+            .is_some_and(|character| character.claimed.contains(reward));
+        let source = if detected {
+            ClaimSource::Log
+        } else if decision.map_or(legacy_check, |decision| decision.checked) {
+            ClaimSource::Manual
+        } else {
+            return None;
+        };
+        let choice = self.choice(key, reward);
+        let benefit = match choice {
+            Some(ChoiceOverride::Unknown) => None,
+            Some(ChoiceOverride::Selected(id)) => Some(id.as_str()),
+            None => observed.benefit(key, reward),
+        };
+        Some(Confirmation {
+            source,
+            benefit,
+            manual_choice: choice.is_some(),
+        })
     }
 }

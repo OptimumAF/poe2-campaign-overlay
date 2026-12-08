@@ -18,7 +18,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const SAMPLE_BYTES: u64 = 64;
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 const POLL_INTERVAL: Duration = Duration::from_millis(350);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 

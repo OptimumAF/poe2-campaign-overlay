@@ -1125,14 +1125,38 @@ impl Overlay {
         if self.tracker.tasks_locked {
             return;
         }
-        if let Some(index) = self.objective_at(point)
-            && self.tracker.toggle_objective(index)
+        let Some(index) = self.objective_at(point) else {
+            return;
+        };
+        if let Some((name, id, checked)) = self.tracker.reward_at(index)
+            && let Some(path) = &self.state_path
         {
+            let path = paired_file(path, "rewards");
+            // An observed receipt is permanent. Undo is available for manual checks.
+            if self
+                .tracker
+                .detected_rewards()
+                .get(&name.to_lowercase())
+                .is_some_and(|record| record.claimed.contains(id))
+            {
+                return;
+            }
+            match rewards::set_manual(&path, name, id, !checked, None)
+                .and_then(|()| rewards::load_manual_for_hud(&path))
+            {
+                Ok(manual) => {
+                    self.tracker.sync_manual_rewards(manual);
+                    self.update_notices();
+                    self.clear_hover();
+                    self.dirty = true;
+                }
+                Err(error) => show_error(&format!("Could not record the reward. {error}")),
+            }
+        } else if self.tracker.toggle_objective(index) {
             self.persist();
             self.dirty = true;
         }
     }
-
     fn objective_at(&self, point: POINT) -> Option<usize> {
         self.rows
             .iter()
@@ -1410,6 +1434,11 @@ impl Overlay {
                 }
             }
             profile_changed = self.tracker.select_profile(active);
+        }
+        if let Some(path) = &self.state_path
+            && let Ok(manual) = rewards::load_manual_for_hud(&paired_file(path, "rewards"))
+        {
+            self.dirty |= self.tracker.sync_manual_rewards(manual);
         }
         let before_zone = self.tracker.zone.clone();
         let page = self.tracker.page;

@@ -13,7 +13,10 @@ use crate::{
         Detour, Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry, SessionProgress,
         Unresolved,
     },
-    reward_log::{BEIRA_EFFECT, Observations},
+    reward_catalog,
+    reward_log::{
+        BEIRA_EFFECT, ClaimSource, Confirmation as RewardConfirmation, ManualRewards, Observations,
+    },
     town_errands::{Confirmation, Errand, Visit},
 };
 
@@ -56,6 +59,7 @@ pub struct ObjectiveRules {
     #[serde(default)]
     town_errand: bool,
     town_contact: Option<String>,
+    reward_id: Option<String>,
     #[serde(default)]
     optional: bool,
 }
@@ -172,6 +176,7 @@ impl Page {
 
 #[derive(Deserialize)]
 struct RouteFile {
+    reward_catalog: Option<u32>,
     family: Option<String>,
     edition: Option<String>,
     version: String,
@@ -241,6 +246,19 @@ impl Guide {
     fn parse(source: &str) -> io::Result<Self> {
         let source = source.trim_start_matches('\u{feff}');
         let route: RouteFile = serde_json::from_str(source)?;
+        let catalog_linked = route
+            .pages
+            .iter()
+            .flat_map(Page::objectives)
+            .any(|step| step.rules().is_some_and(|rules| rules.reward_id.is_some()));
+        if route
+            .reward_catalog
+            .map_or(catalog_linked, |version| version != reward_catalog::VERSION)
+        {
+            return Err(io::Error::other(
+                "Missing or unsupported campaign reward catalog version",
+            ));
+        }
         if route.version.trim().is_empty() || route.pages.is_empty() {
             return Err(io::Error::other(
                 "Route requires a version and at least one page",
@@ -393,6 +411,16 @@ impl Guide {
                 }
             }
             for rules in page.objectives().filter_map(Step::rules) {
+                if let Some(id) = &rules.reward_id
+                    && (reward_catalog::by_id(id).is_none()
+                        || rules.enter.is_some()
+                        || rules.town_errand)
+                {
+                    return Err(io::Error::other(format!(
+                        "Reward {id} on {} needs a catalog ID and a separate claim step",
+                        page.title
+                    )));
+                }
                 if rules.town_errand && rules.enter.is_some() {
                     return Err(io::Error::other(format!(
                         "Town errand {} needs a manual check",
@@ -526,6 +554,7 @@ pub struct Tracker {
     transition_ready: bool,
     completed: BTreeMap<String, BTreeSet<String>>,
     observed_rewards: Observations,
+    manual_rewards: ManualRewards,
     reward_session: RewardSession,
     sessions: BTreeMap<String, SessionProgress>,
     starts: BTreeMap<String, Start>,
@@ -578,6 +607,7 @@ impl Tracker {
             transition_ready: false,
             completed: state.completed,
             observed_rewards: progress.observed_rewards,
+            manual_rewards: ManualRewards::default(),
             reward_session: RewardSession::default(),
             sessions: state.sessions,
             starts: state.starts,
@@ -693,13 +723,13 @@ impl Tracker {
                 } if !update.replay
                     && !self.live_only
                     && !self.reward_session.has_character()
-                    && self
-                        .zone
-                        .as_deref()
-                        .is_none_or(|area| !area.starts_with("C_")) =>
+                    && self.route_profile().is_empty()
+                    && self.linked_character.is_empty() =>
                 {
                     // Keep the existing guide behavior before the client identifies the character.
-                    changed |= self.complete_beira();
+                    changed |= self
+                        .observed_rewards
+                        .record("", BEIRA_EFFECT, self.zone.as_deref());
                 }
                 Event::Reward {
                     character,
@@ -713,7 +743,9 @@ impl Tracker {
                                 .is_none_or(|recipient| recipient.eq_ignore_ascii_case(name))
                         })
                         .map(str::to_owned)
-                        && self.beira_observed(BEIRA_OBJECTIVE)
+                        && self
+                            .reward_confirmation(BEIRA_OBJECTIVE)
+                            .is_some_and(|claim| claim.source == ClaimSource::Log)
                     {
                         changed |= self.remember_confirmed(&name, BEIRA_OBJECTIVE);
                     }
@@ -761,22 +793,6 @@ impl Tracker {
 
     pub fn merge_reward_history(&mut self, history: Observations) -> bool {
         self.observed_rewards.merge(history)
-    }
-
-    fn complete_beira(&mut self) -> bool {
-        if !self.guide.objective_ids.contains_key(BEIRA_OBJECTIVE) {
-            return false;
-        }
-        let profile = self.profile_for_objective(BEIRA_OBJECTIVE).to_owned();
-        let inserted = self
-            .completed
-            .entry(profile)
-            .or_default()
-            .insert(BEIRA_OBJECTIVE.to_owned());
-        if inserted && let Some(name) = self.session_character().map(str::to_owned) {
-            self.remember_confirmed(&name, BEIRA_OBJECTIVE);
-        }
-        inserted
     }
 
     pub fn on_zone(&mut self, zone: Option<String>) -> bool {
@@ -1185,15 +1201,37 @@ impl Tracker {
     }
 
     fn step_visible(&self, step: &Step) -> bool {
-        step.rules()
-            .is_none_or(|rules| rules.visible(&|id| self.completed_key(id)))
+        step.rules().is_none_or(|rules| {
+            rules.visible(&|id| self.completed_key(id))
+                || (rules.reward_id.is_some() && self.completed_key(step.id()))
+        })
     }
+    pub fn sync_manual_rewards(&mut self, manual: ManualRewards) -> bool {
+        if manual == self.manual_rewards {
+            return false;
+        }
+        self.manual_rewards = manual;
+        true
+    }
+
+    pub fn reward_at(&self, index: usize) -> Option<(&str, &str, bool)> {
+        let step = self.guide.pages[self.page].objective(index)?;
+        let reward = step.rules()?.reward_id.as_deref()?;
+        if self.atlas() || !self.step_visible(step) {
+            return None;
+        }
+        let profile = self.profile_for_objective(step.id());
+        let character = self.session_character().unwrap_or(profile);
+        (!character.is_empty()).then(|| (character, reward, self.completed_key(step.id())))
+    }
+
+    fn reward_id(&self, key: &str) -> Option<&str> {
+        self.guide.objective(key)?.rules()?.reward_id.as_deref()
+    }
+
     fn profile_for_objective(&self, key: &str) -> &str {
         let profile = self.route_profile();
-        if profile.is_empty()
-            && self.guide.objective_ids.contains_key(BEIRA_OBJECTIVE)
-            && key == BEIRA_OBJECTIVE
-        {
+        if profile.is_empty() && self.reward_id(key).is_some() {
             &self.linked_character
         } else {
             profile
@@ -1201,22 +1239,26 @@ impl Tracker {
     }
 
     fn completed_key(&self, key: &str) -> bool {
-        self.beira_observed(key)
-            || self
-                .completed
-                .get(self.profile_for_objective(key))
-                .is_some_and(|checked| checked.contains(key))
+        if self.reward_id(key).is_some() {
+            return self.reward_confirmation(key).is_some();
+        }
+        self.legacy_checked(key)
     }
 
-    fn beira_observed(&self, key: &str) -> bool {
-        key == BEIRA_OBJECTIVE
-            && self.guide.objective_ids.contains_key(BEIRA_OBJECTIVE)
-            && self
-                .observed_rewards
-                .get(self.profile_for_objective(key))
-                .is_some_and(|character| character.claimed.contains("beira"))
+    fn legacy_checked(&self, key: &str) -> bool {
+        self.completed
+            .get(self.profile_for_objective(key))
+            .is_some_and(|checked| checked.contains(key))
     }
 
+    fn reward_confirmation(&self, key: &str) -> Option<RewardConfirmation<'_>> {
+        self.manual_rewards.confirmation(
+            &self.observed_rewards,
+            self.profile_for_objective(key),
+            self.reward_id(key)?,
+            self.legacy_checked(key),
+        )
+    }
     pub fn objectives(&self) -> impl Iterator<Item = VisibleObjective<'_>> {
         let page = &self.guide.pages[self.page];
         page.objectives()
@@ -1316,10 +1358,38 @@ impl Tracker {
             .find(|objective| objective.index == index)?;
         let page = &self.guide.pages[self.page];
         let step = page.objective(index)?;
-        if self.beira_observed(step.id()) {
-            return Some(
-                "The game log confirmed the +10% Cold Resistance grant for this character.".into(),
-            );
+        if let Some(reward) = step
+            .rules()
+            .and_then(|rules| rules.reward_id.as_deref())
+            .and_then(reward_catalog::by_id)
+        {
+            if let Some(confirmed) = self.reward_confirmation(step.id()) {
+                let source = match confirmed.source {
+                    ClaimSource::Log => "The game log confirmed this reward.",
+                    ClaimSource::Manual => "This reward was checked manually.",
+                };
+                if reward.choices.is_empty() {
+                    return Some(format!("{source} {}.", reward.effect));
+                }
+                let benefit = confirmed
+                    .benefit
+                    .and_then(|id| reward.choices.iter().find(|choice| choice.id == id))
+                    .map_or("Choice unknown", |choice| choice.title);
+                let label = if confirmed.manual_choice {
+                    "Recorded choice"
+                } else {
+                    "Choice"
+                };
+                return Some(format!(
+                    "{source} {label} · {benefit}. Open Permanent Rewards to review it."
+                ));
+            }
+            let path = if reward.effects.is_empty() && reward.choices.is_empty() {
+                "Confirm this reward by hand after claiming it in the game."
+            } else {
+                "A recognized grant can confirm this reward. Check it by hand if you have already claimed it."
+            };
+            return Some(format!("{path} {}.", reward.effect));
         }
         let rules = step.rules();
         let prerequisites = rules.map_or(&[][..], ObjectiveRules::prerequisites);
@@ -1380,7 +1450,10 @@ impl Tracker {
             return false;
         };
         let key = step.id().to_owned();
-        if self.beira_observed(&key) {
+        if self
+            .reward_confirmation(&key)
+            .is_some_and(|claim| claim.source == ClaimSource::Log)
+        {
             return false;
         }
         let checked = self.completed_key(&key);
@@ -2519,12 +2592,26 @@ mod tests {
         assert!(tracker.checked(0) && tracker.checked(1));
         tracker.set_linked_character("Different_Ranger");
         assert!(tracker.checked(0) && !tracker.checked(1));
-        assert!(tracker.apply_log(Update {
+        assert!(!tracker.apply_log(Update {
             replay: false,
             events: vec![Event::Reward {
                 character: None,
                 effect: crate::reward_log::BEIRA_EFFECT
             }],
+        }));
+        assert!(!tracker.checked(1));
+        assert!(tracker.apply_log(Update {
+            replay: false,
+            events: vec![
+                Event::Area(crate::client_log::Area {
+                    id: "G1_2".into(),
+                    level: 4,
+                }),
+                Event::Reward {
+                    character: Some("Different_Ranger".into()),
+                    effect: BEIRA_EFFECT,
+                },
+            ],
         }));
         assert!(tracker.checked(1));
     }
@@ -2551,6 +2638,49 @@ mod tests {
         assert_eq!(tracker.guide.pages[tracker.page].title, "Clearfell");
         assert!(tracker.checked(0));
         assert!(tracker.checked(1));
+        assert!(
+            tracker
+                .objective_explanation(1)
+                .unwrap()
+                .contains("game log confirmed")
+        );
+        assert!(tracker.detected_rewards().characters().next().is_none());
+    }
+
+    #[test]
+    fn bundled_acts_link_each_reward_and_validate_the_catalog_reference() {
+        let guide = Guide::load(None).expect("bundled guide");
+        let linked: BTreeSet<_> = guide
+            .pages
+            .iter()
+            .flat_map(Page::objectives)
+            .filter_map(|step| step.rules()?.reward_id.as_deref())
+            .collect();
+        let acts: BTreeSet<_> = reward_catalog::GROUPS[..4]
+            .iter()
+            .flat_map(|(_, group)| group.iter())
+            .map(|reward| reward.id)
+            .collect();
+        assert_eq!(linked, acts);
+
+        let mut route: Value = serde_json::from_str(DEFAULT_ROUTE).unwrap();
+        route["reward_catalog"] = json!(2);
+        assert!(
+            Guide::parse(&route.to_string())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("catalog version")
+        );
+        assert!(
+            Guide::parse(
+                &DEFAULT_ROUTE.replace("\"reward_id\": \"beira\"", "\"reward_id\": \"unknown\"")
+            )
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("needs a catalog ID")
+        );
     }
 
     #[test]

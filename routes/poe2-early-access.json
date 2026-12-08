@@ -66,7 +66,14 @@
           "town_errand": true,
           "town_contact": "Una"
         }
-      ]
+      ],
+      "reward": {
+        "id": "ogham-farmlands-optional-reward",
+        "text": "Give Una her lute to obtain the passive-point book.",
+        "after": "unas-lute",
+        "town_errand": true,
+        "town_contact": "Una"
+      }
     },
     {
       "id": "clearfell",
@@ -84,7 +91,8 @@
         {
           "id": "beira-cold-resistance",
           "optional": true,
-          "text": "Defeat Beira and use the Head of the Winter Wolf for +10% cold resistance."
+          "text": "Defeat Beira and use the Head of the Winter Wolf for +10% cold resistance.",
+          "reward_id": "beira"
         }
       ]
     },
@@ -251,7 +259,8 @@
       ],
       "reward": {
         "id": "hunting-grounds-optional-reward",
-        "text": "Defeat the Crowbell and use its Book of Specialisation."
+        "text": "Defeat the Crowbell and use its Book of Specialisation.",
+        "reward_id": "crowbell"
       }
     },
     {
@@ -274,7 +283,8 @@
       ],
       "reward": {
         "id": "freythorn-optional-reward",
-        "text": "Use the Gembloom Skull for +30 Spirit."
+        "text": "Use the Gembloom Skull for +30 Spirit.",
+        "reward_id": "gembloom"
       }
     },
     {
@@ -287,18 +297,21 @@
       "steps": [
         {
           "id": "unas-lute",
-          "text": "Follow the road to Una's home and take her lute. Give it to Una for a passive-point book."
+          "text": "Find Una's home and pick up her lute."
         },
         {
           "id": "enter-ogham-village",
           "text": "Follow the road into Ogham Village.",
           "enter": "ogham-village"
+        },
+        {
+          "id": "use-unas-book",
+          "text": "Use the passive-point book after giving Una her lute.",
+          "reward_id": "una-lute",
+          "optional": true,
+          "after": "ogham-farmlands-optional-reward"
         }
-      ],
-      "reward": {
-        "id": "ogham-farmlands-optional-reward",
-        "text": "Find Una's lute at her home and return it to her for a passive-point book."
-      }
+      ]
     },
     {
       "id": "ogham-village",
@@ -363,7 +376,8 @@
       ],
       "reward": {
         "id": "ogham-manor-optional-reward",
-        "text": "Find Candlemass in the manor and use its essence for +20 maximum life."
+        "text": "Find Candlemass in the manor and use its essence for +20 maximum life.",
+        "reward_id": "candlemass"
       }
     },
     {
@@ -426,7 +440,7 @@
       ],
       "reward": {
         "id": "hand-in-final-letter",
-        "text": "Give the Final Letter to Shambrin and claim the passive-point book.",
+        "text": "Give the Final Letter to Shambrin to obtain the passive-point book.",
         "after": "deshar-final-letter",
         "town_errand": true,
         "town_contact": "Shambrin"
@@ -580,11 +594,18 @@
           "id": "find-lost-city",
           "text": "The Lost City exit is at the far end of Keth.",
           "enter": "lost-city"
+        },
+        {
+          "id": "keth-optional-reward",
+          "text": "Defeat Kabala for the book. Also look for the clan relic.",
+          "optional": true
         }
       ],
       "reward": {
-        "id": "keth-optional-reward",
-        "text": "Defeat Kabala for a passive-point book and look for the clan relic."
+        "id": "use-kabalas-book",
+        "text": "Use Kabala's Book of Specialisation.",
+        "reward_id": "kabala",
+        "after": "keth-optional-reward"
       }
     },
     {
@@ -639,6 +660,12 @@
           "id": "enter-titan-grotto",
           "text": "Activate the three Ancient Seals by the Titan heads, then enter the Titan Grotto.",
           "destination": "titan-grotto"
+        },
+        {
+          "id": "claim-ancient-vows",
+          "text": "Claim the Relic Altar bonus. Record your charm choice in Permanent Rewards.",
+          "reward_id": "ancient-vows",
+          "optional": true
         }
       ],
       "reward": {
@@ -678,6 +705,13 @@
           "id": "enter-path-of-mourning",
           "text": "Continue into the Path of Mourning.",
           "enter": "path-of-mourning"
+        },
+        {
+          "id": "use-shambrins-book",
+          "text": "Use Shambrin's passive-point book after turning in the letter.",
+          "reward_id": "final-letter",
+          "optional": true,
+          "after": "hand-in-final-letter"
         }
       ],
       "reward": {
@@ -721,7 +755,8 @@
       ],
       "reward": {
         "id": "spires-of-deshar-optional-reward",
-        "text": "Activate the Sisters of Garukhan shrine for +10% lightning resistance."
+        "text": "Activate the Sisters of Garukhan shrine for +10% lightning resistance.",
+        "reward_id": "garukhan"
       }
     },
     {
@@ -806,6 +841,13 @@
         {
           "id": "depart-for-kingsmarch",
           "text": "After defeating Doryani, finish the town dialogue and travel to Kingsmarch."
+        },
+        {
+          "id": "claim-servis-draught",
+          "text": "After giving Servi the venom, select and claim a permanent draught.",
+          "reward_id": "venom-draught",
+          "optional": true,
+          "after": "hand-in-corpse-snake-venom"
         }
       ]
     },
@@ -840,8 +882,9 @@
         }
       ],
       "reward": {
-        "id": "jungle-ruins-optional-reward",
-        "text": "Defeat Mighty Silverfist for a passive-point book."
+        "id": "use-silverfists-book",
+        "text": "Use the passive-point book dropped by Mighty Silverfist.",
+        "reward_id": "silverfist"
       }
     },
     {
@@ -925,7 +968,8 @@
       ],
       "reward": {
         "id": "jiquanis-machinarium-optional-reward",
-        "text": "Defeat optional boss Blackjaw and use the Flame Core for +10% fire resistance."
+        "text": "Defeat optional boss Blackjaw and use the Flame Core for +10% fire resistance.",
+        "reward_id": "blackjaw"
       }
     },
     {
@@ -987,7 +1031,8 @@
       "steps": [
         {
           "id": "ignagduks-spirit",
-          "text": "Defeat Ignagduk and use her skull for +30 Spirit."
+          "text": "Defeat Ignagduk and use her skull for +30 Spirit.",
+          "reward_id": "gemrot"
         },
         {
           "id": "report-to-servi",
@@ -1092,7 +1137,8 @@
       "steps": [
         {
           "id": "sacrifice-heart",
-          "text": "Place the Sacrificial Heart on the blood altar, then use the dagger to claim the passive points."
+          "text": "Place the Sacrificial Heart on the blood altar, then use the dagger to claim the passive points.",
+          "reward_id": "sacrificial-heart"
         },
         {
           "id": "enter-black-chambers",
@@ -1207,11 +1253,18 @@
           "id": "enter-volcanic-warrens",
           "text": "Continue into the Volcanic Warrens.",
           "enter": "volcanic-warrens"
+        },
+        {
+          "id": "isle-of-kin-optional-reward",
+          "text": "Look for the Blind Beast at the Primal Arena.",
+          "optional": true
         }
       ],
       "reward": {
-        "id": "isle-of-kin-optional-reward",
-        "text": "Optional: look for the Blind Beast at the Primal Arena."
+        "id": "use-sulphite-potion",
+        "text": "Use the Sulphite Potion for its lightning resistance.",
+        "reward_id": "sulphite",
+        "after": "isle-of-kin-optional-reward"
       },
       "review_notice": "Recheck the Blind Beast reward on the live client."
     },
@@ -1272,6 +1325,13 @@
         {
           "id": "finish-dark-mists",
           "text": "Use the spikes at the totems by Freya, defeat Omniphobia, and turn in Dark Mists to Tujen."
+        },
+        {
+          "id": "use-mist-shrouded-tome",
+          "text": "Use the Mist-shrouded Tome for its passive points.",
+          "reward_id": "mist-tome",
+          "after": "finish-dark-mists",
+          "optional": true
         }
       ]
     },
@@ -1335,8 +1395,9 @@
         },
         {
           "id": "pay-respects",
-          "text": "Pay respects in Silent Hall for the mana bonus, then enter Halls of the Dead.",
-          "destination": "halls-of-the-dead"
+          "text": "Pay respects in Silent Hall to gain the mana bonus.",
+          "destination": "halls-of-the-dead",
+          "reward_id": "navali-rest"
         }
       ]
     },
@@ -1350,14 +1411,32 @@
       "steps": [
         {
           "id": "halls-of-the-dead-trials",
-          "text": "Complete the three trials for tattoo choices. Defeat Yama for the Silver Coin."
+          "text": "Complete the trials and defeat Yama for the Silver Coin."
         },
         {
           "id": "enter-trial-of-ancestors",
           "text": "Use the coin to reach the Trial of the Ancestors.",
           "destination": "trial-of-the-ancestors"
+        },
+        {
+          "id": "claim-tawhoa-tattoo",
+          "text": "Optional: claim a Tawhoa tattoo.",
+          "reward_id": "tawhoa",
+          "optional": true
+        },
+        {
+          "id": "claim-tasalio-tattoo",
+          "text": "Optional: claim a Tasalio tattoo.",
+          "reward_id": "tasalio",
+          "optional": true
         }
-      ]
+      ],
+      "reward": {
+        "id": "claim-ngamahu-tattoo",
+        "text": "Optional: claim a Ngamahu tattoo.",
+        "reward_id": "ngamahu",
+        "optional": true
+      }
     },
     {
       "id": "trial-of-the-ancestors",
@@ -1370,7 +1449,8 @@
       "steps": [
         {
           "id": "tattoo-of-hinekora",
-          "text": "Give the Silver Coin to Navali for the Tattoo of Hinekora and use it for passive points."
+          "text": "Give the Silver Coin to Navali for the Tattoo of Hinekora and use it for passive points.",
+          "reward_id": "hinekora-tattoo"
         }
       ]
     },
@@ -1384,7 +1464,8 @@
       "steps": [
         {
           "id": "goddess-of-justice-flask",
-          "text": "Choose a flask recovery bonus at the Goddess of Justice in the chapel."
+          "text": "Choose a flask recovery bonus at the Goddess of Justice in the chapel.",
+          "reward_id": "justice"
         },
         {
           "id": "enter-solitary-confinement",
@@ -1533,5 +1614,6 @@
         }
       ]
     }
-  ]
+  ],
+  "reward_catalog": 1
 }

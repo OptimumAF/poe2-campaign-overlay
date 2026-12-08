@@ -32,3 +32,5 @@ Client.txt
 reward-history-cache.json
 town-searches*.json
 town-searches*.lock
+reward-claims*.json
+reward-claims*.lock
