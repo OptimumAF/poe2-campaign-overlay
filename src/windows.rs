@@ -39,13 +39,15 @@ use crate::{
     build::Link,
     build_screen::{self, Bounds, Equipped, Hint, Panel, Scan},
     campaign_edition::{Selection as CampaignSelection, paired_file},
-    client_log::{Area, ClientLog, Event, Update, reward_history},
+    client_log::{
+        Area, ClientLog, Event, Update,
+        history::{HistoryStatus, RewardHistory},
+    },
     guide::{Resume, Tracker},
     log_setup::{self, Status, StatusWindow, TrackingStatus},
     passive::PassivePath,
     preferences::{BracketKeys, Preferences},
     quest_choices::{self, QuestPlans, Reminder},
-    reward_log::Observations,
     rewards, rewards_window, show_rewards_error, storage,
     tool_hub::{self, Pin},
 };
@@ -159,7 +161,8 @@ struct Overlay {
     last_detected_zone: Option<Area>,
     reminders: Vec<Reminder>,
     next_log_detection: Instant,
-    reward_history: Option<Receiver<io::Result<Observations>>>,
+    reward_history: Option<RewardHistory>,
+    history_status: Option<HistoryStatus>,
     reward_selection: Option<rewards::Selection>,
     state_path: Option<PathBuf>,
     preview: bool,
@@ -320,8 +323,11 @@ pub fn run(
                 .map(|selection| selection.character.clone())
         });
     tracker.select_profile(profile.clone());
-    let reward_history = (!preview && !tracker.live_log() && log.path.is_file())
-        .then(|| read_reward_history(log.path.clone()));
+    let (reward_history, history_status) = start_reward_history(
+        &log.path,
+        state_path.as_deref(),
+        preview || tracker.live_log(),
+    );
     OVERLAY.with(|state| {
         state.replace(Some(Overlay {
             tracker,
@@ -339,6 +345,7 @@ pub fn run(
             reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history,
+            history_status,
             reward_selection,
             state_path,
             preview,
@@ -535,12 +542,19 @@ fn preview_position(reference: HWND) -> (i32, i32) {
     }
 }
 
-fn read_reward_history(path: PathBuf) -> Receiver<io::Result<Observations>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(reward_history(&path));
-    });
-    receiver
+fn start_reward_history(
+    path: &std::path::Path,
+    state_path: Option<&std::path::Path>,
+    disabled: bool,
+) -> (Option<RewardHistory>, Option<HistoryStatus>) {
+    if disabled || path.as_os_str().is_empty() {
+        return (None, None);
+    }
+    let cache = state_path.map(|path| path.with_file_name("reward-history-cache.json"));
+    match RewardHistory::start(path.to_owned(), cache) {
+        Ok(history) => (Some(history), Some(HistoryStatus::Checking)),
+        Err(_) => (None, Some(HistoryStatus::Unavailable)),
+    }
 }
 
 fn readiness_message(message: &MSG) -> bool {
@@ -1134,6 +1148,7 @@ impl Overlay {
             character_level: self.tracker.logged_level(),
             following: (!self.tracker.atlas()).then_some(self.tracker.follow),
             objectives_locked: Some(self.tracker.tasks_locked),
+            reward_history: self.history_status,
         }
     }
 
@@ -1288,16 +1303,12 @@ impl Overlay {
                 Err(_) => self.readable = false,
             }
         }
-        if let Some(receiver) = &self.reward_history {
-            match receiver.try_recv() {
-                Ok(result) => {
-                    self.reward_history = None;
-                    if let Ok(history) = result {
-                        completed |= self.tracker.merge_reward_history(history);
-                    }
+        if let Some(history) = &self.reward_history {
+            for update in history.updates() {
+                self.history_status = Some(update.status);
+                if let Some(receipts) = update.receipts {
+                    completed |= self.tracker.merge_reward_history(receipts);
                 }
-                Err(TryRecvError::Disconnected) => self.reward_history = None,
-                Err(TryRecvError::Empty) => {}
             }
         }
         let profile_changed =
@@ -1362,7 +1373,12 @@ impl Overlay {
     }
 
     fn set_log(&mut self, path: PathBuf) {
-        self.reward_history = (!self.tracker.live_log()).then(|| read_reward_history(path.clone()));
+        self.reward_history = None;
+        (self.reward_history, self.history_status) = start_reward_history(
+            &path,
+            self.state_path.as_deref(),
+            self.preview || self.tracker.live_log(),
+        );
         let log = ClientLog::new(path);
         self.log = if self.tracker.live_log() {
             log.live_only()
@@ -2989,6 +3005,7 @@ mod tests {
             reminders: Vec::new(),
             next_log_detection: Instant::now(),
             reward_history: None,
+            history_status: None,
             reward_selection: None,
             state_path: None,
             preview: false,
@@ -3009,6 +3026,28 @@ mod tests {
             dirty: true,
         };
         let mut surface = Surface::new()?;
+        // Hold the catch-up notice open while the normal HUD reads and draws a fresh objective.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("overlay-startup-{stamp}.log"));
+        let noise = "2026/12/05 19:31:04 123 567 [INFO Client 42] Fixture noise\n";
+        let zone =
+            "2026/12/05 19:31:05 123 567 [DEBUG Client 42] Generating level 4 area \"G1_2\"\n";
+        std::fs::write(&path, noise.repeat(5_000) + zone)?;
+        app.history_status = Some(HistoryStatus::Checking);
+        app.log = ClientLog::new(path.clone());
+        app.poll_log(null_mut());
+        std::fs::remove_file(&path)?;
+        app.draw(&surface);
+        assert_eq!(app.history_status, Some(HistoryStatus::Checking));
+        assert_eq!(app.tracker.zone.as_deref(), Some("G1_2"));
+        assert!(!app.rows.is_empty());
+        app.tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        app.history_status = None;
+        app.log = ClientLog::new(PathBuf::new());
+        app.last_detected_zone = None;
         for index in 0..app.tracker.guide.pages.len() {
             app.tracker.page = index;
             app.draw(&surface);

@@ -44,6 +44,7 @@ use crate::{
         Config as EditionConfig, Edition, Selection as EditionSelection, Start, is_full_release,
         paired_file,
     },
+    client_log::history::HistoryStatus,
     guide::{Guide, Tracker},
     guide_progress::Progress,
     item_clipboard::Clipboard as ItemClipboard,
@@ -258,6 +259,7 @@ struct Dialog {
     reward_fields: [HWND; 3],
     settings_fields: [HWND; 6],
     tracking_fields: [HWND; 7],
+    reward_history: Option<HistoryStatus>,
     build_fields: [HWND; 10],
     progress_report: HWND,
     edition: EditionControls,
@@ -1319,6 +1321,7 @@ impl Dialog {
                 resume_following,
                 click_through,
             ],
+            reward_history: None,
             build_fields: [
                 source,
                 browse,
@@ -1474,7 +1477,7 @@ impl Dialog {
             dialog.craft.read(path.as_deref());
         }
         dialog.update_tracking(None);
-        if dialog.page == Section::Overlay {
+        if matches!(dialog.page, Section::Overlay | Section::Rewards) {
             dialog.request_tracking();
         } else if dialog.page == Section::Choices {
             dialog.reload_quest_choices();
@@ -1515,6 +1518,7 @@ impl Dialog {
         }
         if page == Section::Rewards {
             self.update_observed();
+            self.request_tracking();
         } else if page == Section::Overlay {
             self.reload_appearance();
             self.request_tracking();
@@ -1547,6 +1551,8 @@ impl Dialog {
         if self.preview || overlay.is_null() {
             if self.page == Section::Review {
                 self.review.update_tracking(None);
+            } else if self.page == Section::Rewards {
+                self.update_reward_history(None);
             } else {
                 self.update_tracking(None);
             }
@@ -1555,14 +1561,36 @@ impl Dialog {
         }
     }
 
+    fn update_reward_history(&mut self, status: Option<HistoryStatus>) {
+        if self.reward_history != status {
+            self.reward_history = status;
+            self.refresh_status(None);
+        }
+    }
+
     fn update_tracking(&self, tracking: Option<&TrackingStatus>) {
-        let message = match tracking.map(|tracking| tracking.state) {
-            Some(Status::Attached) => "Reading the PoE 2 log",
-            Some(Status::Waiting) => "Waiting for PoE 2 · log readable",
-            Some(Status::Missing) => "Game log not found",
-            Some(Status::Unreadable) => "Game log could not be read",
-            None if self.preview => "Preview mode",
-            None => "Campaign Overlay is not running",
+        let message = match (
+            tracking.map(|tracking| tracking.state),
+            tracking.and_then(|tracking| tracking.reward_history),
+        ) {
+            (Some(Status::Waiting), Some(HistoryStatus::Checking)) => {
+                "Waiting for PoE 2 · checking rewards"
+            }
+            (Some(Status::Attached), Some(HistoryStatus::Checking)) => {
+                "Reading log · checking rewards"
+            }
+            (Some(Status::Waiting), Some(HistoryStatus::Unavailable)) => {
+                "Waiting for PoE 2 · reward history unavailable"
+            }
+            (Some(Status::Attached), Some(HistoryStatus::Unavailable)) => {
+                "Reading log · reward history unavailable"
+            }
+            (Some(Status::Attached), _) => "Reading the PoE 2 log",
+            (Some(Status::Waiting), _) => "Waiting for PoE 2 · log readable",
+            (Some(Status::Missing), _) => "Game log not found",
+            (Some(Status::Unreadable), _) => "Game log could not be read",
+            (None, _) if self.preview => "Preview mode",
+            (None, _) => "Campaign Overlay is not running",
         };
         let watched = tracking
             .and_then(|tracking| tracking.log.as_deref())
@@ -3225,8 +3253,12 @@ impl Dialog {
         } else if self.preview {
             "Preview only • Checks are discarded when you close this window.".to_owned()
         } else {
-            "Recognized rewards are checked from the game log. You can check the rest by hand."
-                .to_owned()
+            match self.reward_history {
+                Some(HistoryStatus::Checking) => "Checking older log entries. More rewards may be confirmed shortly.",
+                Some(HistoryStatus::Unavailable) => "Could not check reward history. Verify the game log in Overlay Settings or check rewards by hand.",
+                _ => "Recognized rewards are checked from the game log. You can check the rest by hand.",
+            }
+            .to_owned()
         };
         if self.page.has_tool_context() {
             label(self.status, &format!("{text}\r\n{}", self.tool_context));
@@ -3297,7 +3329,10 @@ unsafe extern "system" fn window_proc(
                     && let Some(dialog) = slot.as_mut()
                 {
                     match dialog.page {
-                        Section::Rewards => dialog.update_observed(),
+                        Section::Rewards => {
+                            dialog.update_observed();
+                            dialog.request_tracking();
+                        }
                         Section::Overlay => {
                             dialog.reload_appearance();
                             dialog.update_observed();
@@ -3416,6 +3451,8 @@ unsafe extern "system" fn window_proc(
                         };
                         if dialog.page == Section::Overlay {
                             dialog.update_tracking(Some(&tracking));
+                        } else if dialog.page == Section::Rewards {
+                            dialog.update_reward_history(tracking.reward_history);
                         } else if dialog.page == Section::Review {
                             dialog.review.update_tracking(Some(tracking));
                             if window_text(dialog.status) != dialog.review.status() {
@@ -3846,10 +3883,15 @@ mod tests {
                         character_level: Some(24),
                         following: Some(false),
                         objectives_locked: Some(true),
+                        reward_history: Some(HistoryStatus::Checking),
                     }));
                     assert_eq!(
                         window_text(window.item(TRACKING_LOG)),
                         r"W:\Fixture Steam\logs\Client.txt"
+                    );
+                    assert_eq!(
+                        window_text(dialog.tracking_fields[0]),
+                        "Waiting for PoE 2 · checking rewards"
                     );
                     assert_eq!(window_text(dialog.tracking_fields[2]), "The Grelwood");
                     assert_eq!(window_text(dialog.tracking_fields[3]), "Test_Monk");
@@ -3863,6 +3905,19 @@ mod tests {
                     );
                 });
                 window.click(REWARDS_NAV);
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    dialog.update_reward_history(Some(HistoryStatus::Checking));
+                    assert!(
+                        window_text(dialog.status)
+                            .contains("More rewards may be confirmed shortly")
+                    );
+                    dialog.update_reward_history(Some(HistoryStatus::Unavailable));
+                    assert!(window_text(dialog.status).contains("Verify the game log"));
+                    dialog.update_reward_history(Some(HistoryStatus::Current));
+                    assert!(window_text(dialog.status).contains("check the rest by hand"));
+                });
                 assert_eq!(window_text(window.item(CHARACTER)), "Test_Monk");
                 assert!(!window.checked(0));
                 assert!(window.checked(1));
@@ -4489,6 +4544,7 @@ mod tests {
                     character_level: Some(24),
                     following: Some(true),
                     objectives_locked: Some(true),
+                    reward_history: None,
                 };
                 DIALOG.with(|slot| {
                     slot.borrow_mut()

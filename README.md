@@ -46,7 +46,7 @@ The app runs on Windows 10 22H2 or Windows 11 with x64 compatibility. Players ca
 
 Close the overlay before updating and choose the same folder. Setup reads existing settings and progress beside the executable. Uninstall removes the application and its Start menu entries while leaving player saves in the install folder.
 
-The overlay reads the English game log for zones, character identity when available, and recognized reward grants. It saves progress locally and has no telemetry or game account login. Optional build screen scans are requested manually and keep screen pixels in memory. Item Tools can read a copied item on request. Use synthetic logs, names, and build examples when filing issues. [Build Planner format](https://www.pathofexile.com/developer/docs)
+The overlay reads the English game log for zones, character identity when available, and recognized reward grants. It saves progress locally and has no telemetry or game account login. For profiles that backfill older rewards, a local cache stores the log position, character and zone context, and recognized reward IDs. The cache contains no chat or log copies. Optional build screen scans are requested manually and keep screen pixels in memory. Item Tools can read a copied item on request. Use synthetic logs, names, and build examples when filing issues. [Build Planner format](https://www.pathofexile.com/developer/docs)
 
 ## Windows signing
 
@@ -58,4 +58,4 @@ This is an independent community project. Path of Exile 2 gameplay imagery belon
 
 [Contribution guide](CONTRIBUTING.md) · [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
 
-The bundled route lives in `routes/poe2-early-access.json`. On Windows, run `cargo test --locked` with the pinned Rust toolchain. Maintainers can build the installer and portable ZIP locally with [the Windows packaging script](packaging/Build-Release.ps1).
+The bundled route lives in `routes/poe2-early-access.json`. On Windows, run `cargo test --locked` with the pinned Rust toolchain. See the [Windows log performance checks](docs/client-log-performance.md) for the reproducible startup and log catch-up measurements. Maintainers can build the installer and portable ZIP locally with [the Windows packaging script](packaging/Build-Release.ps1).

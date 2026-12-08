@@ -185,6 +185,8 @@ pub struct TrackingStatus {
     pub character_level: Option<u8>,
     pub following: Option<bool>,
     pub objectives_locked: Option<bool>,
+    #[serde(default)]
+    pub reward_history: Option<crate::client_log::history::HistoryStatus>,
 }
 
 impl TrackingStatus {

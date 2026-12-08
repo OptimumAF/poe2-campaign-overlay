@@ -1,10 +1,13 @@
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use crate::reward_log::{self, Observations};
+
+#[cfg(windows)]
+pub(crate) mod history;
 
 const WINDOW_BYTES: u64 = 128 * 1024;
 const ANCHOR_BYTES: u64 = 64;
@@ -120,7 +123,7 @@ pub(crate) fn character_name(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 pub struct RewardSession {
     area: Option<String>,
     character: Option<(String, String, u8)>,
@@ -166,7 +169,8 @@ impl RewardSession {
     }
 }
 
-pub fn reward_history(path: &Path) -> io::Result<Observations> {
+#[cfg(test)]
+fn reward_history(path: &std::path::Path) -> io::Result<Observations> {
     let file = File::open(path)?;
     let length = file.metadata()?.len();
     let mut reader = BufReader::new(file.take(length));
@@ -189,6 +193,8 @@ pub struct ClientLog {
     live_only: bool,
     offset: u64,
     has_polled: bool,
+    #[cfg(windows)]
+    file_id: Option<history::FileId>,
     anchor: Vec<u8>,
     pending: Vec<u8>,
     dropping_line: bool,
@@ -201,6 +207,8 @@ impl ClientLog {
             live_only: false,
             offset: 0,
             has_polled: false,
+            #[cfg(windows)]
+            file_id: None,
             anchor: Vec::new(),
             pending: Vec::new(),
             dropping_line: false,
@@ -216,20 +224,36 @@ impl ClientLog {
         let mut file = File::open(&self.path)?;
         let size = file.metadata()?.len();
         let rotated = size < self.offset || !self.anchor_matches(&mut file)?;
-        let reset = rotated || size.saturating_sub(self.offset) > WINDOW_BYTES;
-        let skip_history = self.live_only && (!self.has_polled || reset);
+        #[cfg(windows)]
+        let file_id = history::FileId::read(&file).ok();
+        #[cfg(windows)]
+        let rotated = rotated
+            || self
+                .file_id
+                .zip(file_id)
+                .is_some_and(|(old, new)| old != new);
+        let replay = !self.has_polled || rotated;
+        let skip_history = self.live_only && replay;
         let start = if skip_history {
             size
-        } else if reset {
+        } else if replay {
             size.saturating_sub(WINDOW_BYTES)
         } else {
             self.offset
+        };
+        let starts_mid_line = if replay && !skip_history && start > 0 {
+            let mut previous = [0];
+            file.seek(SeekFrom::Start(start - 1))?;
+            file.read_exact(&mut previous)?;
+            previous[0] != b'\n'
+        } else {
+            false
         };
         file.seek(SeekFrom::Start(start))?;
 
         let mut incoming = Vec::new();
         file.by_ref()
-            .take(size - start)
+            .take((size - start).min(WINDOW_BYTES))
             .read_to_end(&mut incoming)?;
         let new_offset = start + incoming.len() as u64;
         let anchor_size = ANCHOR_BYTES.min(new_offset) as usize;
@@ -242,9 +266,13 @@ impl ClientLog {
         if skip_history {
             self.pending.clear();
             self.dropping_line = anchor.last().is_some_and(|&byte| byte != b'\n');
-        } else if reset {
+        } else if replay {
             self.pending.clear();
-            self.dropping_line = start > 0;
+            self.dropping_line = starts_mid_line;
+        }
+        #[cfg(windows)]
+        {
+            self.file_id = file_id;
         }
         self.offset = new_offset;
         self.anchor = anchor;
@@ -258,9 +286,8 @@ impl ClientLog {
             }
         }
         self.pending.extend(incoming);
-        let replay = !self.has_polled || reset;
         self.has_polled = true;
-        let mut events: Vec<_> = reset.then_some(Event::Login).into_iter().collect();
+        let mut events: Vec<_> = rotated.then_some(Event::Login).into_iter().collect();
         if let Some(end) = self.pending.iter().rposition(|&byte| byte == b'\n') {
             for line in self.pending[..end].split(|&byte| byte == b'\n') {
                 if let Some(found) = event(line) {
