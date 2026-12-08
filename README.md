@@ -28,7 +28,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | Build Guidance and Quest Choices | Connect a PoB2 build, add it to the in-game Build Planner or save a `.build` copy, and save quest choices per build. Optional beta screen guidance adds manual scans for supported skill and passive-tree screens. |
 | Character Review | Watch a character’s PoB2 save, see the current area level and save freshness, and get gear and support suggestions focused on **Low damage** or **Taking too much damage**. [Character Review](docs/character-review.md) |
 | Smart Rolling | Build a target from the offline starter catalog, exact custom entries, and minimum rolls. Preview a copied item or the Check banner and export a compatible stash or vendor search. Open it from Start or Settings. Manual Check and Roll shortcuts start disabled. [Smart Rolling](docs/craft-check.md) |
-| Inspect Item and Compare Gear | Inspect a copied item, hand it to another tool, or compare it with equipped gear on a specific weapon set. |
+| Inspect Item and Compare Gear | Inspect a copied item, check if it matches a wanted base, review salvage or disenchant options, or compare it with equipped gear. [Item decision](docs/item-decision.md) |
 | Waystone Check, Spirit Check, and Loot Filter Trace | Check Waystones and Tablets against saved thresholds, calculate Spirit headroom per weapon set, and trace which rules match in a local filter. |
 | Trade Search | Create search briefs, record comparable asks with their source and date, and keep SSF wanted-item checklists. |
 | Currency Converter | Convert currency stacks in both directions from saved manual quotes or a selected PoE 2 league’s completed exchange hour. [Currency Converter](docs/currency-converter.md) |

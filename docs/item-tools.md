@@ -4,6 +4,8 @@ Open **Item Tools** from the Start menu, the waiting screen, or the sidebar in S
 
 Select a result and choose **Add favorite** to keep it at the top. Choose **Remove favorite** to undo it. Recently opened tools appear after favorites. The overlay stores only these tool names in `item-tools.json` beside the executable.
 
+In **Inspect Item**, choose [Item decision](item-decision.md) for a wanted-base match, a possible upgrade, or the supported salvage and disenchant choices. Your saved goal can differ between Trade and Solo Self-Found.
+
 Use [Currency Converter](currency-converter.md) to work out stack values with a saved quote or a completed PoE 2 exchange hour. Its league selection is independent of the current character.
 
 On Compare Gear, Waystone Check, or Loot Filter Trace, **Inspect source** reopens an item already loaded by that tool. Compare opens its candidate, Waystone opens the primary Waystone or latest Tablet if you have only added Tablets, and Loot Filter Trace opens its last loaded item. The hub displays the character reported by the running overlay when available, or the selected checklist character, and the configured league profile. Tool inputs remain under your control.

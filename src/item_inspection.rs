@@ -168,7 +168,10 @@ impl ItemSnapshot {
             .ok_or(InspectionError::InvalidHeader)?;
         let rarity = rarity
             .strip_prefix("Rarity: ")
-            .filter(|value| matches!(*value, "Normal" | "Magic" | "Rare" | "Unique"))
+            .filter(|value| {
+                matches!(*value, "Normal" | "Magic" | "Rare" | "Unique")
+                    || (matches!(*value, "Currency" | "Gem") && uncut_gem(class, name).is_some())
+            })
             .ok_or(InspectionError::InvalidHeader)?;
         // English copies have either one identity line or a name followed by a
         // base. Reject concatenated copies instead of mixing their properties.
@@ -502,6 +505,17 @@ impl Requirements {
         }
         false
     }
+}
+
+pub fn uncut_gem(class: &str, name: &str) -> Option<&'static str> {
+    ["Uncut Skill Gem", "Uncut Spirit Gem", "Uncut Support Gem"]
+        .into_iter()
+        .find(|&gem| {
+            (class == gem
+                || class.strip_suffix('s') == Some(gem)
+                || matches!(class, "Quest Item" | "Quest Items"))
+                && name == gem
+        })
 }
 
 fn string_field(line: usize, value: &str) -> Field<String> {

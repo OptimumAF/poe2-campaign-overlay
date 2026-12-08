@@ -76,6 +76,9 @@ use filter_controls::FilterControls;
 #[path = "gear_controls.rs"]
 mod gear_controls;
 use gear_controls::CompareControls;
+#[path = "item_decision_controls.rs"]
+mod item_decision_controls;
+use item_decision_controls as decision;
 #[path = "hub_controls.rs"]
 mod hub_controls;
 use hub_controls::{CLEAR_PIN, HubControls, INSPECT_RESULT, OPEN_TOOL, PIN_RESULT, TOOL_DETAILS};
@@ -394,6 +397,7 @@ struct EditionControls {
 
 struct InspectControls {
     item: Inspection,
+    decision: decision::DecisionControls,
     paste: HWND,
     clear: HWND,
     craft: HWND,
@@ -404,7 +408,7 @@ struct InspectControls {
 }
 
 impl InspectControls {
-    fn new(window: HWND) -> io::Result<Self> {
+    fn new(window: HWND, decision_path: Option<PathBuf>) -> io::Result<Self> {
         let button = |id, title, bounds| {
             control(
                 window,
@@ -434,8 +438,9 @@ impl InspectControls {
             clear: button(INSPECT_CLEAR, "Clear", (361, 154, 82, 33))?,
             compare: button(INSPECT_COMPARE, "Compare this item", (476, 154, 166, 33))?,
             craft: button(INSPECT_CRAFT, "Use in Smart Rolling", (652, 154, 165, 33))?,
-            fields: pane(INSPECT_FIELDS, (222, 220, 286, 355))?,
-            source: pane(INSPECT_SOURCE, (523, 220, 294, 355))?,
+            decision: decision::DecisionControls::new(window, decision_path)?,
+            fields: pane(INSPECT_FIELDS, (222, 251, 286, 331))?,
+            source: pane(INSPECT_SOURCE, (523, 251, 294, 331))?,
             status: String::from(
                 "Copy an English item in PoE 2, then press Ctrl+V or Ctrl+Shift+I here.",
             ),
@@ -444,15 +449,14 @@ impl InspectControls {
         Ok(inspect)
     }
 
-    fn handles(&self) -> [HWND; 6] {
-        [
-            self.paste,
-            self.clear,
-            self.craft,
-            self.compare,
-            self.fields,
-            self.source,
-        ]
+    fn show(&self, visible: bool) {
+        for control in [self.paste, self.clear, self.craft, self.compare] {
+            set_visible(control, visible);
+        }
+        for control in [self.fields, self.source] {
+            set_visible(control, visible && !self.decision.opened);
+        }
+        self.decision.show(visible);
     }
 
     fn paste(&mut self, read: impl FnOnce() -> Option<String>) {
@@ -492,7 +496,12 @@ impl InspectControls {
         unsafe {
             EnableWindow(self.clear, i32::from(item.is_some()));
             EnableWindow(self.craft, i32::from(item.is_some()));
-            EnableWindow(self.compare, i32::from(item.is_some()));
+            EnableWindow(
+                self.compare,
+                i32::from(item.as_ref().is_some_and(|item| {
+                    crate::item_inspection::uncut_gem(&item.class.value, &item.name.value).is_none()
+                })),
+            );
         }
     }
 
@@ -1167,7 +1176,12 @@ impl Dialog {
             tool_tab(TOOL_SPIRIT_TAB, "Spirit check", 622)?,
             tool_tab(TOOL_TRADE_TAB, "Trade search", 722)?,
         ];
-        let inspect = InspectControls::new(window)?;
+        let inspect = InspectControls::new(
+            window,
+            prefs_path
+                .as_ref()
+                .map(|path| path.with_file_name("item-decisions.json")),
+        )?;
         let filter = FilterControls::new(window)?;
         let spirit = SpiritControls::new(window)?;
         let trade = TradeControls::new(
@@ -1658,6 +1672,11 @@ impl Dialog {
                     (QUEST_PICK, "Quest"),
                     (REWARD_PICK, "Reward choice"),
                     (CHOICE_REASON, "Reason for the choice"),
+                    (decision::REPORT, "Item decision and evidence"),
+                    (decision::MODE, "Trade or Solo Self-Found"),
+                    (decision::BASE, "Wanted base for the build or farm"),
+                    (decision::LEVEL, "Minimum wanted item level"),
+                    (decision::PRICE, "Manual trade price for the copied item"),
                     (hub_controls::FIND_TOOL, "Find an item tool"),
                     (hub_controls::TOOL_LIST, "Item tools"),
                     currency_controls::NAMES[0],
@@ -1787,6 +1806,9 @@ impl Dialog {
             dialog.review.enter();
             dialog.request_tracking();
         }
+        if dialog.page == Section::Inspect {
+            dialog.enter_item_decision();
+        }
         dialog.refresh(None);
         Ok(dialog)
     }
@@ -1820,6 +1842,9 @@ impl Dialog {
         }
         if page.has_tool_context() {
             self.update_tool_context();
+        }
+        if page == Section::Inspect {
+            self.enter_item_decision();
         }
         if matches!(
             page,
@@ -2205,7 +2230,40 @@ impl Dialog {
         }
     }
 
+    fn enter_item_decision(&mut self) {
+        let league = self
+            .prefs_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .and_then(|root| EditionConfig::load(root).ok())
+            .and_then(|config| config.active)
+            .map_or_else(String::new, |profile| profile.league);
+        let full = self.progress_path.as_deref().is_some_and(is_full_release);
+        if let Err(error) = self.inspect.decision.enter(&league, full) {
+            self.inspect.status = format!("Could not read saved wanted bases. {error}");
+        }
+        self.render_item_decision();
+    }
+
+    fn render_item_decision(&mut self) {
+        self.inspect.decision.render(
+            self.inspect.item.current(),
+            self.compare.equipped_baseline(),
+        );
+    }
+
     fn inspect_command(&mut self, id: u16, notification: u32) -> Option<()> {
+        if let Some(result) = self.inspect.decision.command(id, notification) {
+            match result {
+                Ok(message) if !message.is_empty() => self.inspect.status = message.into(),
+                Err(error) => self.inspect.status = error.to_string(),
+                _ => {}
+            }
+            self.render_item_decision();
+            self.refresh(None);
+            unsafe { InvalidateRect(self.window, null(), 0) };
+            return Some(());
+        }
         if notification != BN_CLICKED {
             return None;
         }
@@ -2218,6 +2276,10 @@ impl Dialog {
             INSPECT_CLEAR => self.inspect.clear(),
             INSPECT_COMPARE => {
                 let item = self.inspect.item.current()?;
+                if crate::item_inspection::uncut_gem(&item.class.value, &item.name.value).is_some()
+                {
+                    return None;
+                }
                 if matches!(item.kind, ItemKind::Waystone | ItemKind::Tablet) {
                     self.waystone.add_snapshot(item);
                     self.navigate(Section::Waystone);
@@ -2233,6 +2295,7 @@ impl Dialog {
             }
             _ => return None,
         }
+        self.render_item_decision();
         self.refresh(None);
         Some(())
     }
@@ -2665,7 +2728,7 @@ impl Dialog {
             ),
             Section::Inspect => (
                 "Inspect Item",
-                "Read a copied item once and keep its original text beside the result.",
+                "Review a copied item, check a wanted base and decide what to do with it.",
             ),
             Section::Compare => (
                 "Compare Gear",
@@ -2921,11 +2984,13 @@ impl Dialog {
                 Font::Body,
                 DT_WORDBREAK,
             );
+        } else if self.page == Section::Inspect && self.inspect.decision.opened {
+            self.inspect.decision.paint(dc);
         } else if self.page == Section::Inspect {
             for (title, x) in [("Parsed fields", 222), ("Copied text", 523)] {
                 draw_text(
                     dc,
-                    box_at(x, 194, x + 280, 216),
+                    box_at(x, 229, x + 280, 247),
                     title,
                     BODY,
                     14,
@@ -3250,6 +3315,9 @@ impl Dialog {
             INSPECT_CLEAR => ("Clear", false),
             INSPECT_COMPARE => (self.inspect.handoff_title(), false),
             INSPECT_CRAFT => ("Use in Smart Rolling", false),
+            decision::DECISION => ("Item decision", self.inspect.decision.opened),
+            decision::DETAILS => ("Copied details", !self.inspect.decision.opened),
+            decision::SAVE => ("Save wanted base", false),
             EDITION_PREVIEW => ("Preview selection", false),
             EDITION_SAVE => ("Save for next launch", false),
             EDITION_DISCARD => ("Discard queued change", false),
@@ -3336,6 +3404,7 @@ impl Dialog {
         ]
         .contains(&(item.CtlID as u16))
             || currency_controls::button_title(item.CtlID as u16).is_some()
+            || decision::button_title(item.CtlID as u16).is_some()
             || gear_controls::button_title(item.CtlID as u16).is_some()
             || waystone_controls::button_title(item.CtlID as u16).is_some()
             || filter_controls::button_title(item.CtlID as u16).is_some()
@@ -4016,9 +4085,7 @@ impl Dialog {
             set_visible(handle, self.page == Section::Edition && !gated);
         }
         self.craft.show(self.page == Section::Craft);
-        for handle in self.inspect.handles() {
-            set_visible(handle, self.page == Section::Inspect);
-        }
+        self.inspect.show(self.page == Section::Inspect);
         for handle in self.tool_tabs {
             set_visible(handle, self.page.has_tool_context());
         }
@@ -4449,6 +4516,7 @@ unsafe extern "system" fn window_proc(
                         i32::from(CRAFT_REVIEW),
                         i32::from(INSPECT_FIELDS),
                         i32::from(INSPECT_SOURCE),
+                        i32::from(decision::REPORT),
                         i32::from(TOOL_DETAILS),
                         i32::from(gear_controls::COMPARE_PANE),
                         i32::from(waystone_controls::REVIEW),
@@ -4847,6 +4915,8 @@ mod tests {
         fs::create_dir(&dir)?;
         let path = dir.join("rewards.json");
         for phase in [
+            "item-decision",
+            "item-decision-restart",
             "first",
             "restore",
             "confirm",
@@ -4891,6 +4961,8 @@ mod tests {
         fs::remove_file(path.with_file_name("town-searches.lock"))?;
         fs::remove_file(path.with_file_name("waystone-profiles.json"))?;
         fs::remove_file(path.with_file_name(tool_hub::FILE))?;
+        fs::remove_file(path.with_file_name("item-decisions.json"))?;
+        fs::remove_file(path.with_file_name("item-decisions.lock"))?;
         let trade_path = path.with_file_name(crate::trade_search::FILE);
         fs::remove_file(trade_path.with_extension("lock"))?;
         fs::remove_file(trade_path)?;
@@ -4966,6 +5038,79 @@ mod tests {
         let prefs = path.with_file_name("overlay-settings.json");
         let window = TestWindow(open_window()?);
         match phase {
+            "item-decision" | "item-decision-restart" => {
+                const CANDIDATE: &str = "Item Class: Bows\nRarity: Rare\nFixture Storm\nFixture Longbow\n--------\nPhysical Damage: 30-50\nAttacks per Second: 1.50\nQuality: +12%\n--------\nSockets: S S\n--------\nItem Level: 72";
+                const BASELINE: &str = "Item Class: Bows\nRarity: Normal\nFixture Equipped Bow\n--------\nPhysical Damage: 20-40\nAttacks per Second: 1.50\n--------\nItem Level: 60";
+                window.click(INSPECT_NAV);
+                window.click(TOOL_INSPECT_TAB);
+                window.click(decision::DECISION);
+                let report = || window_text(window.item(decision::REPORT));
+                assert!(report().contains("Copy an item in PoE 2"));
+                if phase == "item-decision" {
+                    window.select(decision::MODE, 1);
+                    label(window.item(decision::BASE), "Fixture Longbow");
+                    label(window.item(decision::LEVEL), "bad");
+                    window.click(decision::SAVE);
+                    DIALOG.with(|slot| {
+                        let slot = slot.borrow();
+                        let dialog = slot.as_ref().unwrap();
+                        assert!(
+                            window_text(dialog.status)
+                                .contains("Enter a positive whole item level")
+                        );
+                    });
+                    label(window.item(decision::LEVEL), "70");
+                    window.click(decision::SAVE);
+                } else {
+                    assert_eq!(window_text(window.item(decision::BASE)), "Fixture Longbow");
+                    assert_eq!(window_text(window.item(decision::LEVEL)), "70");
+                    assert_eq!(
+                        unsafe { SendMessageW(window.item(decision::MODE), CB_GETCURSEL, 0, 0) },
+                        1
+                    );
+                }
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .inspect
+                        .paste(|| Some(CANDIDATE.into()));
+                });
+                window.click(decision::DECISION);
+                assert!(report().contains("Keep · Matches your wanted base"));
+                assert!(report().contains("2 Artificer's Shards"));
+                window.click(INSPECT_COMPARE);
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .compare
+                        .paste(gear_controls::BASELINE, || Some(BASELINE.into()));
+                });
+                window.click(INSPECT_RESULT);
+                assert!(report().contains("physical weapon DPS rises from 45.00 to 60.00"));
+                assert!(report().contains("Fixture Equipped Bow"));
+                window.select(decision::MODE, 0);
+                assert!(report().contains("Trade price unknown"));
+                assert!(window_text(window.item(decision::BASE)).is_empty());
+                label(window.item(decision::PRICE), "4 Exalted Orbs");
+                assert!(report().contains("4 Exalted Orbs (player-entered for this copy)"));
+                window.click(decision::DETAILS);
+                assert!(window_text(window.item(INSPECT_SOURCE)).contains("Fixture Storm"));
+                DIALOG.with(|slot| {
+                    slot.borrow_mut().as_mut().unwrap().inspect.paste(|| {
+                        Some("Item Class: Uncut Spirit Gems\nRarity: Currency\nUncut Spirit Gem\n--------\nLevel: 8".into())
+                    });
+                });
+                window.click(decision::DECISION);
+                assert!(report().contains("engrave a persistent skill"));
+                assert_eq!(unsafe { IsWindowEnabled(window.item(INSPECT_COMPARE)) }, 0);
+                assert!(report().contains("Trade price unknown"));
+                assert!(window_text(window.item(decision::PRICE)).is_empty());
+                window.select(decision::MODE, 1);
+                window.click(INSPECT_CLEAR);
+                assert!(report().contains("Copy an item in PoE 2"));
+            }
             "first" => {
                 window.click(SETTINGS_NAV);
                 window.click(PIN);

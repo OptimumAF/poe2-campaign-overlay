@@ -323,6 +323,45 @@ fn swap_offhand<'a>(
     }
 }
 
+pub fn is_equipment(item: &ItemSnapshot) -> bool {
+    Item::new(item).gear != Gear::Unsupported
+}
+
+/// A short, same-class comparison using visible item properties. Skill
+/// damage, requirements and interacting modifiers still need Compare Gear.
+pub fn higher_displayed_stat(
+    candidate: &ItemSnapshot,
+    baseline: &ItemSnapshot,
+) -> Option<(&'static str, f64, f64)> {
+    if candidate.class.value != baseline.class.value
+        || candidate.unidentified.is_some()
+        || baseline.unidentified.is_some()
+    {
+        return None;
+    }
+    let before = Item::new(baseline);
+    let after = Item::new(candidate);
+    let physical_dps = |item: &Item<'_>| {
+        Some(item.damage("Physical Damage")? * item.property_number("Attacks per Second")?)
+    };
+    if before.gear.weapon()
+        && let (Some(old), Some(new)) = (physical_dps(&before), physical_dps(&after))
+        && new > old
+    {
+        return Some(("physical weapon DPS", old, new));
+    }
+    for property in ["Armour", "Evasion Rating", "Energy Shield", "Block Chance"] {
+        if let (Some(old), Some(new)) = (
+            before.property_number(property),
+            after.property_number(property),
+        ) && new > old
+        {
+            return Some((property, old, new));
+        }
+    }
+    None
+}
+
 pub fn valid_offhand(item: &ItemSnapshot) -> bool {
     Item::new(item).gear.fits(1)
 }

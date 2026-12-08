@@ -29,6 +29,8 @@ mod guide_update;
 mod guide_updates_http;
 #[cfg(windows)]
 mod item_clipboard;
+#[cfg(windows)]
+mod item_decision;
 mod item_inspection;
 mod landmarks;
 #[cfg(windows)]

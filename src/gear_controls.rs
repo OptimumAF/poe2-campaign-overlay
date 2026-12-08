@@ -414,6 +414,17 @@ impl CompareControls {
         }
     }
 
+    pub(super) fn equipped_baseline(
+        &self,
+    ) -> Option<(Arc<ItemSnapshot>, &'static str, &'static str)> {
+        let (set, _, slot) = self.selected_scope;
+        Some((
+            self.comparison.sets[set][0].baseline[slot].current()?,
+            gear_compare::SETS[set],
+            gear_compare::SLOTS[slot],
+        ))
+    }
+
     pub(super) fn pin_summary(&self) -> Option<String> {
         let (set, source, slot) = self.selected_scope;
         let baseline = self.comparison.sets[set][source].baseline[slot].current()?;
