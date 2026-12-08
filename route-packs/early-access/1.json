@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "family": "poe2",
+  "edition": "early_access",
+  "base_version": "0.5.5 route • Acts 1–4",
+  "revision": 1,
+  "summary": "Clarify the Riverbank pickup and the Act 1 town hand-ins.",
+  "coverage": "Corrections to three Act 1 objectives in PoE 2 Early Access 0.5.5. The bundled guide covers Acts 1–4.",
+  "objectives": [
+    {
+      "objective": "pick-up-weapon",
+      "text": "Pick up your weapon and socket the gem you find on the Riverbank."
+    },
+    {
+      "objective": "report-to-renly",
+      "text": "Return through Clearfell and tell Renly you defeated the Devourer."
+    },
+    {
+      "objective": "free-hooded-one",
+      "text": "After defeating Lachlann, give his ring to Una to free the Hooded One."
+    }
+  ],
+  "provisional": []
+}

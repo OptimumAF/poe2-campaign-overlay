@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     campaign_edition::{Config, Edition, is_full_release, paired_file},
-    guide::{Guide, Resume, Tracker},
+    guide::{Resume, Tracker},
     reward_cleanup, rewards,
     route_preferences::Profiles,
     storage,
@@ -40,6 +40,7 @@ pub struct Entry {
     pub area: String,
     pub title: String,
     pub zone: bool,
+    pub area_id: String,
     pub terms: String,
     pub detail: String,
 }
@@ -59,6 +60,8 @@ pub struct Current {
     pub act: u8,
     pub area: String,
     pub mode: String,
+    pub target: Option<String>,
+    pub area_id: Option<String>,
     pub task: String,
     pub masked_task: String,
     pub destination: Option<String>,
@@ -66,6 +69,7 @@ pub struct Current {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Snapshot {
+    pub family: String,
     pub edition: String,
     pub version: String,
     pub character: Option<String>,
@@ -73,6 +77,62 @@ pub struct Snapshot {
     pub current: Current,
     pub resume: Option<Resume>,
     pub entries: Vec<Entry>,
+}
+
+pub struct ReportTarget {
+    pub route: String,
+    pub version: String,
+    pub kind: &'static str,
+    pub id: String,
+    pub area: String,
+    pub area_id: String,
+}
+
+impl ReportTarget {
+    pub fn draft(&self, correction: &str) -> String {
+        format!(
+            "Campaign hint correction\r\nGuide · {} · {}\r\n{} ID · {}\r\nArea · {} ({})\r\n\r\nCorrection\r\n{}",
+            self.route,
+            self.version,
+            self.kind,
+            self.id,
+            self.area,
+            self.area_id,
+            if correction.trim().is_empty() {
+                "Enter your correction above."
+            } else {
+                correction.trim()
+            },
+        )
+    }
+}
+
+impl Snapshot {
+    pub fn report_target(&self, selected: Option<&Entry>) -> Option<ReportTarget> {
+        let (kind, id, area, area_id) = if let Some(entry) = selected {
+            (
+                if entry.zone { "Page" } else { "Objective" },
+                &entry.key,
+                &entry.area,
+                &entry.area_id,
+            )
+        } else {
+            (
+                "Objective",
+                self.current.target.as_ref()?,
+                &self.current.area,
+                self.current.area_id.as_ref()?,
+            )
+        };
+        Some(ReportTarget {
+            route: format!("{}/{}", self.family, self.edition),
+            version: self.version.clone(),
+            kind,
+            id: id.clone(),
+            area: area.clone(),
+            area_id: area_id.clone(),
+        })
+    }
 }
 
 fn normalized(value: &str) -> String {
@@ -144,7 +204,11 @@ pub fn offline(path: Option<&Path>, character: Option<&str>) -> io::Result<Snaps
         }
     }
     let progress = path.map(storage::read).transpose()?.flatten();
-    let mut tracker = Tracker::new(Guide::bundled(edition)?, progress);
+    #[cfg(windows)]
+    let guide = crate::guide_update::local(path.and_then(Path::parent), edition).guide;
+    #[cfg(not(windows))]
+    let guide = crate::guide::Guide::bundled(edition)?;
+    let mut tracker = Tracker::new(guide, progress);
     tracker.select_profile(character.map(str::to_owned));
     tracker.set_league(&league);
     tracker.sync_route_profiles(Profiles::load(path)?);

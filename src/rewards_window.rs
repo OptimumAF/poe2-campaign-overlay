@@ -99,6 +99,9 @@ use timer_controls::TimerControls;
 #[path = "campaign_controls.rs"]
 mod campaign_controls;
 use campaign_controls::BrowserControls;
+#[path = "guide_update_controls.rs"]
+mod guide_update_controls;
+use guide_update_controls::UpdateControls;
 #[path = "ascendancy_controls.rs"]
 mod ascendancy_controls;
 use ascendancy_controls::AscendancyControls;
@@ -247,6 +250,7 @@ enum Section {
     Campaign,
     Pace,
     Timer,
+    GuideUpdates,
 }
 
 impl Section {
@@ -338,6 +342,7 @@ struct Dialog {
     route: RouteControls,
     ascendancy: AscendancyControls,
     campaign: BrowserControls,
+    guide_updates: UpdateControls,
     pace: PaceControls,
     timer: TimerControls,
     details_revealed: bool,
@@ -1464,6 +1469,7 @@ impl Dialog {
         let route = RouteControls::new(window, progress_path.clone(), preview)?;
         let ascendancy = AscendancyControls::new(window, progress_path.clone())?;
         let campaign = BrowserControls::new(window)?;
+        let guide_updates = UpdateControls::new(window, progress_path.clone())?;
         let pace = PaceControls::new(window)?;
         let timer = TimerControls::new(window, progress_path.clone())?;
         let mut dialog = Self {
@@ -1523,6 +1529,7 @@ impl Dialog {
             route,
             ascendancy,
             campaign,
+            guide_updates,
             pace,
             timer,
             details_revealed: false,
@@ -1552,6 +1559,13 @@ impl Dialog {
                     (ascendancy_controls::REPORT, "Trial status and next step"),
                     (ascendancy_controls::TOTAL, "Ascendancy point total"),
                     (campaign_controls::QUERY, "Search the campaign"),
+                    (campaign_controls::CORRECTION, "Your correction"),
+                    (guide_update_controls::SHA, "Offline pack SHA-256"),
+                    (
+                        guide_update_controls::ACTIVE,
+                        "Active guide version and coverage",
+                    ),
+                    (guide_update_controls::PREVIEW, "Update preview"),
                     (timer_controls::CHARACTER, "Character or run label"),
                     (timer_controls::COURSE, "Campaign"),
                     (timer_controls::IDLE, "Pause after idle"),
@@ -1777,6 +1791,9 @@ impl Dialog {
             self.pace.status.clear();
             self.reload_appearance();
             self.request_tracking();
+        }
+        if page == Section::GuideUpdates {
+            self.guide_updates.enter();
         }
         if page == Section::Campaign {
             let name = self.route_character();
@@ -2124,6 +2141,7 @@ impl Dialog {
             Section::Campaign => self.campaign.first(),
             Section::Pace => self.pace.first(),
             Section::Timer => self.timer.first(),
+            Section::GuideUpdates => self.guide_updates.first(),
         }
     }
 
@@ -2642,6 +2660,10 @@ impl Dialog {
                 "Campaign Pace",
                 "Compare character and area levels, with optional XP and pace guidance.",
             ),
+            Section::GuideUpdates => (
+                "Guide Updates",
+                "Preview reviewed corrections for the active campaign edition.",
+            ),
             Section::Campaign => (
                 "Campaign Guide",
                 "Find a zone, quest, NPC, item or reward in the active route.",
@@ -3063,6 +3085,9 @@ impl Dialog {
         if self.page == Section::Timer {
             self.timer.paint(dc);
         }
+        if self.page == Section::GuideUpdates {
+            self.guide_updates.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
@@ -3077,7 +3102,10 @@ impl Dialog {
             TOWN_NAV => ("Town Errands", self.page == Section::Town),
             ROUTE_NAV => ("Route Preferences", self.page == Section::Route),
             ASCENDANCY_NAV => ("Ascendancy Trials", self.page == Section::Ascendancy),
-            CAMPAIGN_NAV => ("Campaign Guide", self.page == Section::Campaign),
+            CAMPAIGN_NAV => (
+                "Campaign Guide",
+                matches!(self.page, Section::Campaign | Section::GuideUpdates),
+            ),
             id if timer_controls::BUTTONS.contains(&id) => {
                 (cleanup_title.as_deref().unwrap_or_default(), false)
             }
@@ -3088,6 +3116,20 @@ impl Dialog {
             campaign_controls::CURRENT => ("Current objective", false),
             campaign_controls::RECAP => ("Session recap", false),
             campaign_controls::REVEAL => (self.campaign.reveal_title(), false),
+            campaign_controls::REPORT => (self.campaign.report_title(), false),
+            campaign_controls::COPY_REPORT => ("Copy report", false),
+            id if guide_update_controls::BUTTONS
+                .iter()
+                .any(|&(key, _)| key == id) =>
+            {
+                (
+                    guide_update_controls::BUTTONS
+                        .iter()
+                        .find(|&&(key, _)| key == id)
+                        .map_or("", |&(_, label)| label),
+                    false,
+                )
+            }
             id if ascendancy_controls::BUTTONS.contains(&id) => (self.ascendancy.title(id), false),
             route_controls::RESTORE => ("Restore deferred objectives", false),
             route_controls::REVEAL => ("Reveal details", false),
@@ -3178,6 +3220,8 @@ impl Dialog {
             campaign_controls::CURRENT,
             campaign_controls::RECAP,
             campaign_controls::REVEAL,
+            campaign_controls::REPORT,
+            campaign_controls::COPY_REPORT,
             pace_controls::OPEN,
             pace_controls::BACK,
             pace_controls::APPLY,
@@ -3210,7 +3254,12 @@ impl Dialog {
             || self.review.button(item.CtlID as u16).is_some()
             || self.craft.button_title(item.CtlID as u16).is_some()
             || ascendancy_controls::BUTTONS.contains(&(item.CtlID as u16));
-        let action = action || cleanup_action || timer_action;
+        let action = action
+            || cleanup_action
+            || timer_action
+            || guide_update_controls::BUTTONS
+                .iter()
+                .any(|&(id, _)| id == item.CtlID as u16);
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
@@ -3227,6 +3276,7 @@ impl Dialog {
                 | ascendancy_controls::ADVANCE
                 | OPEN_TOOL
                 | timer_controls::CLOCK
+                | guide_update_controls::APPLY
         );
         let background = if selected || pressed || focused {
             SELECTED
@@ -3355,7 +3405,8 @@ impl Dialog {
                 TOWN_NAV => Some(Section::Town),
                 ROUTE_NAV => Some(Section::Route),
                 ASCENDANCY_NAV => Some(Section::Ascendancy),
-                CAMPAIGN_NAV => Some(Section::Campaign),
+                CAMPAIGN_NAV | guide_update_controls::BACK => Some(Section::Campaign),
+                guide_update_controls::OPEN => Some(Section::GuideUpdates),
                 timer_controls::OPEN => Some(Section::Timer),
                 timer_controls::BACK => Some(Section::Overlay),
                 pace_controls::OPEN => Some(Section::Pace),
@@ -3621,6 +3672,11 @@ impl Dialog {
             }
             return Some(());
         }
+        if self.page == Section::GuideUpdates {
+            self.guide_updates.command(self.window, id, notification)?;
+            self.refresh_status(None);
+            return Some(());
+        }
         if self.page == Section::Campaign {
             self.campaign.command(id, notification)?;
             self.refresh_status(None);
@@ -3809,6 +3865,10 @@ impl Dialog {
         self.ascendancy
             .show(self.page == Section::Ascendancy && !gated);
         self.campaign.show(self.page == Section::Campaign);
+        self.guide_updates.show(
+            self.page == Section::GuideUpdates,
+            self.page == Section::Campaign,
+        );
         self.timer.show(
             self.page == Section::Timer,
             self.page == Section::Overlay,
@@ -4019,6 +4079,12 @@ impl Dialog {
             } else {
                 self.pace.status.clone()
             }
+        } else if self.page == Section::GuideUpdates {
+            if self.guide_updates.status.is_empty() {
+                "The app checks for guide updates when you select Check GitHub.".into()
+            } else {
+                self.guide_updates.status.clone()
+            }
         } else if self.page == Section::Campaign {
             self.campaign.status().to_owned()
         } else if self.page == Section::Ascendancy {
@@ -4188,6 +4254,11 @@ unsafe extern "system" fn window_proc(
                         }
                         Section::Town => dialog.request_tracking(),
                         Section::Campaign => dialog.request_campaign(),
+                        Section::GuideUpdates => {
+                            if dialog.guide_updates.pulse() {
+                                dialog.refresh_status(None);
+                            }
+                        }
                         Section::Pace | Section::Timer => {
                             dialog.reload_appearance();
                             dialog.request_tracking();
@@ -4433,6 +4504,7 @@ unsafe extern "system" fn window_proc(
                         19 => Section::Campaign,
                         20 => Section::Pace,
                         21 => Section::Timer,
+                        22 => Section::GuideUpdates,
                         _ => Section::Overlay,
                     });
                 }
@@ -6015,6 +6087,7 @@ mod tests {
                         Section::Campaign,
                         Section::Pace,
                         Section::Timer,
+                        Section::GuideUpdates,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

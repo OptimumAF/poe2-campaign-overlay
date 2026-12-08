@@ -22,6 +22,10 @@ mod gear_compare;
 mod guide;
 mod guide_progress;
 #[cfg(windows)]
+mod guide_update;
+#[cfg(windows)]
+mod guide_updates_http;
+#[cfg(windows)]
 mod item_clipboard;
 mod item_inspection;
 mod landmarks;
@@ -194,9 +198,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             log.unwrap_or_default(),
         )?);
     }
+    let exe = std::env::current_exe()?;
     let guide = match options.route.as_deref() {
         Some(path) => Guide::load(Some(path))?,
-        None => Guide::bundled(profile.edition)?,
+        None => guide_update::local(exe.parent(), profile.edition).guide,
     };
     let state = root.map(|root| profile.file(root, "progress"));
     let progress = state.as_deref().map(storage::read).transpose()?.flatten();
@@ -206,7 +211,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         tracker.use_live_log();
         log = log.live_only();
     }
-    windows::run(options.preview, state, log, tracker, selection)?;
+    windows::run(
+        options.preview,
+        state,
+        log,
+        tracker,
+        selection,
+        options.route.is_none(),
+    )?;
     Ok(())
 }
 

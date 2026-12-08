@@ -199,6 +199,7 @@ struct OverlayDetails {
 
 struct Overlay {
     tracker: Tracker,
+    guide_updates: Option<crate::guide_update::Watch>,
     guidance: Guidance,
     task_window: HWND,
     pin_window: HWND,
@@ -390,6 +391,7 @@ pub fn run(
     log: ClientLog,
     mut tracker: Tracker,
     campaign: Option<CampaignSelection>,
+    use_guide_updates: bool,
 ) -> io::Result<()> {
     if focus_existing(preview) {
         return Ok(());
@@ -434,9 +436,23 @@ pub fn run(
         state_path.as_deref(),
         preview || tracker.live_log(),
     );
+    let guide_updates = state_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .filter(|_| use_guide_updates && !preview)
+        .map(|root| {
+            crate::guide_update::Watch::new(
+                root,
+                campaign
+                    .as_ref()
+                    .map(|item| item.edition)
+                    .unwrap_or_default(),
+            )
+        });
     OVERLAY.with(|state| {
         state.replace(Some(Overlay {
             tracker,
+            guide_updates,
             guidance: Guidance {
                 reward_profile: profile,
                 ..Guidance::default()
@@ -1755,6 +1771,16 @@ impl Overlay {
     }
 
     fn poll_log(&mut self, window: HWND) {
+        if let Some(guide) = self
+            .guide_updates
+            .as_mut()
+            .and_then(crate::guide_update::Watch::poll)
+        {
+            // Packs retain the same bundled page order, route IDs and objective rules.
+            self.tracker.guide = guide;
+            self.clear_hover();
+            self.dirty = true;
+        }
         if !self.preview
             && self.log.path.as_os_str().is_empty()
             && Instant::now() >= self.next_log_detection
@@ -4153,6 +4179,7 @@ mod tests {
     fn overlay_renders_every_page_with_compact_rows_and_hover_only_controls() -> io::Result<()> {
         let mut app = Overlay {
             tracker: Tracker::new(Guide::load(None).unwrap(), None),
+            guide_updates: None,
             guidance: Guidance::default(),
             task_window: null_mut(),
             pin_window: null_mut(),

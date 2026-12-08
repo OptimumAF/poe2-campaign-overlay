@@ -14,6 +14,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | Campaign Pace | Compare character and area levels on the HUD. Optionally set a personal pace target or enable the Early Access 0.5.5 kill XP estimate. [Campaign Pace](docs/campaign-pace.md) |
 | Run Timer | Time repeat campaigns, compare act splits with comparable personal bests, and export local runs to CSV. [Run Timer](docs/campaign-timer.md) |
 | Campaign Guide | Search zones, quest items, NPCs, and rewards offline. Return to the current or pinned objective and reopen the character's session recap. [Campaign Guide](docs/campaign-guide.md) |
+| Guide Updates | Preview and apply reviewed campaign corrections between app releases. Restore the previous guide or draft a correction report. [Guide Updates](docs/guide-updates.md) |
 | Landmark hints | Reveal terrain cues on four Early Access campaign objectives, with backtracking help if the layout differs or you take a listed wrong exit. [Covered zones](docs/landmarks.md) |
 | Boss preparation | Reveal combat cues and retry tips for the first three Early Access act finales, including during a town break. [Encounters and sources](docs/boss-preparation.md) |
 | Ascendancy Trials | Plan Sekhemas or Chaos, save your token and retry status, and record claimed points per character. [Ascendancy guide](docs/ascendancy-trials.md) |

@@ -222,6 +222,10 @@ pub struct Guide {
     pub coverage_notice: Option<String>,
     pub version: String,
     route: RouteIdentity,
+    #[cfg(windows)]
+    pub correction_revision: Option<u32>,
+    #[cfg(windows)]
+    corrected_objectives: BTreeSet<String>,
     index: HashMap<String, usize>,
     page_ids: HashMap<String, usize>,
     objective_ids: HashMap<String, (usize, usize)>,
@@ -255,6 +259,49 @@ impl Guide {
             }
         }
         Ok(guide)
+    }
+
+    #[cfg(windows)]
+    pub fn replace_objective_text(&mut self, id: &str, text: &str) -> bool {
+        let Some(&(page, objective)) = self.objective_ids.get(id) else {
+            return false;
+        };
+        let page = &mut self.pages[page];
+        let step = if objective < page.steps.len() {
+            page.steps.get_mut(objective)
+        } else {
+            page.reward.as_mut()
+        };
+        let Some(Step::WithRules(step)) = step else {
+            return false;
+        };
+        text.clone_into(&mut step.text);
+        self.corrected_objectives.insert(id.to_owned());
+        true
+    }
+
+    #[cfg(windows)]
+    pub fn mark_provisional(&mut self, id: &str, note: &str) -> bool {
+        let Some(&page) = self.page_ids.get(id) else {
+            return false;
+        };
+        self.pages[page].review_notice = Some(note.to_owned());
+        true
+    }
+
+    fn objective_corrected(&self, _id: &str) -> bool {
+        #[cfg(windows)]
+        return self.corrected_objectives.contains(_id);
+        #[cfg(not(windows))]
+        false
+    }
+
+    pub fn displayed_version(&self) -> String {
+        #[cfg(windows)]
+        if let Some(revision) = self.correction_revision {
+            return format!("{} · correction r{revision}", self.version);
+        }
+        self.version.clone()
     }
 
     pub fn identity(&self) -> &RouteIdentity {
@@ -326,6 +373,10 @@ impl Guide {
             coverage_notice: route.coverage_notice,
             version: route.version,
             route: route_identity,
+            #[cfg(windows)]
+            correction_revision: None,
+            #[cfg(windows)]
+            corrected_objectives: BTreeSet::new(),
             index: HashMap::new(),
             page_ids: HashMap::new(),
             objective_ids: HashMap::new(),
@@ -1711,8 +1762,9 @@ impl Tracker {
     pub fn campaign_snapshot(&self, live: bool) -> BrowserSnapshot {
         let character = self.session_character().map(str::to_owned);
         BrowserSnapshot {
+            family: self.guide.identity().family.clone(),
             edition: self.guide.identity().edition.clone(),
-            version: self.guide.version.clone(),
+            version: self.guide.displayed_version(),
             spoiler_light: self.route_options.spoiler_light,
             current: self.browser_current(live),
             resume: character.as_deref().and_then(|name| self.resume_for(name)),
@@ -1760,6 +1812,8 @@ impl Tracker {
                     .map_or(0, |index| (index + 1) as u8),
                 area: area.to_owned(),
                 mode: "Pinned reward cleanup".into(),
+                target: None,
+                area_id: None,
                 task: task.to_owned(),
                 masked_task: "Follow the saved reward cleanup trip.".into(),
                 destination: directions.map(|directions| directions.waypoint.to_owned()),
@@ -1798,6 +1852,21 @@ impl Tracker {
             act: page.act,
             area: page.title.clone(),
             mode: mode.into(),
+            target: next
+                .as_ref()
+                .filter(|_| pause.is_none())
+                .and_then(|step| page.objective(step.index))
+                .map(|step| step.id().to_owned()),
+            area_id: live
+                .then_some(self.zone.as_deref())
+                .flatten()
+                .filter(|area| {
+                    self.guide
+                        .find(area)
+                        .is_some_and(|index| self.guide.pages[index].id == page.id)
+                })
+                .map(str::to_owned)
+                .or_else(|| page.areas.first().cloned()),
             task: task.to_owned(),
             masked_task: masked_task.to_owned(),
             destination: destination.map(str::to_owned),
@@ -1827,16 +1896,20 @@ impl Tracker {
             {
                 continue;
             }
-            let page_details = eligible
+            let mut page_details = eligible
                 .iter()
                 .map(|step| format!("{} · {}", self.browser_step_state(step), step.text()))
                 .collect::<Vec<_>>();
+            if let Some(note) = &page.review_notice {
+                page_details.insert(0, format!("Provisional · {note}"));
+            }
             entries.push(BrowserEntry {
                 key: page.id.clone(),
                 act: page.act,
                 area: page.title.clone(),
                 title: page.title.clone(),
                 zone: true,
+                area_id: page.areas.first().cloned().unwrap_or_default(),
                 terms: page.areas.join(" "),
                 detail: if page_details.is_empty() {
                     "No objectives for the current route preset.".into()
@@ -1870,7 +1943,11 @@ impl Tracker {
                         detail = format!(
                             "{}\r\n\r\nClaim · {}\r\n\r\nReward · {}",
                             self.browser_step_state(step),
-                            directions.claim,
+                            if self.guide.objective_corrected(step.id()) {
+                                step.text()
+                            } else {
+                                directions.claim
+                            },
                             reward.effect
                         );
                     }
@@ -1895,6 +1972,7 @@ impl Tracker {
                     area: page.title.clone(),
                     title: title.to_owned(),
                     zone: false,
+                    area_id: page.areas.first().cloned().unwrap_or_default(),
                     terms,
                     detail,
                 });
@@ -1904,6 +1982,13 @@ impl Tracker {
     }
 
     fn browser_step_state(&self, step: &Step) -> &'static str {
+        if self.guide.objective_corrected(step.id()) {
+            return match (self.completed_key(step.id()), self.step_visible(step)) {
+                (true, _) => "Confirmed · Corrected guidance",
+                (false, false) => "Earlier steps pending · Corrected guidance",
+                _ => "Unconfirmed · Corrected guidance",
+            };
+        }
         if self.completed_key(step.id()) {
             "Confirmed"
         } else if !self.step_visible(step) {
