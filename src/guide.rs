@@ -431,6 +431,7 @@ pub struct Tracker {
     resume: Option<Resume>,
     review_act: Option<u8>,
     detour: Option<Detour>,
+    unavailable_page: Option<String>,
 }
 
 impl Tracker {
@@ -449,24 +450,16 @@ impl Tracker {
             .map(|index| progress.routes.remove(index).state)
             .unwrap_or_default();
         let page = guide.page_ids.get(&state.area).copied();
-        if page.is_none() && !state.area.is_empty() {
+        let unavailable_page = (!state.area.is_empty() && page.is_none()).then_some(state.area);
+        if let Some(id) = &unavailable_page {
             progress.unresolved.insert(Unresolved {
                 route: Some(guide.route.clone()),
                 character: None,
                 kind: SavedEntry::GuidePage,
-                value: state.area,
+                value: id.clone(),
                 recent_index: None,
             });
         }
-        let detour = state.detour.and_then(|mut pin| {
-            let page = guide
-                .page_ids
-                .get(pin.area())
-                .copied()
-                .or_else(|| guide.find(pin.area()))?;
-            pin.move_to(guide.pages[page].id.clone());
-            Some(pin)
-        });
         Self {
             guide,
             page: page.unwrap_or(0),
@@ -489,7 +482,8 @@ impl Tracker {
             selected_for_session: false,
             resume: None,
             review_act: None,
-            detour,
+            detour: state.detour,
+            unavailable_page,
         }
     }
 
@@ -687,11 +681,11 @@ impl Tracker {
         }
         let previous = self.zone.as_deref().and_then(|area| self.guide.find(area));
         let next = zone.as_deref().and_then(|area| self.guide.find(area));
-        let on_detour = self.detour.is_some();
-        let rejoined = match &self.detour {
-            Some(Detour::Returning { area }) => self.guide.page_ids.get(area).copied() == next,
-            _ => false,
-        };
+        let detour_page = self.detour_page();
+        let on_detour = detour_page.is_some();
+        let rejoined = on_detour
+            && detour_page == next
+            && matches!(self.detour, Some(Detour::Returning { .. }));
         let mut changed = rejoined;
         if rejoined {
             self.detour = None;
@@ -815,18 +809,19 @@ impl Tracker {
         }
         let key = name.to_lowercase();
         if (self.live_only || self.starts.contains_key(&key))
-            && let Some(page) = self
+            && let Some(&page) = self
                 .sessions
                 .get(&key)
                 .and_then(|session| self.guide.page_ids.get(&session.area))
         {
-            self.page = *page;
+            self.show_page(page);
         }
-        self.resume = if self.atlas() || self.campaign_notice().is_some() || self.detour.is_some() {
-            None
-        } else {
-            self.resume_for(&name)
-        };
+        self.resume =
+            if self.atlas() || self.campaign_notice().is_some() || self.detour_page().is_some() {
+                None
+            } else {
+                self.resume_for(&name)
+            };
         self.transition_ready = false;
         if previous.is_some() {
             self.review_act = None;
@@ -835,7 +830,7 @@ impl Tracker {
     }
 
     fn remember_zone(&mut self) -> bool {
-        if self.atlas() || self.detour.is_some() {
+        if self.atlas() || self.detour_page().is_some() {
             return false;
         }
         let Some((name, area)) = self.session_character().zip(self.zone.as_deref()) else {
@@ -1101,16 +1096,16 @@ impl Tracker {
             .saturating_add_signed(offset)
             .min(self.guide.pages.len() - 1);
         if new_page != self.page {
-            self.page = new_page;
+            self.show_page(new_page);
             self.follow = false;
-            if matches!(self.detour, Some(Detour::Returning { .. })) {
+            if self.returning_to_detour() {
                 self.detour = None;
             }
         }
     }
 
     pub fn toggle_follow(&mut self) {
-        if matches!(self.detour, Some(Detour::Returning { .. })) {
+        if self.returning_to_detour() {
             self.detour = None;
         }
         self.follow = !self.follow;
@@ -1119,35 +1114,49 @@ impl Tracker {
         }
     }
 
+    fn detour_page(&self) -> Option<usize> {
+        self.guide
+            .page_ids
+            .get(self.detour.as_ref()?.area())
+            .copied()
+    }
+
+    fn returning_to_detour(&self) -> bool {
+        matches!(self.detour, Some(Detour::Returning { .. })) && self.detour_page().is_some()
+    }
+
     pub fn detour_status(&self) -> Option<(&str, bool)> {
-        let detour = self.detour.as_ref()?;
-        let page = &self.guide.pages[*self.guide.page_ids.get(detour.area())?];
-        Some((&page.title, matches!(detour, Detour::Returning { .. })))
+        let page = &self.guide.pages[self.detour_page()?];
+        Some((
+            &page.title,
+            matches!(self.detour, Some(Detour::Returning { .. })),
+        ))
     }
 
     pub fn pin_step(&mut self) {
         if self.atlas() {
             return;
         }
+        self.unavailable_page = None;
         self.detour = Some(Detour::Pinned {
             area: self.guide.pages[self.page].id.clone(),
-            follow: self.follow || matches!(self.detour, Some(Detour::Returning { .. })),
+            follow: self.follow || self.returning_to_detour(),
         });
         self.review_act = None;
         self.resume = None;
     }
 
     pub fn resume_route(&mut self) -> bool {
+        let Some(page) = self.detour_page() else {
+            return false;
+        };
         let Some(Detour::Pinned { area, follow }) = self
             .detour
             .take_if(|detour| matches!(detour, Detour::Pinned { .. }))
         else {
             return false;
         };
-        let Some(&page) = self.guide.page_ids.get(&area) else {
-            return false;
-        };
-        self.page = page;
+        self.show_page(page);
         let in_pinned_zone =
             self.zone.as_deref().and_then(|zone| self.guide.find(zone)) == Some(page);
         self.follow = follow && in_pinned_zone;
@@ -1163,8 +1172,13 @@ impl Tracker {
             return;
         }
         if let Some(page) = self.zone.as_deref().and_then(|zone| self.guide.find(zone)) {
-            self.page = page;
+            self.show_page(page);
         }
+    }
+
+    fn show_page(&mut self, page: usize) {
+        self.page = page;
+        self.unavailable_page = None;
     }
 
     pub fn progress(&self) -> Progress {
@@ -1176,7 +1190,10 @@ impl Tracker {
         progress.routes.push(RouteProgress {
             route: self.guide.route.clone(),
             state: RouteState {
-                area: self.guide.pages[self.page].id.clone(),
+                area: self
+                    .unavailable_page
+                    .clone()
+                    .unwrap_or_else(|| self.guide.pages[self.page].id.clone()),
                 follow: self.follow,
                 completed: self.completed.clone(),
                 sessions: self.sessions.clone(),
@@ -1189,11 +1206,11 @@ impl Tracker {
 
     pub fn progress_review(&self) -> String {
         let mut entries = self.unresolved.clone();
-        let mut missing = |character: &str, kind: SavedEntry, value: &str| {
+        let mut missing = |character: Option<&str>, kind: SavedEntry, value: &str| {
             if !value.is_empty() && !self.entry_exists(kind, value) {
                 entries.insert(Unresolved {
                     route: Some(self.guide.route.clone()),
-                    character: Some(character.to_owned()),
+                    character: character.map(str::to_owned),
                     kind,
                     value: value.to_owned(),
                     recent_index: None,
@@ -1202,14 +1219,17 @@ impl Tracker {
         };
         for (character, checked) in &self.completed {
             for id in checked {
-                missing(character, SavedEntry::CheckedObjective, id);
+                missing(Some(character), SavedEntry::CheckedObjective, id);
             }
         }
         for (character, session) in &self.sessions {
-            missing(character, SavedEntry::SessionPage, &session.area);
+            missing(Some(character), SavedEntry::SessionPage, &session.area);
             for id in &session.recent {
-                missing(character, SavedEntry::RecentObjective, id);
+                missing(Some(character), SavedEntry::RecentObjective, id);
             }
+        }
+        if let Some(detour) = &self.detour {
+            missing(None, SavedEntry::DetourPage, detour.area());
         }
         let mut report = format!(
             "Active route: {} / {}",
@@ -1254,6 +1274,7 @@ impl Tracker {
             let kind = match entry.kind {
                 SavedEntry::GuidePage => "Saved guide page",
                 SavedEntry::SessionPage => "Last zone",
+                SavedEntry::DetourPage => "Pinned detour",
                 SavedEntry::CheckedObjective => "Checked objective",
                 SavedEntry::RecentObjective => "Recent objective",
             };
@@ -1267,7 +1288,7 @@ impl Tracker {
 
     fn entry_exists(&self, kind: SavedEntry, value: &str) -> bool {
         match kind {
-            SavedEntry::GuidePage | SavedEntry::SessionPage => {
+            SavedEntry::GuidePage | SavedEntry::SessionPage | SavedEntry::DetourPage => {
                 self.guide.page_ids.contains_key(value)
             }
             SavedEntry::CheckedObjective | SavedEntry::RecentObjective => {
@@ -1693,6 +1714,122 @@ mod tests {
         );
     }
 
+    fn revision_with_retired_page(include_clearfell: bool) -> Guide {
+        let mut route = json!({
+            "family": "poe2",
+            "edition": "early-access",
+            "version": "Fixture revision",
+            "pages": [{
+                "act": 1,
+                "id": "riverbank",
+                "title": "Riverbank",
+                "areas": ["fixture_riverbank"],
+                "steps": [{"id": "pick-up-weapon", "text": "Pick up the weapon."}]
+            }, {
+                "act": 1,
+                "id": "clearfell-encampment",
+                "title": "Clearfell Encampment",
+                "areas": ["fixture_encampment"],
+                "steps": [{"id": "claim-renlys-gem", "text": "Claim Renly's gem."}]
+            }]
+        });
+        if include_clearfell {
+            route["pages"].as_array_mut().unwrap().push(json!({
+                "act": 1,
+                "id": "clearfell",
+                "title": "Clairière",
+                "areas": ["fixture_clairiere"],
+                "steps": [{"id": "find-grelwood-exit", "text": "Trouver la sortie."}]
+            }));
+        } else {
+            // A new area alias cannot take ownership of a retired stable page ID.
+            route["pages"][0]["areas"] = json!(["fixture_riverbank", "clearfell"]);
+        }
+        Guide::parse(&route.to_string()).unwrap()
+    }
+
+    #[test]
+    fn restores_a_retired_page_and_pin_after_an_intervening_save() {
+        let mut original = Tracker::new(revision_with_retired_page(true), None);
+        original.manual(2);
+        original.pin_step();
+        original.select_profile(Some("Fixture_Ranger".into()));
+        assert!(original.toggle_objective(0));
+        let mut retired =
+            Tracker::new(revision_with_retired_page(false), Some(original.progress()));
+        assert_eq!(retired.guide.pages[retired.page].id(), "riverbank");
+        assert_eq!(retired.detour_status(), None);
+        assert!(!retired.resume_route());
+        assert!(
+            retired
+                .progress_review()
+                .contains("Saved guide page\r\nclearfell")
+        );
+        assert!(
+            retired
+                .progress_review()
+                .contains("Pinned detour\r\nclearfell")
+        );
+        let saved = serde_json::to_vec(&retired.progress()).unwrap();
+        let mut restored = Tracker::new(
+            revision_with_retired_page(true),
+            serde_json::from_slice(&saved).unwrap(),
+        );
+        assert_eq!(restored.guide.pages[restored.page].id(), "clearfell");
+        assert_eq!(restored.detour_status(), Some(("Clairière", false)));
+        assert!(restored.resume_route());
+        restored.select_profile(Some("Fixture_Ranger".into()));
+        assert!(restored.checked(0));
+        assert!(
+            restored
+                .progress_review()
+                .contains("No unmatched campaign entries")
+        );
+    }
+
+    #[test]
+    fn an_unavailable_returning_pin_allows_manual_navigation_and_live_zone_tracking() {
+        let saved = serde_json::from_value(json!({
+            "schema": 2,
+            "routes": [{
+                "route": {"family": "poe2", "edition": "early-access"},
+                "area": "clearfell",
+                "follow": false,
+                "detour": {"state": "returning", "area": "clearfell"}
+            }]
+        }))
+        .unwrap();
+        let mut retired = Tracker::new(revision_with_retired_page(false), Some(saved));
+        retired.select_profile(Some("Fixture_Monk".into()));
+        retired.toggle_follow();
+        retired.on_zone(Some("fixture_encampment".into()));
+        assert_eq!(
+            retired.guide.pages[retired.page].id(),
+            "clearfell-encampment"
+        );
+        assert_eq!(
+            retired.sessions["fixture_monk"].area,
+            "clearfell-encampment"
+        );
+        retired.manual(-1);
+        let restored = Tracker::new(revision_with_retired_page(true), Some(retired.progress()));
+        assert_eq!(restored.guide.pages[restored.page].id(), "riverbank");
+        assert_eq!(restored.detour_status(), Some(("Clairière", true)));
+    }
+
+    #[test]
+    fn maps_an_old_detour_alias_before_loading_a_revised_guide() {
+        let saved = serde_json::from_value(json!({
+            "area": "G1_2",
+            "detour": {"state": "pinned", "area": "G1_2", "follow": true}
+        }))
+        .unwrap();
+        let mut tracker = Tracker::new(revision_with_retired_page(true), Some(saved));
+        assert_eq!(tracker.guide.pages[tracker.page].id(), "clearfell");
+        assert_eq!(tracker.detour_status(), Some(("Clairière", false)));
+        assert!(tracker.resume_route());
+        assert_eq!(tracker.detour_status(), Some(("Clairière", true)));
+    }
     #[test]
     fn route_validation_rejects_missing_ids_and_broken_references() {
         let route = json!({

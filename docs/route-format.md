@@ -12,4 +12,6 @@ Use the optional route-level `coverage_notice` for release coverage and a page's
 
 The v0.1.0 key map records the original English text and area aliases from the released bundled route. Keep it frozen. The overlay upgrades old saves against this map, including per-character and shared progress. Old saves have no route identity. Only exact matches to the released keys migrate automatically, and unmatched entries stay in the local save for review.
 
+If a revision omits a saved page or detour, open **Settings → Saved Progress** to find its ID. The guide can still follow recognized zones or be browsed manually. The overlay keeps the original location until you browse to another page, pin a new location, or follow a recognized zone. Restoring the same page ID during that time brings back the saved location. Restoring a pinned page brings back the pin unless you replaced it with a new one.
+
 Old custom packs with no family or edition still load. Each uses its own content-based save scope, with stable IDs and an explicit family and edition needed to carry progress across pack edits. Give a revised custom pack explicit IDs before starting a new campaign on it if you want progress to survive later edits.

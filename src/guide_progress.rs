@@ -131,6 +131,7 @@ pub enum SavedEntry {
     SessionPage,
     CheckedObjective,
     RecentObjective,
+    DetourPage,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -188,7 +189,7 @@ impl Progress {
                     return None;
                 }
                 let known = match kind {
-                    SavedEntry::GuidePage | SavedEntry::SessionPage => {
+                    SavedEntry::GuidePage | SavedEntry::SessionPage | SavedEntry::DetourPage => {
                         areas.get(value.to_ascii_lowercase().as_str())
                     }
                     SavedEntry::CheckedObjective | SavedEntry::RecentObjective => {
@@ -210,7 +211,12 @@ impl Progress {
         let mut state = RouteState {
             area: resolve(None, SavedEntry::GuidePage, legacy.area, None).unwrap_or_default(),
             follow: legacy.follow,
-            detour: legacy.detour,
+            detour: legacy.detour.map(|mut detour| {
+                if let Some(page) = areas.get(detour.area().to_ascii_lowercase().as_str()) {
+                    detour.move_to((*page).clone());
+                }
+                detour
+            }),
             ..RouteState::default()
         };
         for (character, checked) in legacy.completed {

@@ -3833,6 +3833,13 @@ mod tests {
                         value: "test_area:Retired test objective.".into(),
                         recent_index: None,
                     });
+                let state =
+                    progress.route_state_mut(&crate::guide_progress::RouteIdentity::bundled());
+                state.area = "fixture-retired-page".into();
+                state.detour = Some(crate::guide_progress::Detour::Pinned {
+                    area: "fixture-retired-page".into(),
+                    follow: true,
+                });
                 storage::write(&path.with_file_name("progress.json"), &progress)?;
                 assert!(!window.checked(2));
                 unsafe { SendMessageW(window.0, WM_TIMER, REWARD_TIMER, 0) };
@@ -3927,6 +3934,8 @@ mod tests {
                 let text = window_text(report);
                 assert!(text.contains("Unidentified legacy route • test_monk • Checked objective"));
                 assert!(text.contains("test_area:Retired test objective."));
+                assert!(text.contains("Saved guide page\r\nfixture-retired-page"));
+                assert!(text.contains("Pinned detour\r\nfixture-retired-page"));
                 assert!(text.contains("to review"));
                 let saved_before = fs::read(path.with_file_name("progress.json"))?;
                 window.click(REFRESH_PROGRESS);
