@@ -13,7 +13,8 @@ use windows_sys::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, EndPaint,
-            InvalidateRect, PAINTSTRUCT, ScreenToClient,
+            GetMonitorInfoW, HDC, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromWindow, PAINTSTRUCT, ScreenToClient,
         },
         System::{
             DataExchange::{
@@ -41,11 +42,16 @@ use crate::{
 };
 
 const CLASS: *const u16 = w!("CampaignOverlayCraftCheck");
+const PREVIEW_CLASS: *const u16 = w!("CampaignOverlayCraftPreview");
+const BANNER_STYLE: u32 =
+    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
 const ACTION: u32 = WM_APP + 21;
 const INVALIDATE: u32 = WM_APP + 22;
 const SETTINGS_CHANGED: u32 = WM_APP + 23;
 const COPY_TIMER: usize = 1;
 const CONFETTI_TIMER: usize = 2;
+const PREVIEW_TIMER: usize = 3;
+const PREVIEW_MS: u32 = 5_000;
 const COPY_MS: u32 = 1400;
 const CONFETTI_DURATION: Duration = Duration::from_millis(720);
 const WIDTH: i32 = 530;
@@ -59,12 +65,20 @@ const COPY_INPUT_TAG: usize = 0x4352_4654;
 thread_local! {
     static TOOL: RefCell<Option<Tool>> = const { RefCell::new(None) };
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+    static PREVIEW: RefCell<Option<BannerPreview>> = const { RefCell::new(None) };
 }
 
 enum Notice {
     Checking,
     Failed(&'static str),
     Result(ResultText, bool),
+}
+
+struct BannerPreview {
+    window: HWND,
+    notice: Notice,
+    target: String,
+    burst: Option<Instant>,
 }
 
 struct Watch {
@@ -119,7 +133,7 @@ pub fn start(path: PathBuf) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         let window = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            BANNER_STYLE,
             CLASS,
             w!("Smart Rolling"),
             WS_POPUP,
@@ -179,6 +193,148 @@ pub fn settings_changed() {
         if !window.is_null() {
             PostMessageW(window, SETTINGS_CHANGED, 0, 0);
         }
+    }
+}
+
+pub fn preview(owner: HWND, target: String, result: ResultText, confetti: bool) -> io::Result<()> {
+    let existing = PREVIEW.with(|slot| slot.borrow_mut().take());
+    if let Some(existing) = existing {
+        unsafe { DestroyWindow(existing.window) };
+    }
+    unsafe {
+        let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let instance = GetModuleHandleW(null());
+        let mut registered = WNDCLASSW::default();
+        if GetClassInfoW(instance, PREVIEW_CLASS, &mut registered) == 0
+            && RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(preview_proc),
+                hInstance: instance,
+                lpszClassName: PREVIEW_CLASS,
+                ..Default::default()
+            }) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let work = info.rcWork;
+        let (left, top) = banner_position(work);
+        let window = CreateWindowExW(
+            BANNER_STYLE,
+            PREVIEW_CLASS,
+            w!("Craft Check banner preview"),
+            WS_POPUP,
+            left,
+            top,
+            WIDTH,
+            HEIGHT,
+            owner,
+            null_mut(),
+            instance,
+            null(),
+        );
+        if window.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        if SetLayeredWindowAttributes(window, 0, 247, LWA_ALPHA) == 0
+            || SetTimer(window, PREVIEW_TIMER, PREVIEW_MS, None) == 0
+        {
+            let error = io::Error::last_os_error();
+            DestroyWindow(window);
+            return Err(error);
+        }
+        let burst = (shows_celebration(
+            matches!(&result, ResultText::Match(_)),
+            confetti,
+            motion_allowed(),
+        ) && SetTimer(window, CONFETTI_TIMER, 32, None) != 0)
+            .then(Instant::now);
+        PREVIEW.with(|slot| {
+            slot.replace(Some(BannerPreview {
+                window,
+                notice: Notice::Result(result, false),
+                target,
+                burst,
+            }))
+        });
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+    }
+    Ok(())
+}
+
+fn banner_position(bounds: RECT) -> (i32, i32) {
+    (
+        bounds.left + ((bounds.right - bounds.left - WIDTH) / 2).max(0),
+        (bounds.bottom - HEIGHT - 118).max(bounds.top),
+    )
+}
+
+unsafe extern "system" fn preview_proc(
+    window: HWND,
+    message: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match message {
+            WM_NCHITTEST => return HTTRANSPARENT as LRESULT,
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+            WM_ERASEBKGND => return 1,
+            WM_TIMER if wp == PREVIEW_TIMER => {
+                DestroyWindow(window);
+                return 0;
+            }
+            WM_TIMER if wp == CONFETTI_TIMER => {
+                PREVIEW.with(|slot| {
+                    if let Some(preview) = slot
+                        .borrow_mut()
+                        .as_mut()
+                        .filter(|preview| preview.window == window)
+                        && preview
+                            .burst
+                            .is_none_or(|burst| burst.elapsed() >= CONFETTI_DURATION)
+                    {
+                        preview.burst = None;
+                        KillTimer(window, CONFETTI_TIMER);
+                    }
+                });
+                InvalidateRect(window, null(), 0);
+                return 0;
+            }
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(window, &mut paint);
+                PREVIEW.with(|slot| {
+                    if let Some(preview) = slot
+                        .borrow()
+                        .as_ref()
+                        .filter(|preview| preview.window == window)
+                    {
+                        paint_banner(dc, &preview.notice, &preview.target, preview.burst, true);
+                    }
+                });
+                EndPaint(window, &paint);
+                return 0;
+            }
+            WM_NCDESTROY => {
+                PREVIEW.with(|slot| {
+                    let mut preview = slot.borrow_mut();
+                    if preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.window == window)
+                    {
+                        preview.take();
+                    }
+                });
+            }
+            _ => {}
+        }
+        DefWindowProcW(window, message, wp, lp)
     }
 }
 
@@ -493,8 +649,7 @@ impl Tool {
             {
                 self.burst = Some(Instant::now());
             }
-            let left = bounds.left + (bounds.right - bounds.left - WIDTH) / 2;
-            let top = (bounds.bottom - HEIGHT - 118).max(bounds.top);
+            let (left, top) = banner_position(bounds);
             SetWindowPos(
                 self.window,
                 HWND_TOPMOST,
@@ -508,82 +663,102 @@ impl Tool {
         }
     }
 
-    fn paint(&self, dc: windows_sys::Win32::Graphics::Gdi::HDC) {
+    fn paint(&self, dc: HDC) {
         let Some(notice) = &self.notice else { return };
-        let amber = rgb(249, 193, 109);
-        fill(dc, box_at(0, 0, WIDTH, HEIGHT), rgb(23, 24, 30));
-        fill(dc, box_at(0, 0, WIDTH, 3), amber);
-        if let Some(burst) = self.burst {
-            draw_confetti(dc, burst.elapsed());
-        }
-        let (heading, detail, hint, matched) = match notice {
-            Notice::Checking => (
-                "Checking item…",
-                "Waiting for the game's clipboard update.",
-                "Roll unavailable while checking · Release to dismiss",
-                false,
-            ),
-            Notice::Failed(detail) => (
-                FAILED,
-                *detail,
-                "Roll unavailable · Release to dismiss",
-                false,
-            ),
-            Notice::Result(ResultText::Miss, ready) => (
-                "No match",
-                self.target
-                    .as_ref()
-                    .map_or("", |target| target.name.as_str()),
-                if *ready {
-                    "Roll ready · Ctrl+Shift+K once · Release to dismiss"
-                } else {
-                    "Fresh check required · Ctrl+Shift+L"
-                },
-                false,
-            ),
-            Notice::Result(ResultText::Match(text), ready) => (
-                "Target matched",
-                text.as_str(),
-                if *ready {
-                    "Roll ready · Ctrl+Shift+K once · Release to dismiss"
-                } else {
-                    "Fresh check required · Ctrl+Shift+L"
-                },
-                true,
-            ),
-        };
-        let detail = bounded_excerpt(detail);
-        if matched {
-            fill(dc, box_at(24, 66, WIDTH - 24, 127), rgb(63, 47, 31));
-        }
-        draw_text(
-            dc,
-            box_at(24, 14, WIDTH - 24, 63),
-            heading,
-            amber,
-            25,
-            Font::Label,
-            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
-        );
-        draw_text(
-            dc,
-            box_at(33, 72, WIDTH - 32, 123),
-            &detail,
-            if matched { amber } else { rgb(233, 232, 229) },
-            15,
-            Font::Body,
-            DT_WORDBREAK | DT_END_ELLIPSIS,
-        );
-        draw_text(
-            dc,
-            box_at(24, 134, WIDTH - 24, 162),
-            hint,
-            rgb(173, 176, 187),
-            13,
-            Font::Label,
-            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
-        );
+        let target = self
+            .target
+            .as_ref()
+            .map_or("", |target| target.name.as_str());
+        paint_banner(dc, notice, target, self.burst, false);
     }
+}
+
+fn paint_banner(dc: HDC, notice: &Notice, target: &str, burst: Option<Instant>, preview: bool) {
+    let amber = rgb(249, 193, 109);
+    fill(dc, box_at(0, 0, WIDTH, HEIGHT), rgb(23, 24, 30));
+    fill(dc, box_at(0, 0, WIDTH, 3), amber);
+    if let Some(burst) = burst {
+        draw_confetti(dc, burst.elapsed());
+    }
+    let (heading, detail, hint, matched) = match notice {
+        Notice::Checking => (
+            "Checking item…",
+            "Waiting for the game's clipboard update.",
+            "Roll unavailable while checking · Release to dismiss",
+            false,
+        ),
+        Notice::Failed(detail) => (
+            FAILED,
+            *detail,
+            "Roll unavailable · Release to dismiss",
+            false,
+        ),
+        Notice::Result(ResultText::Miss, ready) => (
+            "No match",
+            "The checked item didn’t match this target.",
+            if *ready {
+                "Roll ready · Ctrl+Shift+K once · Release to dismiss"
+            } else {
+                "Fresh check required · Ctrl+Shift+L"
+            },
+            false,
+        ),
+        Notice::Result(ResultText::Match(text), ready) => (
+            "Target matched",
+            text.as_str(),
+            if *ready {
+                "Roll ready · Ctrl+Shift+K once · Release to dismiss"
+            } else {
+                "Fresh check required · Ctrl+Shift+L"
+            },
+            true,
+        ),
+    };
+    let detail = bounded_excerpt(detail);
+    let hint = if preview {
+        "Preview only · Roll unavailable · closes automatically"
+    } else {
+        hint
+    };
+    if matched {
+        fill(dc, box_at(24, 66, WIDTH - 24, 127), rgb(63, 47, 31));
+    }
+    draw_text(
+        dc,
+        box_at(24, 12, WIDTH - 24, 44),
+        heading,
+        amber,
+        25,
+        Font::Label,
+        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+    draw_text(
+        dc,
+        box_at(24, 45, WIDTH - 24, 64),
+        target,
+        rgb(194, 198, 210),
+        13,
+        Font::Label,
+        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+    draw_text(
+        dc,
+        box_at(33, 72, WIDTH - 32, 123),
+        &detail,
+        if matched { amber } else { rgb(233, 232, 229) },
+        15,
+        Font::Body,
+        DT_WORDBREAK | DT_END_ELLIPSIS,
+    );
+    draw_text(
+        dc,
+        box_at(24, 134, WIDTH - 24, 162),
+        hint,
+        rgb(173, 176, 187),
+        13,
+        Font::Label,
+        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+    );
 }
 
 fn bounded_excerpt(detail: &str) -> String {
@@ -951,6 +1126,39 @@ mod tests {
         assert!(!shows_celebration(true, false, true));
         assert!(!shows_celebration(false, true, true));
         assert!(shows_celebration(true, true, true));
+    }
+
+    #[test]
+    fn preview_renders_without_arming_or_activating_and_expires() -> io::Result<()> {
+        let foreground = unsafe { GetForegroundWindow() };
+        preview(
+            null_mut(),
+            "Sample · Example target".into(),
+            ResultText::Miss,
+            false,
+        )?;
+        let window = PREVIEW.with(|slot| {
+            let state = slot.borrow();
+            let preview = state.as_ref().unwrap();
+            assert!(matches!(
+                preview.notice,
+                Notice::Result(ResultText::Miss, false)
+            ));
+            assert!(preview.burst.is_none());
+            preview.window
+        });
+        assert!(WATCH.with(|slot| slot.borrow().is_none()));
+        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+        let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
+        assert_eq!(style & BANNER_STYLE, BANNER_STYLE);
+        assert_eq!(
+            unsafe { SendMessageW(window, WM_NCHITTEST, 0, 0) },
+            HTTRANSPARENT as LRESULT
+        );
+        unsafe { SendMessageW(window, WM_TIMER, PREVIEW_TIMER, 0) };
+        assert_eq!(unsafe { IsWindow(window) }, 0);
+        assert!(PREVIEW.with(|slot| slot.borrow().is_none()));
+        Ok(())
     }
 
     #[test]

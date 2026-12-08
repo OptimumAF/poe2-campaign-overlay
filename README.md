@@ -14,9 +14,9 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | Permanent Rewards | Keep separate checklists for your characters. Recognized reward grants are checked automatically, and unconfirmed rewards can be checked by hand. |
 | Overlay Settings | Adjust the backdrop and opacity, lock objective rows for click-through, and see the watched log, last zone, and active checklist. **Preview overlay** lets you try placement and hotkeys from the desktop. |
 | Campaign Edition and Saved Progress | Choose a route and local profile, preview a character migration, and review saved checkmarks that could not be matched. [Campaign editions](docs/campaign-editions.md) |
-| Build Guidance and Quest Choices | Connect a PoB2 build, export to the in-game Build Planner, and save quest choices per build. Optional beta screen guidance adds manual scans for supported skill and passive-tree screens. |
+| Build Guidance and Quest Choices | Connect a PoB2 build, add it to the in-game Build Planner or save a `.build` copy, and save quest choices per build. Optional beta screen guidance adds manual scans for supported skill and passive-tree screens. |
 | Character Review | Watch a character’s PoB2 save, see the current area level, and get gear and support suggestions focused on **Low damage** or **Taking too much damage**. [Character Review](docs/character-review.md) |
-| Smart Rolling | Build a target from the offline starter catalog, exact custom entries, and minimum rolls. Preview a copied item and export a compatible stash or vendor search. Manual Check and Roll shortcuts start disabled. [Smart Rolling](docs/craft-check.md) |
+| Smart Rolling | Build a target from the offline starter catalog, exact custom entries, and minimum rolls. Preview a copied item or the Check banner and export a compatible stash or vendor search. Manual Check and Roll shortcuts start disabled. [Smart Rolling](docs/craft-check.md) |
 | Item Tools | Inspect a copied item, compare gear, check Waystones and Tablets against saved rules, trace a local loot filter, review Spirit reservation, and prepare trade briefs or SSF wish lists. Search and favorite tools and pin one result to the campaign HUD. [Item Tools](docs/item-tools.md) |
 
 ## Screenshots

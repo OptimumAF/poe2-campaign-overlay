@@ -26,6 +26,7 @@ const CATALOG_SOURCE: u16 = 416;
 const CUSTOM_FIELD: u16 = 417;
 const GAME_DESTINATION: u16 = 418;
 pub(super) const ADVANCED_RESULT: u16 = 419;
+const PREVIEW_BANNER: u16 = 420;
 const CUSTOM_FIELDS: [(&str, Field); 5] = [
     ("Tooltip line", Field::Tooltip),
     ("Unique name", Field::Unique),
@@ -44,6 +45,7 @@ pub(super) struct CraftControls {
     enabled: HWND,
     confetti: HWND,
     sample: HWND,
+    banner: HWND,
     paste: HWND,
     save: HWND,
     builder_tab: HWND,
@@ -183,6 +185,7 @@ impl CraftControls {
             builder_tab: button(BUILD_REGEX, "Build regex", (222, 114, 141, 32))?,
             advanced_tab: button(ADVANCED_REGEX, "Advanced regex", (372, 114, 158, 32))?,
             sample: button(CRAFT_PREVIEW, "Preview sample", (222, 507, 137, 31))?,
+            banner: button(PREVIEW_BANNER, "Preview Check banner", (636, 40, 181, 30))?,
             paste: button(PASTE_PREVIEW, "Preview clipboard", (366, 507, 140, 31))?,
             copy_search: button(COPY_SEARCH, "Copy game search", (513, 507, 151, 31))?,
             save: button(CRAFT_SAVE, "Save target", (671, 507, 146, 31))?,
@@ -261,6 +264,7 @@ impl CraftControls {
             self.enabled,
             self.confetti,
             self.sample,
+            self.banner,
             self.paste,
             self.save,
             self.builder_tab,
@@ -352,6 +356,7 @@ impl CraftControls {
         Some(match id {
             BUILD_REGEX => ("Build regex", !self.advanced),
             ADVANCED_REGEX => ("Advanced regex", self.advanced),
+            PREVIEW_BANNER => ("Preview Check banner", false),
             TOGGLE_ENTRY => ("Add / remove entry", false),
             REMOVE_ENTRY => ("Remove", false),
             ADD_CUSTOM => ("Add exact line", false),
@@ -480,6 +485,13 @@ impl CraftControls {
                     }
                 }
             }
+            (PREVIEW_BANNER, BN_CLICKED) => {
+                let result = self.preview_banner(window);
+                if let Err(error) = result {
+                    self.show_review(&error);
+                }
+                return Some(());
+            }
             (COPY_SEARCH, BN_CLICKED) if !self.advanced => {
                 if let Ok(search) = self.selection.game_search()
                     && smart_rolling::game_size(&search) <= self.game_limit()
@@ -532,6 +544,35 @@ impl CraftControls {
         for control in [self.review, self.advanced_result] {
             label(control, &text);
         }
+    }
+
+    fn preview_banner(&self, window: HWND) -> Result<(), String> {
+        let mut draft = self.values();
+        if draft.name.trim().is_empty() {
+            draft.name = "Draft target".into();
+        }
+        let target = draft.target().map_err(|error| {
+            format!("Set a valid crafting target, then preview the banner again. {error}")
+        })?;
+        let sample;
+        let (item, source) = if let Some((item, source)) = &self.preview {
+            (item.as_ref(), *source)
+        } else {
+            sample = ItemSnapshot::parse(CRAFT_SAMPLE).map_err(|error| error.to_string())?;
+            (&sample, "Sample")
+        };
+        let context = format!("{source} · {}", target.name);
+        let result = target.inspect_item(item);
+        let verdict = match &result {
+            CraftResult::Miss => "No match.".into(),
+            CraftResult::Match(text) => format!("Matched {text}"),
+        };
+        crate::craft_window::preview(window, context.clone(), result, draft.confetti)
+            .map_err(|error| format!("Could not show the Check banner. {error}"))?;
+        self.show_review(&format!(
+            "{context}\r\n{verdict}\r\nBanner closes after five seconds."
+        ));
+        Ok(())
     }
 
     fn render_list(&mut self, catalog_index: Option<usize>, selected: Option<usize>) {

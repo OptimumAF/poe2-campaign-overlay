@@ -8,6 +8,8 @@ The embedded starter catalog is available offline without PoB2. It covers common
 
 Use **Advanced regex** for hand-written patterns over the full English item copy. It highlights the first nonempty match. Use `(?i)` for case-insensitive matching, `|` for alternatives, and `(?m)` for line anchors. [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax)
 
+Choose **Preview Check banner** to see the current draft target’s match or miss in the gameplay-style banner. It uses the last previewed item or the built-in sample. The verdict stays in Settings after the banner closes in five seconds. Preview never arms Roll or asks the game to copy an item. It follows the current confetti and Windows animation settings.
+
 Name the target and choose **Save target**. Check **Enable in-game hotkeys** before saving if you want to use the shortcuts while PoE 2 is focused.
 
 | Control | What it does |

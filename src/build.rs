@@ -122,13 +122,9 @@ impl Link {
     }
 
     #[cfg(windows)]
-    pub fn export_planner(&self, selected: Option<&str>, log_path: &Path) -> io::Result<String> {
+    pub fn planner_title(&self, selected: Option<&str>, log_path: &Path) -> io::Result<String> {
         use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
 
-        let build = self
-            .build
-            .as_ref()
-            .ok_or_else(|| invalid("Connect a build first."))?;
         let name = if self.character.is_empty() {
             selected.unwrap_or("")
         } else {
@@ -148,13 +144,7 @@ impl Link {
             "{:04}-{:02}-{:02} {:02}-{:02}-{:02}",
             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
         );
-        let title = format!("{name} - Lv {level} - {timestamp}");
-        let folder = crate::windows::documents_directory()?
-            .join("My Games")
-            .join("Path of Exile 2")
-            .join("BuildPlanner");
-        build.export(&folder, &title)?;
-        Ok(title)
+        Ok(format!("{name} - Lv {level} - {timestamp}"))
     }
 
     pub fn validate_character(name: &str) -> io::Result<()> {
@@ -330,19 +320,26 @@ impl Build {
         })
     }
 
-    pub fn export(&self, folder: &Path, name: &str) -> io::Result<PathBuf> {
-        let mut planner = self.planner.clone();
-        planner["name"] = json!(name);
-        let target = folder.join(format!("{name}.build"));
-        if target.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "A build with that timestamp already exists. Try again in a second.",
-            ));
+    #[cfg(windows)]
+    pub fn export_to(&self, target: &Path, name: &str) -> io::Result<()> {
+        if !target
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("build"))
+        {
+            return Err(invalid("Use a .build filename for Path of Exile 2."));
         }
-        fs::create_dir_all(folder)?;
-        storage::write(&target, &planner)?;
-        Ok(target)
+        let mut planner = self.planner.clone();
+        planner
+            .as_object_mut()
+            .ok_or_else(|| {
+                invalid("The linked build has no planner data. Reconnect a valid build.")
+            })?
+            .insert("name".into(), json!(name));
+        if let Some(folder) = target.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        storage::write_new(target, &planner)
     }
 }
 
@@ -517,5 +514,34 @@ mod tests {
         let build = Build::import(&raw.to_string(), None).unwrap();
         assert_eq!(build.planner, raw);
         assert_eq!(build.skills[0].gem.name, "Lightning Rod");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn planner_export_round_trips_and_cannot_overwrite_an_existing_file() -> io::Result<()> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!("planner-export-{stamp}"));
+        let target = folder.join("Example_Ranger.build");
+        let plan = json!({
+            "name": "Fixture",
+            "skills": [{"id": "Metadata/Items/Gem/SkillGemLightningRod"}],
+            "passives": [{"id": "fixture-passive", "level_interval": [2, 14]}]
+        });
+        let build = Build::import(&plan.to_string(), None)?;
+        build.export_to(&target, "Example_Ranger - Lv 14")?;
+        let output = fs::read_to_string(&target)?;
+        let reimported = Build::import(&output, None)?;
+        assert_eq!(reimported.name, "Example_Ranger - Lv 14");
+        assert_eq!(reimported.planner["passives"], plan["passives"]);
+        let error = build.export_to(&target, "Other plan").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&target)?, output);
+        assert_eq!(fs::read_dir(&folder)?.count(), 1);
+        fs::remove_file(target)?;
+        fs::remove_dir(folder)
     }
 }

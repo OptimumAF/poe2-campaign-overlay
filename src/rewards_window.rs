@@ -21,8 +21,8 @@ use windows_sys::{
             Controls::{
                 DRAWITEMSTRUCT,
                 Dialogs::{
-                    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
-                    OPENFILENAMEW,
+                    CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST,
+                    OFN_NOCHANGEDIR, OFN_NOTESTFILECREATE, OFN_PATHMUSTEXIST, OPENFILENAMEW,
                 },
                 EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETSEL, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
                 InitCommonControlsEx, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, SetWindowTheme,
@@ -113,6 +113,7 @@ const LINK_BUILD: u16 = 141;
 const CLEAR_BUILD: u16 = 142;
 const OPEN_POB: u16 = 143;
 const EXPORT_PLANNER: u16 = 144;
+const SAVE_PLANNER_COPY: u16 = 235;
 const SCREEN_GUIDANCE_BETA: u16 = 145;
 const PROGRESS_NAV: u16 = 146;
 const PROGRESS_REPORT: u16 = 147;
@@ -255,7 +256,7 @@ struct Dialog {
     reward_fields: [HWND; 3],
     settings_fields: [HWND; 6],
     tracking_fields: [HWND; 7],
-    build_fields: [HWND; 9],
+    build_fields: [HWND; 10],
     progress_report: HWND,
     edition: EditionControls,
     craft: CraftControls,
@@ -1054,7 +1055,7 @@ impl Dialog {
             window,
             w!("BUTTON"),
             "Connect build",
-            (222, 363, 152, 36),
+            (222, 363, 136, 36),
             LINK_BUILD,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
@@ -1062,7 +1063,7 @@ impl Dialog {
             window,
             w!("BUTTON"),
             "Disconnect build",
-            (386, 363, 152, 36),
+            (366, 363, 136, 36),
             CLEAR_BUILD,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
@@ -1070,8 +1071,16 @@ impl Dialog {
             window,
             w!("BUTTON"),
             "Add to Build Planner",
-            (550, 363, 185, 36),
+            (510, 363, 175, 36),
             EXPORT_PLANNER,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let save_planner_copy = control(
+            window,
+            w!("BUTTON"),
+            "Save copy…",
+            (693, 363, 124, 36),
+            SAVE_PLANNER_COPY,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
         let beta_control = control(
@@ -1265,6 +1274,7 @@ impl Dialog {
                 clear,
                 export_control,
                 beta_control,
+                save_planner_copy,
             ],
             progress_report,
             edition,
@@ -1804,19 +1814,44 @@ impl Dialog {
         Ok(next)
     }
 
-    fn export_build(&mut self) {
+    fn export_build(&mut self, copy: bool) {
         if self.preview {
             return;
         }
-        let result = self
-            .build_with_character_details()
-            .and_then(|link| link.export_planner(self.checklist.active_name(), &self.log_path));
+        let result = (|| {
+            let link = self.build_with_character_details()?;
+            let build = link.build.as_ref().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Connect a build first.")
+            })?;
+            let title = link.planner_title(self.checklist.active_name(), &self.log_path)?;
+            let filename = format!("{title}.build");
+            let file = if copy {
+                let Some(path) = save_planner_file(self.window, &filename)? else {
+                    return Ok(None);
+                };
+                path
+            } else {
+                crate::windows::documents_directory()?
+                    .join("My Games")
+                    .join("Path of Exile 2")
+                    .join("BuildPlanner")
+                    .join(filename)
+            };
+            build.export_to(&file, &title)?;
+            Ok::<_, io::Error>(Some((title, file)))
+        })();
         self.build_status = Some(match result {
-            Ok(title) => {
+            Ok(None) => return,
+            Ok(Some((_, path))) if copy => format!(
+                "Saved {}. To use it in PoE 2, place it in the BuildPlanner folder.",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy(),
+            ),
+            Ok(Some((title, path))) => {
                 let text = wide(&format!(
-                    "Open the passive tree in PoE 2, then open Build Planner in the upper left and select:
-
-{title}"
+                    "Saved {title}.\r\n\r\nOpen Passive Skills in PoE 2. In the upper-left Build Planner menu, choose this plan.\r\n\r\nFile: {}",
+                    path.display(),
                 ));
                 unsafe {
                     MessageBoxW(
@@ -1828,7 +1863,16 @@ impl Dialog {
                 }
                 format!("Added {title} to Build Planner.")
             }
-            Err(error) => format!("Could not add the build. {error}"),
+            Err(error) if copy && error.kind() == io::ErrorKind::AlreadyExists => {
+                "A file already uses that name. Choose Save copy… and enter a different name."
+                    .into()
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                "A plan already uses this timestamp. Try Add to Build Planner again in a second."
+                    .into()
+            }
+            Err(error) if copy => format!("Could not save the build copy. {error}"),
+            Err(error) => format!("Could not add to Build Planner. {error}"),
         });
         self.refresh(None);
     }
@@ -1841,8 +1885,8 @@ impl Dialog {
             }
             return Some(());
         }
-        if id == EXPORT_PLANNER {
-            self.export_build();
+        if matches!(id, EXPORT_PLANNER | SAVE_PLANNER_COPY) {
+            self.export_build(id == SAVE_PLANNER_COPY);
             return Some(());
         }
         if id == SCREEN_GUIDANCE_BETA {
@@ -2135,7 +2179,7 @@ impl Dialog {
             draw_text(
                 dc,
                 box_at(222, 411, 817, 445),
-                "In PoE 2, select the exported build from the upper-left menu of the passive tree.",
+                "Add the plan to PoE 2, or save a .build copy to a folder you choose.",
                 MUTED,
                 14,
                 Font::Body,
@@ -2396,6 +2440,7 @@ impl Dialog {
             LINK_BUILD => ("Connect build", false),
             OPEN_POB => ("Use open PoB2 build", false),
             EXPORT_PLANNER => ("Add to Build Planner", false),
+            SAVE_PLANNER_COPY => ("Save copy…", false),
             CLEAR_BUILD => ("Disconnect build", false),
             SAVE_CHOICE => ("Save choice", false),
             QUEST_OPEN_BUILD => ("Open Build Guidance", false),
@@ -2433,6 +2478,7 @@ impl Dialog {
             CLEAR_BUILD,
             OPEN_POB,
             EXPORT_PLANNER,
+            SAVE_PLANNER_COPY,
             EDITION_PREVIEW,
             EDITION_SAVE,
             CRAFT_PREVIEW,
@@ -2901,6 +2947,10 @@ impl Dialog {
                 self.export_control,
                 i32::from(!self.preview && self.linked.build.is_some()),
             );
+            EnableWindow(
+                GetDlgItem(self.window, i32::from(SAVE_PLANNER_COPY)),
+                i32::from(!self.preview && self.linked.build.is_some()),
+            );
             SendMessageW(
                 self.beta_control,
                 BM_SETCHECK,
@@ -3332,6 +3382,39 @@ unsafe extern "system" fn window_proc(
 
 fn browse_build(owner: HWND) -> Option<PathBuf> {
     browse_file(owner, "PoE 2 builds\0*.xml;*.build\0All files\0*.*\0")
+}
+
+fn save_planner_file(owner: HWND, filename: &str) -> io::Result<Option<PathBuf>> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let mut selected = [0_u16; 32_768];
+    let filename = wide(filename);
+    selected[..filename.len()].copy_from_slice(&filename);
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: w!("PoE 2 Build Planner (*.build)\0*.build\0"),
+        lpstrFile: selected.as_mut_ptr(),
+        nMaxFile: selected.len() as u32,
+        lpstrDefExt: w!("build"),
+        lpstrTitle: w!("Save a Build Planner copy"),
+        Flags: OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_NOTESTFILECREATE,
+        ..Default::default()
+    };
+    if unsafe { GetSaveFileNameW(&mut dialog) } == 0 {
+        let error = unsafe { CommDlgExtendedError() };
+        return if error == 0 {
+            Ok(None)
+        } else {
+            Err(io::Error::other(format!(
+                "The Save dialog returned error {error:#x}."
+            )))
+        };
+    }
+    let end = selected
+        .iter()
+        .position(|&ch| ch == 0)
+        .unwrap_or(selected.len());
+    Ok(Some(PathBuf::from(OsString::from_wide(&selected[..end]))))
 }
 
 fn browse_file(owner: HWND, spec: &str) -> Option<PathBuf> {

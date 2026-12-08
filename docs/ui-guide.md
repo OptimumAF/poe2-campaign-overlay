@@ -20,4 +20,9 @@ Settings and tools share the dark canvas, grouped navigation, owner-drawn button
 - **Stale or invalid** · An edited rule clears the prior result and disables pinning and copying the previous search. Point to Check. Explain parse errors in the result panel and keep the draft available for correction.
 - **Implementation** · [waystone_controls.rs](../src/waystone_controls.rs) owns input and display state. [waystone_check.rs](../src/waystone_check.rs) evaluates the rules. The shared footer in `Dialog::refresh_status` carries the character and league without occupying the tool's input area.
 
+## Test with disposable inputs
+
+- **Smart Rolling** · Enter a draft Advanced regex and choose **Preview Check banner** with an Attack Speed match and then a miss. Confirm the result in Settings, unchanged focus, and automatic dismissal. [craft_window.rs](../src/craft_window.rs) shares the renderer with the live banner and keeps the preview separate from the Check and Roll handlers.
+- **Build Guidance** · Link a synthetic build and use **Save copy…** to exercise export to a scratch folder. Reopen the file as a build and try exporting to the same filename to verify the original survives. Use **Add to Build Planner** for the in-game handoff path. [build.rs](../src/build.rs) validates the export and [storage.rs](../src/storage.rs) publishes it without overwriting an existing plan.
+
 Use the [UI acceptance checklist](ui-acceptance.md) when adding or changing a surface.
