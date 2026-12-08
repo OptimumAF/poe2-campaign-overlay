@@ -606,7 +606,7 @@ impl StatusWindow {
         true
     }
 
-    pub fn update(&mut self, status: Status, event: EventKind) {
+    pub fn update(&mut self, status: Status, event: EventKind, hud_continues: bool) {
         if self.status != Some(status) {
             self.dismissed = false;
         }
@@ -621,7 +621,9 @@ impl StatusWindow {
             }
         }
         let show = self.shown_on_request
-            || (!self.dismissed && !matches!(status, Status::Attached | Status::Unfocused));
+            || (!self.dismissed
+                && !hud_continues
+                && !matches!(status, Status::Attached | Status::Unfocused));
         unsafe {
             if show != (IsWindowVisible(self.handle) != 0) {
                 ShowWindow(self.handle, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -953,13 +955,13 @@ mod tests {
             (Status::Minimized, "PoE 2 is minimized"),
             (Status::Hidden, "Campaign HUD is hidden"),
         ] {
-            window.update(state, EventKind::SessionBoundary);
+            window.update(state, EventKind::SessionBoundary, false);
             let mut title = [0; 128];
             let size = unsafe { GetWindowTextW(window.heading, &mut title[0], 128) };
             assert_eq!(String::from_utf16_lossy(&title[..size as usize]), expected);
             assert_ne!(unsafe { GetWindowTextLengthW(window.detail) }, 0);
         }
-        window.update(Status::Attached, EventKind::SupportedZone);
+        window.update(Status::Attached, EventKind::SupportedZone, false);
         assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
         window.show();
         assert_ne!(unsafe { IsWindowVisible(window.handle) }, 0);

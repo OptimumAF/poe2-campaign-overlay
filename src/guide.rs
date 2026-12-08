@@ -32,6 +32,8 @@ pub struct Page {
     #[serde(default)]
     act_exit: bool,
     next: Option<String>,
+    branch_plan: Option<BranchPlan>,
+    route_gate: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +49,7 @@ pub struct ObjectiveRules {
     #[serde(default)]
     id: String,
     enter: Option<String>,
-    after: Option<String>,
+    after: Option<Prerequisites>,
     hide_after: Option<String>,
     destination: Option<String>,
     #[serde(default)]
@@ -56,6 +58,44 @@ pub struct ObjectiveRules {
     optional: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Prerequisites {
+    One(String),
+    All(Vec<String>),
+}
+
+impl ObjectiveRules {
+    fn prerequisites(&self) -> &[String] {
+        match &self.after {
+            Some(Prerequisites::One(id)) => std::slice::from_ref(id),
+            Some(Prerequisites::All(ids)) => ids,
+            None => &[],
+        }
+    }
+
+    fn pending(&self, checked: &impl Fn(&str) -> bool) -> bool {
+        self.visible(checked) && !checked(&self.id)
+    }
+
+    fn visible(&self, checked: &impl Fn(&str) -> bool) -> bool {
+        self.prerequisites().iter().all(|id| checked(id))
+            && self.hide_after.as_deref().is_none_or(|id| !checked(id))
+    }
+}
+
+#[derive(Deserialize)]
+struct BranchPlan {
+    after: String,
+    before: String,
+    choices: Vec<Branch>,
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    start: String,
+    objective: String,
+}
 impl Step {
     pub fn text(&self) -> &str {
         match self {
@@ -103,6 +143,12 @@ impl Step {
 impl Page {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    fn town(&self) -> bool {
+        self.areas
+            .iter()
+            .any(|area| area.to_ascii_lowercase().ends_with("_town"))
     }
 
     fn objectives(&self) -> impl Iterator<Item = &Step> {
@@ -309,6 +355,37 @@ impl Guide {
                     page.title
                 )));
             }
+            if let Some(gate) = &page.route_gate
+                && self
+                    .objective_ids
+                    .get(gate)
+                    .is_none_or(|&(at, _)| at == position)
+            {
+                return Err(io::Error::other(format!(
+                    "Invalid route gate {gate} on {}",
+                    page.title
+                )));
+            }
+            if let Some(plan) = &page.branch_plan {
+                let mut entries = BTreeSet::new();
+                if plan.choices.is_empty()
+                    || plan.after == plan.before
+                    || !self.has_objective(&plan.after)
+                    || !self.has_objective(&plan.before)
+                    || plan.choices.iter().any(|branch| {
+                        !self.has_objective(&branch.objective)
+                            || !entries.insert(&branch.objective)
+                            || self
+                                .find_reference(&branch.start)
+                                .is_none_or(|at| at == position)
+                    })
+                {
+                    return Err(io::Error::other(format!(
+                        "Invalid branch plan on {}",
+                        page.title
+                    )));
+                }
+            }
             for rules in page.objectives().filter_map(Step::rules) {
                 for destination in [&rules.destination, &rules.enter].into_iter().flatten() {
                     let target = self.find_reference(destination);
@@ -329,10 +406,19 @@ impl Guide {
                         page.title
                     )));
                 }
-                let mut seen = BTreeSet::from([rules.id.as_str()]);
-                let mut after = rules.after.as_deref();
-                while let Some(id) = after {
-                    if !seen.insert(id) || rules.hide_after.as_deref() == Some(id) {
+                let mut visiting = BTreeSet::new();
+                let mut verified = BTreeSet::new();
+                let mut stack = vec![(rules.id.as_str(), false)];
+                while let Some((id, finished)) = stack.pop() {
+                    if finished {
+                        visiting.remove(id);
+                        verified.insert(id);
+                        continue;
+                    }
+                    if verified.contains(id) {
+                        continue;
+                    }
+                    if !visiting.insert(id) || rules.hide_after.as_deref() == Some(id) {
                         return Err(io::Error::other(format!(
                             "Conflicting objective dependency {id} on {}",
                             page.title
@@ -344,13 +430,18 @@ impl Guide {
                             page.title
                         )));
                     };
-                    after = prerequisite.after.as_deref();
+                    stack.push((id, true));
+                    stack.extend(
+                        prerequisite
+                            .prerequisites()
+                            .iter()
+                            .map(|id| (id.as_str(), false)),
+                    );
                 }
             }
         }
         Ok(())
     }
-
     pub fn find(&self, area: &str) -> Option<usize> {
         self.index.get(&area.to_ascii_lowercase()).copied()
     }
@@ -761,10 +852,94 @@ impl Tracker {
         if self.follow {
             self.sync_zone();
         }
+        changed |= self.update_route_return(previous, next);
         changed |= self.remember_zone();
         changed
     }
 
+    fn update_route_return(&mut self, previous: Option<usize>, next: Option<usize>) -> bool {
+        if !self.follow || self.detour_page().is_some() || self.zone.is_none() {
+            return false;
+        }
+        let target = next.and_then(|index| {
+            let gate = self.guide.pages[index].route_gate.as_deref()?;
+            if self.route_confirmed(gate) {
+                return None;
+            }
+            self.guide
+                .objective_ids
+                .get(gate)
+                .map(|&(source, _)| source)
+        });
+        let route = self.route_profile();
+        let existing = self
+            .sessions
+            .get(route)
+            .and_then(|session| session.return_to.as_deref());
+        let mut wanted = target.map(|index| self.guide.pages[index].id.as_str());
+        let arrived = next.is_some_and(|index| Some(self.guide.pages[index].id()) == existing);
+        let to_town = next.is_some_and(|index| self.guide.pages[index].town());
+        if wanted.is_none() && !arrived && (to_town || next.is_none()) {
+            wanted = existing.or_else(|| {
+                let source = &self.guide.pages[previous?];
+                let pending = self.pending_story_on(source).is_some();
+                (!source.town() && pending).then_some(source.id.as_str())
+            });
+        }
+        if wanted == existing {
+            return false;
+        }
+        let wanted = wanted.map(str::to_owned);
+        self.sessions.entry(route.to_owned()).or_default().return_to = wanted;
+        true
+    }
+
+    fn pending_story_on<'a>(&self, page: &'a Page) -> Option<&'a ObjectiveRules> {
+        page.steps
+            .iter()
+            .filter_map(Step::rules)
+            .find(|rules| !rules.optional && rules.pending(&|id| self.completed_key(id)))
+    }
+
+    pub fn route_return(&self) -> Option<(&str, Option<&str>)> {
+        if !self.follow || self.detour_page().is_some() || self.atlas() {
+            return None;
+        }
+        let target = self
+            .sessions
+            .get(self.route_profile())?
+            .return_to
+            .as_deref()?;
+        let page = self.guide.page_with_id(target)?;
+        let actionable_errand = self
+            .zone
+            .as_deref()
+            .and_then(|area| self.guide.find(area))
+            .is_some_and(|at| {
+                self.guide.pages[at]
+                    .objectives()
+                    .filter_map(Step::rules)
+                    .any(|rules| rules.town_errand && rules.pending(&|id| self.completed_key(id)))
+            });
+        if actionable_errand {
+            return None;
+        }
+        let objective = self.pending_story_on(page).map(|rules| rules.text.as_str());
+        Some((&page.title, objective))
+    }
+    pub fn follow_current_zone(&mut self) -> bool {
+        let route = self.route_profile().to_owned();
+        if self
+            .sessions
+            .get_mut(&route)
+            .and_then(|session| session.return_to.take())
+            .is_none()
+        {
+            return false;
+        }
+        self.remember_zone();
+        true
+    }
     pub fn logged_character(&self) -> Option<&str> {
         self.reward_session.character()
     }
@@ -832,7 +1007,7 @@ impl Tracker {
     }
 
     fn remember_zone(&mut self) -> bool {
-        if self.atlas() || self.detour_page().is_some() {
+        if self.atlas() || self.detour_page().is_some() || self.route_return().is_some() {
             return false;
         }
         let Some((name, area)) = self.session_character().zip(self.zone.as_deref()) else {
@@ -882,11 +1057,7 @@ impl Tracker {
                 .get(&key)
                 .is_some_and(|items| items.contains(id))
         };
-        let pending = |rules: &ObjectiveRules| {
-            rules.after.as_deref().is_none_or(checked)
-                && !rules.hide_after.as_deref().is_some_and(checked)
-                && !checked(&rules.id)
-        };
+        let pending = |rules: &ObjectiveRules| rules.pending(&checked);
         let town = self
             .guide
             .pages
@@ -899,7 +1070,13 @@ impl Tracker {
                     .find(|rules| rules.town_errand && pending(rules))
                     .map(|rules| (candidate, rules))
             });
-        let next = if let Some((town_page, _)) =
+        let next = if let Some(target) = session
+            .return_to
+            .as_deref()
+            .and_then(|id| self.guide.page_with_id(id))
+        {
+            Some(target.title.clone())
+        } else if let Some((town_page, _)) =
             town.filter(|(town, _)| page.is_none_or(|page| page.id != town.id))
         {
             Some(town_page.title.clone())
@@ -928,18 +1105,9 @@ impl Tracker {
     }
 
     fn step_visible(&self, step: &Step) -> bool {
-        step.rules().is_none_or(|rules| {
-            rules
-                .after
-                .as_deref()
-                .is_none_or(|id| self.completed_key(id))
-                && !rules
-                    .hide_after
-                    .as_deref()
-                    .is_some_and(|id| self.completed_key(id))
-        })
+        step.rules()
+            .is_none_or(|rules| rules.visible(&|id| self.completed_key(id)))
     }
-
     fn profile_for_objective(&self, key: &str) -> &str {
         let profile = self.route_profile();
         if profile.is_empty()
@@ -989,19 +1157,60 @@ impl Tracker {
             .min_by_key(|objective| objective.optional)
     }
 
+    fn route_confirmed(&self, objective: &str) -> bool {
+        let mut pending = vec![objective];
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if !self.completed_key(id) {
+                return false;
+            }
+            if let Some(rules) = self.guide.objective(id).and_then(Step::rules) {
+                pending.extend(rules.prerequisites().iter().map(String::as_str));
+            }
+        }
+        true
+    }
+    fn branch_destination(&self, page: &Page) -> Option<&str> {
+        let plan = page.branch_plan.as_ref()?;
+        if !self.route_confirmed(&plan.after) || self.route_confirmed(&plan.before) {
+            return None;
+        }
+        let branch = plan
+            .choices
+            .iter()
+            .find(|branch| !self.route_confirmed(&branch.objective))?;
+        self.guide
+            .find_reference(&branch.start)
+            .map(|index| self.guide.pages[index].title.as_str())
+    }
+
     pub fn objective_destination(&self, index: usize) -> Option<&str> {
-        let rules = self.guide.pages[self.page].objective(index)?.rules()?;
-        let reference = rules.destination.as_deref().or(rules.enter.as_deref())?;
-        let page = self.guide.find_reference(reference)?;
-        Some(&self.guide.pages[page].title)
+        let page = &self.guide.pages[self.page];
+        let rules = page.objective(index)?.rules()?;
+        if let Some(reference) = rules.destination.as_deref().or(rules.enter.as_deref()) {
+            return self
+                .guide
+                .find_reference(reference)
+                .map(|index| self.guide.pages[index].title.as_str());
+        }
+        page.branch_plan
+            .as_ref()
+            .filter(|plan| plan.before == rules.id)?;
+        self.branch_destination(page)
     }
 
     pub fn completed_page_destination(&self) -> Option<&str> {
         let page = &self.guide.pages[self.page];
-        page.next
-            .as_deref()
-            .and_then(|reference| self.guide.find_reference(reference))
-            .map(|index| self.guide.pages[index].title.as_str())
+        self.branch_destination(page)
+            .or_else(|| {
+                page.next
+                    .as_deref()
+                    .and_then(|reference| self.guide.find_reference(reference))
+                    .map(|index| self.guide.pages[index].title.as_str())
+            })
             .or_else(|| {
                 self.objectives()
                     .filter(|objective| objective.checked && !objective.optional)
@@ -1022,26 +1231,34 @@ impl Tracker {
             );
         }
         let rules = step.rules();
-        let mut explanation = match rules
-            .and_then(|rules| rules.after.as_deref())
-            .and_then(|id| self.guide.objective(id))
-        {
-            Some(prerequisite) => {
-                format!(
-                    "Shown after this step was confirmed: {}",
-                    prerequisite.text()
-                )
-            }
-            None if index >= page.steps.len() => {
-                format!("Optional campaign reward listed for {}.", page.title)
-            }
-            None if self.follow
-                && self.zone.as_deref().and_then(|area| self.guide.find(area))
-                    == Some(self.page) =>
+        let prerequisites = rules.map_or(&[][..], ObjectiveRules::prerequisites);
+        let mut explanation = if prerequisites.len() > 1 {
+            format!(
+                "Shown after all {} prerequisite steps were confirmed.",
+                prerequisites.len()
+            )
+        } else {
+            match rules
+                .and_then(|rules| rules.prerequisites().first())
+                .and_then(|id| self.guide.objective(id))
             {
-                format!("The game log placed you in {}.", page.title)
+                Some(prerequisite) => {
+                    format!(
+                        "Shown after this step was confirmed: {}",
+                        prerequisite.text()
+                    )
+                }
+                None if index >= page.steps.len() => {
+                    format!("Optional campaign reward listed for {}.", page.title)
+                }
+                None if self.follow
+                    && self.zone.as_deref().and_then(|area| self.guide.find(area))
+                        == Some(self.page) =>
+                {
+                    format!("The game log placed you in {}.", page.title)
+                }
+                None => format!("This step belongs to the {} guide page.", page.title),
             }
-            None => format!("This step belongs to the {} guide page.", page.title),
         };
         if let Some(destination) = rules
             .and_then(|rules| rules.enter.as_deref())
@@ -1112,6 +1329,7 @@ impl Tracker {
         }
         self.follow = !self.follow;
         if self.follow {
+            self.follow_current_zone();
             self.sync_zone();
         }
     }
@@ -1853,6 +2071,8 @@ mod tests {
                 json!({"id":"a","text":"First","after":"b"}),
             ),
             ("/pages/0/steps/1/after", json!("missing")),
+            ("/pages/0/steps/1/after", json!(["a", "missing"])),
+            ("/pages/0/steps/1/after", json!(["a", "b"])),
             ("/pages/0/steps/1/id", json!("a")),
             ("/pages/0/reward/id", json!("b")),
             (
@@ -2245,6 +2465,8 @@ mod tests {
         );
         tracker.on_zone(Some("G1_2".into()));
         tracker.on_zone(Some("G1_town".into()));
+        assert!(!tracker.checked(0));
+        assert!(tracker.toggle_objective(0));
         assert!(tracker.next_objective().is_none());
         assert_eq!(tracker.completed_page_destination(), Some("Clearfell"));
         tracker.on_zone(Some("G1_2".into()));
@@ -2254,6 +2476,223 @@ mod tests {
         assert_eq!(tracker.completed_page_destination(), Some("The Grelwood"));
     }
 
+    fn enter_area(tracker: &mut Tracker, area: &str) {
+        tracker.on_zone(Some(area.into()));
+    }
+
+    fn check_step(tracker: &mut Tracker, id: &str) {
+        let (page, index) = tracker.guide.objective_ids[id];
+        assert_eq!(tracker.page, page, "expected the route page for {id}");
+        assert!(!tracker.checked(index), "{id} is already confirmed");
+        assert!(tracker.toggle_objective(index), "{id} must be available");
+    }
+
+    fn next_step(tracker: &Tracker) -> Option<&str> {
+        let next = tracker.next_objective()?;
+        tracker.guide.pages[tracker.page]
+            .objective(next.index)
+            .map(Step::id)
+    }
+
+    #[test]
+    fn horn_branches_accept_either_order_and_gate_the_town_hand_in() {
+        let branches = [
+            ("G2_5_2", "mastodon-tusks", "Mastodon Badlands"),
+            ("G2_4_3", "free-halani", "Keth"),
+            ("G2_7", "zalmaraths-ruby", "Valley of the Titans"),
+        ];
+        for order in [[0, 1, 2], [2, 0, 1]] {
+            let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+            tracker.select_profile(Some("Fixture_Ranger".into()));
+            enter_area(&mut tracker, "G2_3");
+            check_step(&mut tracker, "face-jamanra");
+            enter_area(&mut tracker, "G2_town");
+            assert_eq!(tracker.completed_page_destination(), Some(branches[0].2));
+            let mut remaining = BTreeSet::from([0, 1, 2]);
+            for branch in order {
+                let (zone, goal, _) = branches[branch];
+                enter_area(&mut tracker, zone);
+                assert!(
+                    !tracker.completed_key(goal),
+                    "visiting a zone cannot claim {goal}"
+                );
+                if branch == 1 {
+                    check_step(&mut tracker, "azarian");
+                }
+                check_step(&mut tracker, goal);
+                enter_area(&mut tracker, "G2_town");
+                remaining.remove(&branch);
+                if let Some(&first) = remaining.first() {
+                    assert_eq!(
+                        tracker.completed_page_destination(),
+                        Some(branches[first].2)
+                    );
+                    assert!(tracker.next_objective().is_none());
+                }
+            }
+            assert_eq!(next_step(&tracker), Some("hand-in-horn-components"));
+            check_step(&mut tracker, "hand-in-horn-components");
+            assert_eq!(next_step(&tracker), Some("sound-horn"));
+            check_step(&mut tracker, "sound-horn");
+            assert_eq!(tracker.completed_page_destination(), Some("Deshar"));
+            enter_area(&mut tracker, "G2_8");
+            assert!(tracker.route_return().is_none());
+            enter_area(&mut tracker, "G2_town");
+            assert!(
+                tracker.next_objective().is_none(),
+                "do not repeat the horn hand-in"
+            );
+            let (_, index) = tracker.guide.objective_ids["hand-in-horn-components"];
+            assert!(tracker.toggle_objective(index));
+            assert_eq!(next_step(&tracker), Some("hand-in-horn-components"));
+            enter_area(&mut tracker, "G2_8");
+            assert_eq!(
+                tracker.route_return().map(|(page, _)| page),
+                Some("Ardura Caravan")
+            );
+        }
+    }
+
+    #[test]
+    fn island_branches_accept_either_order_without_assuming_where_the_pieces_are() {
+        let branches = [
+            ("G4_3_2", "defeat-diamora", "Whakapanu Island"),
+            ("G4_7", "shrike-island-map-piece", "Shrike Island"),
+            ("G4_5_2", "defeat-prisoner", "The Abandoned Prison"),
+            ("G4_1_2", "follow-lava-to-objective", "Isle of Kin"),
+        ];
+        for order in [[0, 1, 2], [3, 2, 0]] {
+            let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+            enter_area(&mut tracker, "G4_town");
+            check_step(&mut tracker, "makorus-boat-charter");
+            let mut remaining = BTreeSet::from([0, 1, 2, 3]);
+            for branch in order {
+                let (zone, goal, _) = branches[branch];
+                let next = tracker.next_objective().unwrap();
+                assert_eq!(
+                    tracker.objective_destination(next.index),
+                    Some(branches[*remaining.first().unwrap()].2)
+                );
+                enter_area(&mut tracker, zone);
+                assert!(!tracker.completed_key(goal));
+                check_step(&mut tracker, goal);
+                enter_area(&mut tracker, "G4_town");
+                remaining.remove(&branch);
+                assert_eq!(next_step(&tracker), Some("sail-for-third-edict"));
+            }
+            check_step(&mut tracker, "sail-for-third-edict");
+            assert_eq!(next_step(&tracker), Some("hand-in-island-objectives"));
+            check_step(&mut tracker, "hand-in-island-objectives");
+            assert_eq!(tracker.completed_page_destination(), Some("Arastas"));
+            enter_area(&mut tracker, "G4_8b");
+            assert!(tracker.route_return().is_none());
+            enter_area(&mut tracker, "G4_town");
+            assert_ne!(next_step(&tracker), Some("hand-in-island-objectives"));
+        }
+    }
+
+    #[test]
+    fn town_and_unknown_area_keep_a_pending_story_step_across_restart() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        enter_area(&mut tracker, "G2_5_2");
+        enter_area(&mut tracker, "G2_town");
+        let expected = tracker
+            .guide
+            .objective_text("mastodon-tusks")
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            tracker.route_return(),
+            Some(("The Bone Pits", Some(expected.as_str())))
+        );
+        enter_area(&mut tracker, "Fixture_Hideout");
+        assert!(!tracker.completed_key("mastodon-tusks"));
+        let saved = serde_json::to_vec(&tracker.progress()).unwrap();
+        let mut restored = Tracker::new(
+            Guide::load(None).unwrap(),
+            serde_json::from_slice(&saved).unwrap(),
+        );
+        restored.select_profile(Some("Fixture_Monk".into()));
+        assert!(restored.route_return().is_none());
+        restored.select_profile(Some("Fixture_Ranger".into()));
+        assert_eq!(
+            restored.route_return(),
+            Some(("The Bone Pits", Some(expected.as_str())))
+        );
+        assert_eq!(
+            restored.take_resume().unwrap().next.as_deref(),
+            Some("The Bone Pits")
+        );
+        enter_area(&mut restored, "G2_5_2");
+        assert!(restored.route_return().is_none());
+        assert_eq!(next_step(&restored), Some("mastodon-tusks"));
+    }
+
+    #[test]
+    fn town_errand_takes_precedence_then_the_unrelated_return_reappears() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        enter_area(&mut tracker, "G2_8");
+        check_step(&mut tracker, "deshar-final-letter");
+        assert!(tracker.follow_current_zone());
+        enter_area(&mut tracker, "G2_5_2");
+        enter_area(&mut tracker, "G2_town");
+        assert!(tracker.route_return().is_none());
+        check_step(&mut tracker, "hand-in-final-letter");
+        assert_eq!(
+            tracker.route_return().map(|(page, _)| page),
+            Some("The Bone Pits")
+        );
+        assert!(!tracker.completed_key("mastodon-tusks"));
+    }
+    #[test]
+    fn a_party_zone_visit_grants_no_boss_item_or_reward_credit() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker.select_profile(Some("Fixture_Local".into()));
+        enter_area(&mut tracker, "G4_town");
+        check_step(&mut tracker, "makorus-boat-charter");
+        enter_area(&mut tracker, "G4_8b");
+        assert_eq!(
+            tracker.route_return().map(|(page, _)| page),
+            Some("Kingsmarch")
+        );
+        enter_area(&mut tracker, "G4_town");
+        assert!(tracker.route_return().is_none());
+        enter_area(&mut tracker, "G4_8b");
+        assert!(tracker.follow_current_zone());
+        assert!(tracker.follow);
+        assert!(tracker.route_return().is_none());
+        enter_area(&mut tracker, "G4_10");
+        assert!(!tracker.completed_key("defeat-torvian"));
+        assert!(!tracker.completed_key("hand-in-island-objectives"));
+        enter_area(&mut tracker, "G4_4_1");
+        enter_area(&mut tracker, "G4_4_2");
+        assert!(!tracker.completed_key("pay-respects"));
+        enter_area(&mut tracker, "G1_2");
+        tracker.apply_log(Update {
+            replay: false,
+            events: vec![
+                Event::Area(crate::client_log::Area {
+                    id: "G1_2".into(),
+                    level: 4,
+                }),
+                Event::Reward {
+                    character: Some("Fixture_Party".into()),
+                    effect: BEIRA_EFFECT,
+                },
+            ],
+        });
+        assert!(!tracker.completed_key(BEIRA_OBJECTIVE));
+        assert!(
+            tracker
+                .detected_rewards()
+                .get("fixture_party")
+                .unwrap()
+                .claimed
+                .contains("beira")
+        );
+        assert!(tracker.detected_rewards().get("fixture_local").is_none());
+    }
     #[test]
     fn clearfell_only_offers_the_rune_hand_in_after_confirmed_collection() {
         fn indices(tracker: &Tracker) -> Vec<usize> {
@@ -2272,7 +2711,8 @@ mod tests {
         assert_eq!(indices(&tracker), [0]);
         tracker.on_zone(Some("G1_town".into()));
         assert_eq!(indices(&tracker), [0]);
-        assert!(tracker.checked(0));
+        assert!(!tracker.checked(0));
+        assert!(tracker.toggle_objective(0));
 
         tracker.on_zone(Some("G1_5".into()));
         assert!(tracker.toggle_objective(0));

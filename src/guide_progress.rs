@@ -122,6 +122,8 @@ pub struct SessionProgress {
     pub area: String,
     #[serde(default)]
     pub recent: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -249,9 +251,14 @@ impl Progress {
                     )
                 })
                 .collect();
-            state
-                .sessions
-                .insert(character, SessionProgress { area, recent });
+            state.sessions.insert(
+                character,
+                SessionProgress {
+                    area,
+                    recent,
+                    ..SessionProgress::default()
+                },
+            );
         }
         self.routes.push(RouteProgress {
             route: RouteIdentity::bundled(),

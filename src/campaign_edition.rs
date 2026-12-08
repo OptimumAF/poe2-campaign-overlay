@@ -197,6 +197,7 @@ impl Selection {
             state.sessions.insert(
                 key.clone(),
                 SessionProgress {
+                    return_to: None,
                     area: first.id().to_owned(),
                     recent: Vec::new(),
                 },
@@ -256,6 +257,7 @@ impl Selection {
             state.sessions.insert(
                 key.clone(),
                 SessionProgress {
+                    return_to: None,
                     area: String::new(),
                     recent: history
                         .iter()
@@ -444,6 +446,7 @@ mod tests {
             campaign.sessions.insert(
                 "test_ranger".into(),
                 SessionProgress {
+                    return_to: None,
                     area: "clearfell".into(),
                     recent: vec!["find-grelwood-exit".into(), "retired-objective".into()],
                 },
@@ -451,6 +454,7 @@ mod tests {
             campaign.sessions.insert(
                 "test_oracle".into(),
                 SessionProgress {
+                    return_to: None,
                     area: "unrecognized-interlude".into(),
                     recent: Vec::new(),
                 },

@@ -41,6 +41,7 @@ The tool screenshots use synthetic character, item, and build data. The gameplay
 3. Enter a character to start tracking. Hover over the overlay header for settings, tracking, and lock controls. Open **Permanent Rewards**, **Item Tools**, or **Smart Rolling** from Settings or Start.
 
 Open **Manual guide** from the setup window to preview an objective without a game log. Drag the header to position the preview, use `[` and `]` to browse, and press Esc to close. Preview progress stays in memory. Reopen **Campaign Overlay** from Start to return to setup while tracking. **Diagnostics** shows the overlay and route versions, tracking state, and the last event category in a shareable summary.
+When you portal away from an unfinished task or pass a guide gate early, the HUD keeps a return destination for the active character. **Follow here** switches guidance to the current zone. Check an objective after completing it in game, and select its check again to correct it.
 The app runs on Windows 10 22H2 or Windows 11 with x64 compatibility. Players can use campaign tracking and Smart Rolling’s starter catalog without Git, Rust, a terminal, or PoB2. Character Review and build guidance use PoB2 data.
 
 ## Updates and privacy

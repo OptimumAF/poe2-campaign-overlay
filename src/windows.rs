@@ -985,7 +985,13 @@ impl Overlay {
             .as_ref()
             .is_some_and(|rect| contains(rect, point))
         {
-            if self
+            if self.tracker.route_return().is_some() {
+                if point.x >= WIDTH - 116 && self.tracker.follow_current_zone() {
+                    self.persist();
+                    self.clear_hover();
+                    self.dirty = true;
+                }
+            } else if self
                 .tracker
                 .detour_status()
                 .is_some_and(|(_, returning)| !returning)
@@ -1115,13 +1121,15 @@ impl Overlay {
         if !self.preview {
             self.refresh_game_session(game);
             let status_value = self.log_status(game, foreground);
+            let continuing =
+                status_value == Status::UnknownZone && self.tracker.route_return().is_some();
             if let Some(status) = &mut self.status_window {
-                status.update(status_value, self.last_log_event);
+                status.update(status_value, self.last_log_event, continuing);
             }
             if !self.moving {
                 self.place(
                     window,
-                    game.filter(|_| status_value == Status::Attached),
+                    game.filter(|_| status_value == Status::Attached || continuing),
                     foreground,
                 );
             }
@@ -1699,7 +1707,11 @@ impl Overlay {
         let body_limit = MAX_HEIGHT - PIN_HEIGHT - 26;
         let mut action_end = self.header_height;
         let mut resume_lines = Vec::new();
-        let detour = self.tracker.detour_status();
+        let route_return = self.tracker.route_return();
+        let detour = self
+            .tracker
+            .detour_status()
+            .or_else(|| route_return.map(|(target, _)| (target, true)));
         let concise_resume = compact || (detour.is_some() && self.details.review.is_some());
         self.details.resume_rect = None;
         if let Some(notice) = &self.details.resume {
@@ -1754,9 +1766,13 @@ impl Overlay {
         let objectives: Vec<_> = self
             .tracker
             .objectives()
-            .filter(|objective| !compact || Some(objective.index) == primary)
+            .filter(|objective| {
+                route_return.is_none() && (!compact || Some(objective.index) == primary)
+            })
             .collect();
-        let next_line = if self.tracker.atlas() {
+        let next_line = if let Some((_, objective)) = route_return {
+            objective.map(|text| (text.to_owned(), false))
+        } else if self.tracker.atlas() {
             Some(("Campaign guide paused".into(), false))
         } else if let Some(zone) = route_destination {
             Some((format!("Continue to {zone}"), true))
@@ -2077,14 +2093,33 @@ impl Overlay {
         }
         if let (Some(rect), Some((location, returning))) = (self.details.detour_rect, detour) {
             fill(dc, rect, rgb(38, 35, 30));
-            let text = if returning {
-                format!("Return to {location} to resume following")
+            let (text, right) = if route_return.is_some() {
+                fill(
+                    dc,
+                    box_at(WIDTH - 116, rect.top + 3, WIDTH - 13, rect.bottom - 3),
+                    rgb(67, 56, 41),
+                );
+                draw_label(
+                    dc,
+                    box_at(WIDTH - 116, rect.top, WIDTH - 13, rect.bottom),
+                    "Follow here",
+                    TEXT,
+                    13,
+                    Font::Label,
+                    line | DT_CENTER,
+                );
+                (format!("Return to {location}"), WIDTH - 126)
+            } else if returning {
+                (
+                    format!("Return to {location} to resume following"),
+                    WIDTH - 20,
+                )
             } else {
-                format!("Resume route · {location}")
+                (format!("Resume route · {location}"), WIDTH - 20)
             };
             draw_label(
                 dc,
-                box_at(17, rect.top, WIDTH - 20, rect.bottom),
+                box_at(17, rect.top, right, rect.bottom),
                 &text,
                 ACCENT,
                 14,
@@ -3369,6 +3404,34 @@ mod tests {
         assert_eq!(app.tracker.page, 0);
         assert!(app.tracker.detour_status().is_none());
 
+        let initial = std::mem::replace(
+            &mut app.tracker,
+            Tracker::new(Guide::load(None).unwrap(), None),
+        );
+        app.tracker.on_zone(Some("G2_5_2".into()));
+        app.tracker.on_zone(Some("G2_town".into()));
+        let compact = app.prefs.compact;
+        app.prefs.compact = true;
+        app.draw(&surface);
+        let return_row = app.details.detour_rect.unwrap();
+        assert!(app.rows.is_empty());
+        assert!(app.body_end > return_row.bottom + 20);
+        assert!(app.height <= 150);
+        app.click_header(POINT {
+            x: 30,
+            y: return_row.top + 6,
+        });
+        assert!(app.tracker.route_return().is_some());
+        app.click_header(POINT {
+            x: WIDTH - 30,
+            y: return_row.top + 6,
+        });
+        assert!(app.tracker.route_return().is_none());
+        assert!(app.tracker.follow);
+        app.draw(&surface);
+        assert!(!app.rows.is_empty());
+        app.prefs.compact = compact;
+        app.tracker = initial;
         app.prefs.screen_guidance_beta = true;
         app.guidance.hint = Some(Hint::text("Beta screen result"));
         app.guidance.due = Some(Instant::now());

@@ -37,8 +37,8 @@
         {
           "id": "claim-renlys-gem",
           "text": "Claim Renly's skill gem when you first arrive, then take the exit to Clearfell.",
-          "enter": "clearfell",
-          "hide_after": "red-vale-runes"
+          "hide_after": "red-vale-runes",
+          "destination": "clearfell"
         },
         {
           "id": "hand-in-red-vale-runes",
@@ -125,7 +125,7 @@
         },
         {
           "id": "grelwood-return",
-          "text": "Return to Clearfell Encampment and speak to Una.",
+          "text": "Return to Clearfell Encampment to speak to Una.",
           "after": "grelwood-seals",
           "enter": "clearfell-encampment"
         }
@@ -392,23 +392,56 @@
       "steps": [
         {
           "id": "depart-for-mawdun",
-          "text": "Speak to Asala and use the desert map to reach Mawdun Quarry."
+          "text": "Speak to Asala and use the desert map to reach Mawdun Quarry.",
+          "hide_after": "start-horn-quest"
         },
         {
           "id": "report-risu-rescue",
-          "text": "Report Risu's rescue, then use the map to reach Traitor's Passage."
+          "text": "Report Risu's rescue, then use the map to reach Traitor's Passage.",
+          "after": "rescue-risu",
+          "hide_after": "start-horn-quest"
         },
         {
           "id": "hand-in-horn-components",
-          "text": "Bring the horn components to Zarka as you collect them."
+          "text": "Give Zarka the Mastodon Tusks, Essence of Water, and Flame Ruby. Collect the Horn of the Vastiri.",
+          "after": [
+            "mastodon-tusks",
+            "free-halani",
+            "zalmaraths-ruby"
+          ],
+          "town_errand": true
         },
         {
-          "id": "hand-in-final-letter",
-          "text": "Give the Final Letter to Shambrin and claim the passive-point book.",
-          "after": "deshar-final-letter",
-          "town_errand": true
+          "id": "sound-horn",
+          "text": "Move the caravan to the sandstorm and blow the Horn of the Vastiri.",
+          "after": "hand-in-horn-components",
+          "destination": "deshar"
         }
-      ]
+      ],
+      "reward": {
+        "id": "hand-in-final-letter",
+        "text": "Give the Final Letter to Shambrin and claim the passive-point book.",
+        "after": "deshar-final-letter",
+        "town_errand": true
+      },
+      "branch_plan": {
+        "after": "start-horn-quest",
+        "before": "hand-in-horn-components",
+        "choices": [
+          {
+            "start": "mastodon-badlands",
+            "objective": "mastodon-tusks"
+          },
+          {
+            "start": "keth",
+            "objective": "free-halani"
+          },
+          {
+            "start": "valley-of-the-titans",
+            "objective": "zalmaraths-ruby"
+          }
+        ]
+      }
     },
     {
       "id": "mawdun-quarry",
@@ -440,7 +473,7 @@
         {
           "id": "report-to-risu",
           "text": "Return to the Ardura Caravan and speak to Risu there.",
-          "enter": "ardura-caravan"
+          "destination": "ardura-caravan"
         }
       ]
     },
@@ -479,7 +512,8 @@
         {
           "id": "start-horn-quest",
           "text": "Return to the caravan for Zarka's horn quest.",
-          "enter": "ardura-caravan"
+          "enter": "ardura-caravan",
+          "after": "face-jamanra"
         }
       ]
     },
@@ -509,11 +543,13 @@
       "steps": [
         {
           "id": "mastodon-tusks",
-          "text": "Defeat Iktab and Ekbab, collect the Mastodon Tusks, and give them to Zarka."
+          "text": "Defeat Iktab and Ekbab, then collect the Mastodon Tusks.",
+          "destination": "ardura-caravan"
         },
         {
           "id": "sun-clan-relic",
-          "text": "Kill hyenas for the Sun Clan Relic if you want the Ancient Vows reward."
+          "text": "Kill hyenas for the Sun Clan Relic if you want the Ancient Vows reward.",
+          "optional": true
         }
       ],
       "reward": {
@@ -574,7 +610,9 @@
         },
         {
           "id": "free-halani",
-          "text": "Free Halani, use the cinders on the Essence of Water, and report to Zarka."
+          "text": "Use the lit cinders on Halani, then pick up the Essence of Water.",
+          "after": "azarian",
+          "destination": "ardura-caravan"
         }
       ]
     },
@@ -593,7 +631,7 @@
         {
           "id": "enter-titan-grotto",
           "text": "Activate the three Ancient Seals by the Titan heads, then enter the Titan Grotto.",
-          "enter": "titan-grotto"
+          "destination": "titan-grotto"
         }
       ],
       "reward": {
@@ -612,11 +650,8 @@
       "steps": [
         {
           "id": "zalmaraths-ruby",
-          "text": "Defeat Zalmarath and take the Ruby back to Zarka."
-        },
-        {
-          "id": "sound-horn",
-          "text": "Once Zarka gives you the Horn of the Vastiri, use the Desert Map to reach the sandstorm and sound it."
+          "text": "Defeat Zalmarath and collect the Flame Ruby.",
+          "destination": "ardura-caravan"
         }
       ]
     },
@@ -641,7 +676,8 @@
       "reward": {
         "id": "deshar-optional-reward",
         "text": "Recover the Final Letter from the Fallen Dekhara and give it to Shambrin."
-      }
+      },
+      "route_gate": "sound-horn"
     },
     {
       "id": "path-of-mourning",
@@ -1104,18 +1140,46 @@
         },
         {
           "id": "sail-for-third-edict",
-          "text": "Follow the marked islands for three weapon pieces."
+          "text": "Sail to Makoru's marked islands. Check this when the quest confirms all three weapon pieces.",
+          "after": "makorus-boat-charter",
+          "hide_after": "hand-in-island-objectives"
         },
         {
           "id": "hand-in-island-objectives",
-          "text": "Turn in your quests before sailing onward."
+          "text": "Report the three weapon pieces to the Hooded One, then ask Makoru to sail to Arastas.",
+          "after": "sail-for-third-edict",
+          "town_errand": true,
+          "destination": "arastas"
         },
         {
           "id": "unlock-plunders-point",
-          "text": "Optional: turn in four map pieces for Plunder's Point."
+          "text": "Optional: turn in four map pieces for Plunder's Point.",
+          "optional": true
         }
       ],
-      "review_notice": "Weapon-piece and Matiki locations vary by league."
+      "review_notice": "Weapon-piece and Matiki locations vary by league.",
+      "branch_plan": {
+        "after": "makorus-boat-charter",
+        "before": "sail-for-third-edict",
+        "choices": [
+          {
+            "start": "whakapanu-island",
+            "objective": "defeat-diamora"
+          },
+          {
+            "start": "shrike-island",
+            "objective": "shrike-island-map-piece"
+          },
+          {
+            "start": "abandoned-prison",
+            "objective": "defeat-prisoner"
+          },
+          {
+            "start": "isle-of-kin",
+            "objective": "follow-lava-to-objective"
+          }
+        ]
+      }
     },
     {
       "id": "isle-of-kin",
@@ -1152,11 +1216,14 @@
       "steps": [
         {
           "id": "follow-lava-to-objective",
-          "text": "Follow the lava upstream to the quest objective."
+          "text": "Reach Krutog and finish this island objective. Follow the quest marker for the fragment or Matiki.",
+          "destination": "kingsmarch"
         },
         {
           "id": "sail-to-kedge-bay",
-          "text": "Return to Makoru and choose the next marked island."
+          "text": "Return to Makoru when the island quest is complete.",
+          "after": "follow-lava-to-objective",
+          "enter": "kingsmarch"
         }
       ]
     },
@@ -1228,11 +1295,19 @@
       "steps": [
         {
           "id": "defeat-diamora",
-          "text": "Follow the singing to Diamora's arena and defeat her."
+          "text": "Defeat Diamora and finish the marked objective for a fragment or Matiki.",
+          "destination": "kingsmarch"
+        },
+        {
+          "id": "return-from-singing-caverns",
+          "text": "Return to Makoru for the next island after the quest updates.",
+          "after": "defeat-diamora",
+          "enter": "kingsmarch"
         },
         {
           "id": "speak-to-ange",
-          "text": "Speak to Ange and follow the quest marker before sailing onward."
+          "text": "Optional: follow Ange's quest marker in Kingsmarch.",
+          "optional": true
         }
       ]
     },
@@ -1251,7 +1326,7 @@
         {
           "id": "pay-respects",
           "text": "Pay respects in Silent Hall for the mana bonus, then enter Halls of the Dead.",
-          "enter": "halls-of-the-dead"
+          "destination": "halls-of-the-dead"
         }
       ]
     },
@@ -1270,7 +1345,7 @@
         {
           "id": "enter-trial-of-ancestors",
           "text": "Use the coin to reach the Trial of the Ancestors.",
-          "enter": "trial-of-the-ancestors"
+          "destination": "trial-of-the-ancestors"
         }
       ]
     },
@@ -1319,11 +1394,14 @@
       "steps": [
         {
           "id": "defeat-prisoner",
-          "text": "Reach the far end and complete the Prisoner encounter."
+          "text": "Defeat the Prisoner and finish the marked objective for a fragment or Matiki.",
+          "destination": "kingsmarch"
         },
         {
           "id": "sail-to-shrike-island",
-          "text": "Return to Makoru and choose the next marked island."
+          "text": "Return to Makoru after the quest updates.",
+          "after": "defeat-prisoner",
+          "enter": "kingsmarch"
         }
       ]
     },
@@ -1336,13 +1414,20 @@
       "title": "Shrike Island",
       "steps": [
         {
+          "id": "shrike-torn-map-piece",
+          "text": "Optional: pick up the Torn Map Piece near the Corpse Nest.",
+          "optional": true
+        },
+        {
           "id": "shrike-island-map-piece",
-          "text": "Take the map piece from the Corpse Nest, then defeat the Scourge of the Skies."
+          "text": "Defeat the Scourge of the Skies and resolve the fragment or Matiki quest marker.",
+          "destination": "kingsmarch"
         },
         {
           "id": "return-from-shrike-island",
           "text": "Return to Kingsmarch.",
-          "enter": "kingsmarch"
+          "enter": "kingsmarch",
+          "after": "shrike-island-map-piece"
         }
       ]
     },
@@ -1357,14 +1442,16 @@
       "steps": [
         {
           "id": "follow-lorandis",
-          "text": "Follow Lorandis if his marker is active. Return when the ship route to hostile Arastas opens."
+          "text": "Follow Lorandis if his marker is active. Return when the ship route to hostile Arastas opens.",
+          "hide_after": "hand-in-island-objectives"
         },
         {
           "id": "defeat-torvian",
           "text": "In hostile Arastas, defeat Torvian and continue to the Excavation.",
-          "enter": "excavation"
+          "destination": "excavation"
         }
-      ]
+      ],
+      "route_gate": "hand-in-island-objectives"
     },
     {
       "id": "excavation",
