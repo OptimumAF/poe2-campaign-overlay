@@ -161,6 +161,12 @@ fn guide_row_text<'a>(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LandmarkMode {
+    Cue,
+    Recovery,
+}
+
 #[derive(Default)]
 struct OverlayDetails {
     resume: Option<ResumeNotice>,
@@ -175,6 +181,8 @@ struct OverlayDetails {
     explanation: Option<String>,
     reveal: Option<(usize, String, Reveal)>,
     spoiler_rect: Option<RECT>,
+    landmark_rect: Option<RECT>,
+    landmark: Option<(String, LandmarkMode)>,
 }
 
 struct Overlay {
@@ -1094,6 +1102,37 @@ impl Overlay {
     fn click_header(&mut self, point: POINT) {
         if self
             .details
+            .landmark_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+            && let Some(landmark) = self.tracker.landmark()
+        {
+            let current = self
+                .details
+                .landmark
+                .as_ref()
+                .filter(|(id, _)| id == landmark.id)
+                .map(|(_, mode)| *mode);
+            let next = match current {
+                None => Some(LandmarkMode::Cue),
+                Some(mode)
+                    if point.x >= WIDTH / 2 && landmark.patch_matches && !landmark.returning =>
+                {
+                    Some(if mode == LandmarkMode::Cue {
+                        LandmarkMode::Recovery
+                    } else {
+                        LandmarkMode::Cue
+                    })
+                }
+                Some(_) => None,
+            };
+            self.details.landmark = next.map(|mode| (landmark.id.to_owned(), mode));
+            self.clear_hover();
+            self.dirty = true;
+            return;
+        }
+        if self
+            .details
             .spoiler_rect
             .as_ref()
             .is_some_and(|rect| contains(rect, point))
@@ -1304,6 +1343,7 @@ impl Overlay {
         self.tracker.manual(offset);
         if self.tracker.page != page {
             self.details.reveal = None;
+            self.details.landmark = None;
             self.persist();
             self.dirty = true;
         }
@@ -1579,6 +1619,7 @@ impl Overlay {
             && self.tracker.sync_route_profiles(profiles)
         {
             self.details.reveal = None;
+            self.details.landmark = None;
             self.clear_hover();
             self.dirty = true;
         }
@@ -1667,6 +1708,7 @@ impl Overlay {
             profile_changed || self.tracker.session_character() != previous_profile.as_deref();
         if page != self.tracker.page || profile_changed {
             self.details.reveal = None;
+            self.details.landmark = None;
         }
         if page != self.tracker.page || completed || self.save_failed || profile_changed {
             self.persist();
@@ -2026,6 +2068,29 @@ impl Overlay {
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
+        let landmark = self.tracker.landmark();
+        if self
+            .details
+            .landmark
+            .as_ref()
+            .is_some_and(|(id, _)| landmark.as_ref().is_none_or(|hint| hint.id != id))
+        {
+            self.details.landmark = None;
+        }
+        let landmark_mode = self.details.landmark.as_ref().map(|(_, mode)| *mode);
+        self.details.landmark_rect = landmark.as_ref().map(|_| {
+            let top = action_end;
+            action_end += 27;
+            box_at(0, top, WIDTH, action_end)
+        });
+        let landmark_detail = landmark.as_ref().zip(landmark_mode).map(|(hint, mode)| {
+            let detail = hint.detail(mode == LandmarkMode::Recovery);
+            let height = measure(dc, detail.direction, WIDTH - 50);
+            (detail, height)
+        });
+        let landmark_space = landmark_detail.as_ref().map_or(0, |(detail, height)| {
+            height + if detail.destination.is_some() { 53 } else { 34 }
+        });
         let town_count = cleanup
             .is_none()
             .then(|| self.tracker.town_visit())
@@ -2098,7 +2163,7 @@ impl Overlay {
                 },
                 false,
             ))
-        } else if compact && !masked {
+        } else if compact && !masked && landmark.is_none() {
             destination.map(|zone| (format!("Destination · {zone}"), false))
         } else {
             None
@@ -2115,7 +2180,7 @@ impl Overlay {
             let font = objective_font(objective.checked, is_next);
             let text = guide_row_text(&self.tracker, objective, masked, reveal);
             let height = measure_text(dc, text, width, font, 15).min(108) + 8;
-            if y + height > body_limit {
+            if y + height + landmark_space > body_limit {
                 break;
             }
             self.rows
@@ -2159,6 +2224,11 @@ impl Overlay {
             let top = y + 3;
             y = top + measure(dc, &text, WIDTH - 34).min(64) + 9;
             (box_at(17, top, WIDTH - 17, y), text)
+        });
+        let landmark_body = landmark_detail.map(|(detail, height)| {
+            let top = y + 4;
+            y += landmark_space;
+            (box_at(8, top, WIDTH - 8, y), detail, height)
         });
         let mut choices = Vec::new();
         for reminder in self
@@ -2548,6 +2618,78 @@ impl Overlay {
                 ACCENT,
                 14,
                 Font::Label,
+                line,
+            );
+        }
+        if let (Some(rect), Some(hint)) = (self.details.landmark_rect, landmark) {
+            fill(dc, rect, rgb(34, 39, 46));
+            let label = if landmark_mode.is_some() {
+                "Hide landmark"
+            } else if masked {
+                "Reveal landmark"
+            } else if hint.returning {
+                "Backtracking help"
+            } else {
+                "Landmark hint"
+            };
+            let show_switch = landmark_mode.is_some() && hint.patch_matches && !hint.returning;
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH / 2, rect.bottom),
+                label,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+            if show_switch {
+                let switch = match landmark_mode {
+                    Some(LandmarkMode::Recovery) => "Show cue",
+                    _ => "Cue doesn't match",
+                };
+                draw_label(
+                    dc,
+                    box_at(WIDTH / 2 + 9, rect.top, WIDTH - 16, rect.bottom),
+                    switch,
+                    ACCENT,
+                    14,
+                    Font::Label,
+                    line,
+                );
+            }
+        }
+        if let Some((bounds, detail, height)) = landmark_body {
+            fill(dc, bounds, rgb(29, 34, 41));
+            let text_top = bounds.top + 7;
+            let mut bottom = text_top + height;
+            draw_label(
+                dc,
+                box_at(17, text_top, WIDTH - 33, bottom),
+                detail.direction,
+                TEXT,
+                14,
+                Font::Body,
+                DT_WORDBREAK,
+            );
+            if let Some(destination) = detail.destination {
+                draw_label(
+                    dc,
+                    box_at(17, bottom, WIDTH - 17, bottom + 19),
+                    &format!("Destination · {destination}"),
+                    ACCENT,
+                    13,
+                    Font::Label,
+                    line,
+                );
+                bottom += 19;
+            }
+            draw_label(
+                dc,
+                box_at(17, bottom, WIDTH - 17, bottom + 18),
+                &detail.scope,
+                MUTED,
+                12,
+                Font::Body,
                 line,
             );
         }
@@ -3702,7 +3844,60 @@ mod tests {
             assert!(app.rows.len() <= 1);
             app.prefs.compact = false;
         }
-        app.tracker.page = 0;
+        app.tracker.on_zone(Some("G1_4".into()));
+        app.prefs.compact = true;
+        app.draw(&surface);
+        let click_landmark = |app: &mut Overlay, x| {
+            let rect = app.details.landmark_rect.unwrap();
+            app.click_header(POINT {
+                x,
+                y: rect.top + 10,
+            });
+        };
+        assert!(app.details.landmark.is_none());
+        assert_eq!(app.rows.len(), 1);
+        let compact_height = app.height;
+        click_landmark(&mut app, 22);
+        app.draw(&surface);
+        assert_eq!(
+            app.details.landmark.as_ref().map(|(_, mode)| *mode),
+            Some(LandmarkMode::Cue)
+        );
+        assert!(app.height > compact_height);
+        click_landmark(&mut app, WIDTH / 2 + 22);
+        app.draw(&surface);
+        assert_eq!(
+            app.details.landmark.as_ref().map(|(_, mode)| *mode),
+            Some(LandmarkMode::Recovery)
+        );
+        click_landmark(&mut app, 22);
+        app.draw(&surface);
+        assert_eq!(app.height, compact_height);
+
+        app.tracker.sync_route_profiles(
+            serde_json::from_value(serde_json::json!({"": {"spoiler_light": true}})).unwrap(),
+        );
+        app.draw(&surface);
+        assert!(app.masked_guide());
+        click_landmark(&mut app, 22);
+        app.draw(&surface);
+        assert!(
+            app.masked_guide(),
+            "opening a landmark leaves the rest of the page masked"
+        );
+        assert_eq!(
+            app.details.landmark.as_ref().map(|(_, mode)| *mode),
+            Some(LandmarkMode::Cue)
+        );
+        app.tracker.on_zone(Some("G1_5".into()));
+        app.draw(&surface);
+        assert!(
+            app.details.landmark.is_none(),
+            "the next objective starts collapsed"
+        );
+
+        app.tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        app.prefs.compact = false;
         app.draw(&surface);
         assert_eq!(app.header_height, HEADER_HEIGHT);
         let objective = app.tracker.next_objective().unwrap();

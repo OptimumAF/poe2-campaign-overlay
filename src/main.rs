@@ -17,6 +17,7 @@ mod guide_progress;
 #[cfg(windows)]
 mod item_clipboard;
 mod item_inspection;
+mod landmarks;
 #[cfg(windows)]
 mod log_setup;
 #[cfg(windows)]

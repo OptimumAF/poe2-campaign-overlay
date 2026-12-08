@@ -127,9 +127,23 @@
       "steps": [
         {
           "id": "follow-roots-to-red-vale",
-          "text": "Follow the glowing roots to the waypoint. Follow the river upstream to the Red Vale.",
+          "text": "Find the Red Vale exit.",
           "enter": "red-vale",
-          "hide_after": "red-vale-runes"
+          "hide_after": "red-vale-runes",
+          "landmark": {
+            "destination": "red-vale",
+            "cue": "Trace the river upstream to the Red Vale entrance. Glowing roots lead to the Tree of Souls and the Grelwood waypoint.",
+            "recovery": "If you reached the Grim Tangle or Clearfell, go back to the Grelwood. Start from its waypoint and look for the riverbank.",
+            "patch": "0.5.5",
+            "evidence": [
+              "https://domistae.github.io/poe2-leveling/poe2_act1_guide.html",
+              "https://mobalytics.gg/poe-2/guides/campaign-layout-act-1"
+            ],
+            "wrong_exits": [
+              "grim-tangle",
+              "clearfell"
+            ]
+          }
         },
         {
           "id": "grelwood-seals",
@@ -154,7 +168,21 @@
       "steps": [
         {
           "id": "red-vale-runes",
-          "text": "Activate all three obelisks, defeat the Rust King, and collect the runes."
+          "text": "Activate all three obelisks, defeat the Rust King, and collect the runes.",
+          "landmark": {
+            "destination": "red-vale",
+            "cue": "Look for the named Obelisks of Rust on the rust-covered ground. Check each of the three obelisks for its quest pickup.",
+            "recovery": "Return to the Red Vale waypoint. Search the perimeter in a loop, then check the gaps in the middle of the minimap for the remaining obelisk.",
+            "patch": "0.5.5",
+            "evidence": [
+              "https://domistae.github.io/poe2-leveling/poe2_act1_guide.html",
+              "https://mobalytics.gg/poe-2/guides/campaign-layout-act-1",
+              "https://www.poe2wiki.net/wiki/The_Red_Vale"
+            ],
+            "wrong_exits": [
+              "grelwood"
+            ]
+          }
         },
         {
           "id": "portal-to-renly",
@@ -674,13 +702,24 @@
       "steps": [
         {
           "id": "ancient-vows",
-          "text": "Bring both clan relics to the altar for Ancient Vows if you collected them.",
+          "text": "Place both clan relics at the Ancient Vows altar.",
+          "optional": true,
           "category": "power"
         },
         {
           "id": "enter-titan-grotto",
-          "text": "Activate the three Ancient Seals by the Titan heads, then enter the Titan Grotto.",
-          "destination": "titan-grotto"
+          "text": "Activate three Ancient Seals to open Titan Grotto.",
+          "destination": "titan-grotto",
+          "landmark": {
+            "destination": "titan-grotto",
+            "cue": "Look for the Ancient Seals by the giant stone heads. Activate all three, then look for the sealed entrance to Titan Grotto.",
+            "recovery": "Start again from a checkpoint. If you have searched the outer edge, check the rim of the interior canyon for the seal you missed.",
+            "patch": "0.5.5",
+            "evidence": [
+              "https://domistae.github.io/poe2-leveling/poe2_act2_guide.html",
+              "https://mobalytics.gg/poe-2/guides/campaign-layout-act-2"
+            ]
+          }
         },
         {
           "id": "claim-ancient-vows",
@@ -988,7 +1027,20 @@
       "steps": [
         {
           "id": "open-machinarium-doors",
-          "text": "Collect Small Soul Cores and use the stone altars to unlock doors."
+          "text": "Collect Small Soul Cores and use the stone altars to unlock doors.",
+          "landmark": {
+            "destination": "jiquanis-sanctum",
+            "cue": "Look for Alva and the Stone Altar. Place a Small Soul Core there to open the first door. Find another core for the Sanctum door.",
+            "recovery": "Return to the Machinarium waypoint or step back in from the Chimeral Wetlands. Search unopened rooms for a Small Soul Core and read the labels at the altars.",
+            "patch": "0.5.5",
+            "evidence": [
+              "https://domistae.github.io/poe2-leveling/poe2_act3_guide.html",
+              "https://www.poe2wiki.net/wiki/Jiquani%27s_Machinarium"
+            ],
+            "wrong_exits": [
+              "chimeral-wetlands"
+            ]
+          }
         },
         {
           "id": "enter-jiquanis-sanctum",

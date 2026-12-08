@@ -13,6 +13,7 @@ use crate::{
         CleanupReturn, Detour, Progress, RouteIdentity, RouteProgress, RouteState, SavedEntry,
         SessionProgress, Unresolved,
     },
+    landmarks::{Context as LandmarkContext, Landmark},
     reward_catalog,
     reward_cleanup::{Plans as CleanupPlans, Trip as CleanupTrip},
     reward_log::{
@@ -67,6 +68,7 @@ pub struct ObjectiveRules {
     optional: bool,
     category: Option<Category>,
     league: Option<Box<LeagueEncounter>>,
+    landmark: Option<Box<Landmark>>,
 }
 
 #[derive(Deserialize, Eq, PartialEq)]
@@ -555,6 +557,28 @@ impl Guide {
                         )));
                     }
                 }
+                if let Some(hint) = &rules.landmark {
+                    let destination = self.page_ids.get(&hint.destination);
+                    let mut exits = BTreeSet::new();
+                    if !hint.valid()
+                        || destination.is_none()
+                        || rules
+                            .enter
+                            .as_deref()
+                            .is_some_and(|id| self.find_reference(id).as_ref() != destination)
+                        || hint.wrong_exits.iter().any(|id| {
+                            !exits.insert(id)
+                                || self.page_ids.get(id).is_none_or(|index| {
+                                    *index == position || Some(index) == destination
+                                })
+                        })
+                    {
+                        return Err(io::Error::other(format!(
+                            "Invalid landmark for {}",
+                            rules.id
+                        )));
+                    }
+                }
                 if let Some(id) = &rules.hide_after
                     && (id == &rules.id || self.objective(id).is_none())
                 {
@@ -601,6 +625,10 @@ impl Guide {
     }
     pub fn find(&self, area: &str) -> Option<usize> {
         self.index.get(&area.to_ascii_lowercase()).copied()
+    }
+
+    fn landmark_patch_matches(&self, hint: &Landmark) -> bool {
+        !self.full_release() && self.version.split_whitespace().next() == Some(hint.patch.as_str())
     }
 
     fn zone_page(&self, zone: Option<&str>, saved_page: &str) -> Option<usize> {
@@ -1108,7 +1136,26 @@ impl Tracker {
             .sessions
             .get(route)
             .and_then(|session| session.return_to.as_deref());
-        let mut wanted = target.map(|index| self.guide.pages[index].id.as_str());
+        let wrong_exit = |source: &Page| {
+            let Some(destination) = next else {
+                return false;
+            };
+            self.pending_story_on(source)
+                .and_then(|rules| rules.landmark.as_deref())
+                .is_some_and(|hint| {
+                    self.guide.landmark_patch_matches(hint)
+                        && hint.wrong_exits.contains(&self.guide.pages[destination].id)
+                })
+        };
+        let mut wanted = target
+            .map(|index| self.guide.pages[index].id.as_str())
+            .or_else(|| {
+                previous
+                    .map(|index| &self.guide.pages[index])
+                    .filter(|page| wrong_exit(page))
+                    .map(Page::id)
+            })
+            .or_else(|| existing.filter(|id| self.guide.page_with_id(id).is_some_and(wrong_exit)));
         let arrived = next.is_some_and(|index| Some(self.guide.pages[index].id()) == existing);
         let to_town = next.is_some_and(|index| self.guide.pages[index].town());
         if wanted.is_none() && !arrived && (to_town || next.is_none()) {
@@ -1205,6 +1252,12 @@ impl Tracker {
         true
     }
     pub fn route_return(&self) -> Option<(&str, Option<&str>)> {
+        let page = self.route_return_page()?;
+        let objective = self.pending_story_on(page).map(|rules| rules.text.as_str());
+        Some((&page.title, objective))
+    }
+
+    fn route_return_page(&self) -> Option<&Page> {
         if !self.follow || self.detour_page().is_some() || self.holding_edition_destination() {
             return None;
         }
@@ -1227,8 +1280,7 @@ impl Tracker {
         if actionable_errand {
             return None;
         }
-        let objective = self.pending_story_on(page).map(|rules| rules.text.as_str());
-        Some((&page.title, objective))
+        Some(page)
     }
     pub fn follow_current_zone(&mut self) -> bool {
         if self.cleaning_up() {
@@ -1602,6 +1654,27 @@ impl Tracker {
         self.objectives()
             .filter(|objective| !objective.checked)
             .min_by_key(|objective| objective.optional)
+    }
+
+    pub fn landmark(&self) -> Option<LandmarkContext<'_>> {
+        if self.holding_edition_destination() || self.cleaning_up() {
+            return None;
+        }
+        let returning = self.route_return_page();
+        let rules = match returning {
+            Some(page) => self.pending_story_on(page)?,
+            None => self.guide.pages[self.page]
+                .objective(self.next_objective()?.index)?
+                .rules()?,
+        };
+        let cue = rules.landmark.as_deref()?;
+        Some(LandmarkContext {
+            id: &rules.id,
+            cue,
+            destination: &self.guide.page_with_id(&cue.destination)?.title,
+            returning: returning.is_some(),
+            patch_matches: self.guide.landmark_patch_matches(cue),
+        })
     }
 
     fn route_confirmed(&self, objective: &str) -> bool {
@@ -2139,6 +2212,101 @@ mod tests {
         tracker.sync_route_profiles(profiles());
         tracker.select_profile(Some("Test_Story".into()));
         assert_eq!(visible(&tracker), ["advance"]);
+    }
+
+    #[test]
+    fn landmark_pilot_follows_the_current_objective_and_recovers_from_wrong_exits() {
+        let mut tracker = Tracker::new(Guide::bundled(Edition::EarlyAccess).unwrap(), None);
+        tracker.select_profile(Some("Fixture_Ranger".into()));
+        tracker.on_zone(Some("G1_4".into()));
+        let hint = tracker.landmark().unwrap();
+        assert_eq!(hint.id, "follow-roots-to-red-vale");
+        let clue = hint.detail(false);
+        assert_eq!(clue.destination, Some("The Red Vale"));
+        assert!(clue.direction.contains("river upstream"));
+        assert!(clue.scope.contains("Layouts vary"));
+        // A layout that doesn't match the clue still has a waypoint-based recovery.
+        let fallback = hint.detail(true);
+        assert!(fallback.direction.contains("waypoint"));
+        assert!(!fallback.direction.contains("upstream"));
+
+        tracker.on_zone(Some("G1_6".into()));
+        assert_eq!(tracker.route_return().unwrap().0, "The Grelwood");
+        let hint = tracker.landmark().unwrap();
+        assert!(hint.returning);
+        assert!(
+            hint.detail(false)
+                .direction
+                .contains("go back to the Grelwood")
+        );
+        assert!(!tracker.completed_key("follow-roots-to-red-vale"));
+
+        tracker.on_zone(Some("G1_4".into()));
+        assert!(tracker.route_return().is_none());
+        assert!(!tracker.landmark().unwrap().returning);
+        tracker.on_zone(Some("G1_5".into()));
+        assert!(tracker.route_return().is_none());
+        assert!(tracker.completed_key("follow-roots-to-red-vale"));
+        let hint = tracker.landmark().unwrap();
+        assert_eq!(hint.id, "red-vale-runes");
+        assert!(hint.detail(false).direction.contains("Obelisks of Rust"));
+        tracker.on_zone(Some("G1_4".into()));
+        assert_eq!(tracker.route_return().unwrap().0, "The Red Vale");
+        assert!(
+            tracker
+                .landmark()
+                .unwrap()
+                .detail(false)
+                .direction
+                .contains("Red Vale waypoint")
+        );
+        assert!(tracker.follow_current_zone());
+        assert!(tracker.route_return().is_none());
+        assert!(!tracker.completed_key("red-vale-runes"));
+
+        tracker.on_zone(Some("G2_6".into()));
+        let hint = tracker.landmark().unwrap();
+        assert_eq!(hint.id, "enter-titan-grotto");
+        assert_eq!(hint.detail(false).destination, Some("The Titan Grotto"));
+        assert!(hint.detail(true).direction.contains("interior canyon"));
+
+        tracker.on_zone(Some("G3_6_1".into()));
+        let hint = tracker.landmark().unwrap();
+        assert_eq!(hint.id, "open-machinarium-doors");
+        assert_eq!(hint.detail(false).destination, Some("Jiquani's Sanctum"));
+        assert!(hint.detail(false).direction.contains("Small Soul Core"));
+        tracker.on_zone(Some("G3_5".into()));
+        assert_eq!(tracker.route_return().unwrap().0, "Jiquani's Machinarium");
+    }
+
+    #[test]
+    fn landmark_metadata_validates_links_and_falls_back_outside_the_reviewed_patch() {
+        let mut tracker = Tracker::new(Guide::bundled(Edition::FullRelease).unwrap(), None);
+        tracker.on_zone(Some("G1_4".into()));
+        let hint = tracker.landmark().unwrap();
+        assert!(!hint.patch_matches);
+        let detail = hint.detail(false);
+        assert!(detail.direction.contains("last waypoint or checkpoint"));
+        assert!(!detail.direction.contains("river"));
+        assert_eq!(detail.destination, None);
+        assert!(detail.scope.contains("0.5.5 only"));
+        tracker.on_zone(Some("G1_6".into()));
+        assert!(tracker.route_return().is_none());
+
+        for (field, value) in [
+            ("destination", json!("missing")),
+            ("destination", json!("clearfell")),
+            ("wrong_exits", json!(["grim-tangle", "grim-tangle"])),
+        ] {
+            let mut route: Value = serde_json::from_str(DEFAULT_ROUTE).unwrap();
+            let pages = route["pages"].as_array_mut().unwrap();
+            let grelwood = pages
+                .iter_mut()
+                .find(|page| page["id"] == "grelwood")
+                .unwrap();
+            grelwood["steps"][0]["landmark"][field] = value;
+            assert!(Guide::parse(&route.to_string()).is_err());
+        }
     }
 
     #[test]
