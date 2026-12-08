@@ -184,6 +184,7 @@ struct OverlayDetails {
     landmark_rect: Option<RECT>,
     landmark: Option<(String, LandmarkMode)>,
     boss_prep_rect: Option<RECT>,
+    ascendancy_rect: Option<RECT>,
     open_boss_prep: Option<String>,
 }
 
@@ -1102,6 +1103,26 @@ impl Overlay {
     }
 
     fn click_header(&mut self, point: POINT) {
+        if self
+            .details
+            .ascendancy_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+        {
+            let path = self
+                .state_path
+                .as_deref()
+                .map(|path| paired_file(path, "rewards"));
+            if let Err(error) = rewards_window::show_ascendancy(
+                path,
+                self.log.path.clone(),
+                self.tracker.session_character(),
+                self.tracker.detected_rewards(),
+            ) {
+                show_rewards_error(&error);
+            }
+            return;
+        }
         if self
             .details
             .boss_prep_rect
@@ -2166,6 +2187,11 @@ impl Overlay {
         let boss_space = boss_lines
             .as_ref()
             .map_or(0, |rows| 20 + rows.iter().map(|row| row.4).sum::<i32>());
+        self.details.ascendancy_rect = self.tracker.show_ascendancy_link().then(|| {
+            let top = action_end;
+            action_end += 27;
+            box_at(0, top, WIDTH, action_end)
+        });
         self.action_end = action_end;
         self.rows.clear();
         let mut y = self.action_end + 3;
@@ -2760,6 +2786,18 @@ impl Overlay {
                 MUTED,
                 12,
                 Font::Body,
+                line,
+            );
+        }
+        if let Some(rect) = self.details.ascendancy_rect {
+            fill(dc, rect, rgb(34, 39, 46));
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH - 17, rect.bottom),
+                "Ascendancy Trials  ›",
+                ACCENT,
+                14,
+                Font::Label,
                 line,
             );
         }

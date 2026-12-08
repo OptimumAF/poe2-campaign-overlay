@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ascendancy;
 mod boss_prep;
 mod build;
 #[cfg(windows)]

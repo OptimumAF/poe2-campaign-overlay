@@ -1699,6 +1699,21 @@ impl Tracker {
             .rules()
     }
 
+    pub fn show_ascendancy_link(&self) -> bool {
+        !self.atlas()
+            && !self.cleaning_up()
+            && !self.holding_edition_destination()
+            && self.guide.early_access_patch_matches("0.5.5")
+            && self.route_options.preset != Preset::Story
+            && matches!(
+                self.guide.pages[self.page].id(),
+                "traitors-passage"
+                    | "trial-of-the-sekhemas"
+                    | "chimeral-wetlands"
+                    | "temple-of-chaos"
+            )
+    }
+
     pub fn boss_prep(&self) -> Option<(&str, &boss_prep::Card)> {
         if self.atlas() || self.holding_edition_destination() || self.cleaning_up() {
             return None;

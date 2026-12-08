@@ -90,6 +90,9 @@ use spirit_controls::SpiritControls;
 #[path = "trade_controls.rs"]
 mod trade_controls;
 use trade_controls::TradeControls;
+#[path = "ascendancy_controls.rs"]
+mod ascendancy_controls;
+use ascendancy_controls::AscendancyControls;
 #[path = "town_controls.rs"]
 mod town_controls;
 use town_controls::TownControls;
@@ -118,6 +121,7 @@ const PIN: u16 = 134;
 const REVEAL_PAGE: u32 = WM_APP + 3;
 const FILTER_REWARDS: usize = 0x4361_5200;
 const FILTER_CLEANUP: usize = FILTER_REWARDS + 16;
+const FILTER_ASCENDANCY: usize = FILTER_REWARDS + 17;
 const OPACITY: u16 = 135;
 const BUILD_NAV: u16 = 136;
 const BUILD_SOURCE: u16 = 137;
@@ -192,13 +196,15 @@ const COMPACT_HUD: u16 = 217;
 const RESET_HUD_POSITION: u16 = 218;
 const SETTINGS_CANVAS: (i32, i32) = (850, 650);
 const ROUTE_NAV: u16 = 741;
-const NAVIGATION: [(u16, &str, i32); 11] = [
+const ASCENDANCY_NAV: u16 = 746;
+const NAVIGATION: [(u16, &str, i32); 12] = [
     (REWARDS_NAV, "Permanent Rewards", 116),
-    (QUEST_NAV, "Quest Choices", 150),
-    (EDITION_NAV, "Campaign Edition", 184),
-    (PROGRESS_NAV, "Saved Progress", 218),
-    (TOWN_NAV, "Town Errands", 252),
-    (ROUTE_NAV, "Route Preferences", 286),
+    (ASCENDANCY_NAV, "Ascendancy Trials", 145),
+    (QUEST_NAV, "Quest Choices", 174),
+    (EDITION_NAV, "Campaign Edition", 203),
+    (PROGRESS_NAV, "Saved Progress", 232),
+    (TOWN_NAV, "Town Errands", 261),
+    (ROUTE_NAV, "Route Preferences", 290),
     (BUILD_NAV, "Build Guidance", 350),
     (REVIEW_NAV, "Character Review", 384),
     (INSPECT_NAV, "Item Tools", 448),
@@ -226,6 +232,7 @@ enum Section {
     Town,
     Cleanup,
     Route,
+    Ascendancy,
 }
 
 impl Section {
@@ -258,6 +265,7 @@ impl Section {
                 | Self::Town
                 | Self::Progress
                 | Self::Edition
+                | Self::Ascendancy
         )
     }
 }
@@ -314,6 +322,7 @@ struct Dialog {
     town: TownControls,
     cleanup: RefCell<CleanupControls>,
     route: RouteControls,
+    ascendancy: AscendancyControls,
     details_revealed: bool,
     open_cleanup: HWND,
     quest_fields: [HWND; 4],
@@ -760,6 +769,24 @@ pub fn show_town(path: Option<PathBuf>, log_path: PathBuf) -> io::Result<()> {
     open(path, false, 0, true, Section::Town, log_path, None).map(|_| ())
 }
 
+pub fn show_ascendancy(
+    path: Option<PathBuf>,
+    log_path: PathBuf,
+    character: Option<&str>,
+    observed: &Observations,
+) -> io::Result<()> {
+    open(
+        path,
+        false,
+        0,
+        true,
+        Section::Ascendancy,
+        log_path,
+        character.map(|name| (name, observed)),
+    )
+    .map(|_| ())
+}
+
 pub fn show_build(path: Option<PathBuf>, group: usize, log_path: PathBuf) -> io::Result<()> {
     open(path, false, group, true, Section::Build, log_path, None).map(|_| ())
 }
@@ -868,10 +895,10 @@ fn open(
                 }
                 // The desktop shortcut can own the existing settings window in another process.
                 let data = COPYDATASTRUCT {
-                    dwData: if page == Section::Cleanup {
-                        FILTER_CLEANUP
-                    } else {
-                        FILTER_REWARDS + group
+                    dwData: match page {
+                        Section::Cleanup => FILTER_CLEANUP,
+                        Section::Ascendancy => FILTER_ASCENDANCY,
+                        _ => FILTER_REWARDS + group,
                     },
                     cbData: character.len() as u32,
                     lpData: character.as_ptr().cast_mut().cast(),
@@ -1033,7 +1060,7 @@ impl Dialog {
                 window,
                 w!("BUTTON"),
                 title,
-                (16, top, 158, 31),
+                (16, top, 158, if top < 320 { 27 } else { 31 }),
                 id,
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )?;
@@ -1418,6 +1445,7 @@ impl Dialog {
         let status = control(window, w!("STATIC"), "", (222, 601, 595, 44), 0, 0)?;
         unsafe { SendMessageW(slider, TBM_SETRANGEMAX, 1, 100) };
         let route = RouteControls::new(window, progress_path.clone(), preview)?;
+        let ascendancy = AscendancyControls::new(window, progress_path.clone())?;
         let mut dialog = Self {
             window,
             checklist,
@@ -1473,6 +1501,7 @@ impl Dialog {
             town,
             cleanup,
             route,
+            ascendancy,
             details_revealed: false,
             open_cleanup,
             quest_fields: [quest, reward_choice, reason, save_choice],
@@ -1496,6 +1525,9 @@ impl Dialog {
                     (CLAIM_REWARD, "Reward with a choice"),
                     (CLAIM_BENEFIT, "Benefit actually received"),
                     (route_controls::PRESET, "Campaign route preset"),
+                    (ascendancy_controls::TRIAL, "Campaign trial"),
+                    (ascendancy_controls::REPORT, "Trial status and next step"),
+                    (ascendancy_controls::TOTAL, "Ascendancy point total"),
                     (cleanup_controls::ACT, "Filter by campaign act"),
                     (cleanup_controls::BENEFIT, "Filter by benefit"),
                     (cleanup_controls::TRIP, "Unconfirmed rewards or saved trip"),
@@ -1621,7 +1653,10 @@ impl Dialog {
             dialog.craft.read(path.as_deref());
         }
         dialog.update_tracking(None);
-        if matches!(dialog.page, Section::Overlay | Section::Rewards) {
+        if matches!(
+            dialog.page,
+            Section::Overlay | Section::Rewards | Section::Ascendancy
+        ) {
             dialog.request_tracking();
         } else if dialog.page == Section::Choices {
             dialog.reload_quest_choices();
@@ -1648,6 +1683,7 @@ impl Dialog {
             self.craft.clear_preview();
         }
         self.page = page;
+        self.ascendancy.close_details();
         self.details_revealed = false;
         self.sync_route_options();
         self.tool_notice = None;
@@ -1672,7 +1708,10 @@ impl Dialog {
         if page.has_tool_context() {
             self.update_tool_context();
         }
-        if matches!(page, Section::Rewards | Section::Route) {
+        if matches!(
+            page,
+            Section::Rewards | Section::Route | Section::Ascendancy
+        ) {
             self.update_observed();
             self.request_tracking();
         } else if page == Section::Cleanup {
@@ -1717,7 +1756,10 @@ impl Dialog {
         if self.preview || overlay.is_null() {
             if self.page == Section::Review {
                 self.review.update_tracking(None);
-            } else if matches!(self.page, Section::Rewards | Section::Cleanup) {
+            } else if matches!(
+                self.page,
+                Section::Rewards | Section::Cleanup | Section::Ascendancy
+            ) {
                 self.update_reward_tracking(None);
             } else if self.page == Section::Town {
                 self.town
@@ -1777,11 +1819,12 @@ impl Dialog {
             })
             .or_else(|| preview_source.as_ref().map(|(_, actor)| actor.as_str()))
             .unwrap_or("");
-        if self.route.sync(name) {
+        let route_changed = self.route.sync(name);
+        if route_changed {
             self.details_revealed = false;
-            return true;
         }
-        false
+        let trial_changed = self.page == Section::Ascendancy && self.ascendancy.sync(name);
+        route_changed || trial_changed
     }
 
     fn details_gated(&self) -> bool {
@@ -1982,6 +2025,7 @@ impl Dialog {
                 .borrow()
                 .first(self.checklist.active_name().is_some()),
             Section::Route => self.route.preset,
+            Section::Ascendancy => self.ascendancy.first(self.selector),
         }
     }
 
@@ -2488,6 +2532,10 @@ impl Dialog {
                 "Route Preferences",
                 "Choose which objectives to see and when to reveal story details.",
             ),
+            Section::Ascendancy => (
+                "Ascendancy Trials",
+                "Plan a campaign trial and record points after the altar grants them.",
+            ),
         };
         draw_text(
             dc,
@@ -2514,6 +2562,17 @@ impl Dialog {
         );
         fill(dc, box_at(222, 101, 817, 102), RULE);
         fill(dc, box_at(222, 592, 817, 593), RULE);
+        if self.page == Section::Ascendancy {
+            draw_text(
+                dc,
+                box_at(222, 111, 817, 129),
+                "Character",
+                BODY,
+                14,
+                Font::Label,
+                DT_SINGLELINE,
+            );
+        }
         if self.details_gated() && self.page != Section::Rewards {
             draw_text(
                 dc,
@@ -2566,6 +2625,22 @@ impl Dialog {
                     dc,
                     box_at(222, 532, 817, 550),
                     "Reward choice received",
+                    BODY,
+                    14,
+                    Font::Label,
+                    DT_SINGLELINE,
+                );
+            }
+        } else if self.page == Section::Ascendancy {
+            if self
+                .progress_path
+                .as_deref()
+                .is_some_and(|path| !is_full_release(path))
+            {
+                draw_text(
+                    dc,
+                    box_at(222, 204, 351, 228),
+                    "Campaign trial",
                     BODY,
                     14,
                     Font::Label,
@@ -2881,6 +2956,8 @@ impl Dialog {
             ),
             TOWN_NAV => ("Town Errands", self.page == Section::Town),
             ROUTE_NAV => ("Route Preferences", self.page == Section::Route),
+            ASCENDANCY_NAV => ("Ascendancy Trials", self.page == Section::Ascendancy),
+            id if ascendancy_controls::BUTTONS.contains(&id) => (self.ascendancy.title(id), false),
             route_controls::RESTORE => ("Restore deferred objectives", false),
             route_controls::REVEAL => ("Reveal details", false),
             town_controls::CONFIRM => ("Mark hand-in done", false),
@@ -2990,7 +3067,8 @@ impl Dialog {
             || self.hub.button_title(item.CtlID as u16).is_some()
             || self.trade.button(item.CtlID as u16).is_some()
             || self.review.button(item.CtlID as u16).is_some()
-            || self.craft.button_title(item.CtlID as u16).is_some();
+            || self.craft.button_title(item.CtlID as u16).is_some()
+            || ascendancy_controls::BUTTONS.contains(&(item.CtlID as u16));
         let action = action || cleanup_action;
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
@@ -3005,6 +3083,7 @@ impl Dialog {
                 | SAVE_CHOICE
                 | PREVIEW_OVERLAY
                 | cleanup_controls::PIN
+                | ascendancy_controls::ADVANCE
                 | OPEN_TOOL
         );
         let background = if selected || pressed || focused {
@@ -3133,6 +3212,7 @@ impl Dialog {
                 REVIEW_NAV => Some(Section::Review),
                 TOWN_NAV => Some(Section::Town),
                 ROUTE_NAV => Some(Section::Route),
+                ASCENDANCY_NAV => Some(Section::Ascendancy),
                 _ => None,
             };
             if let Some(page) = page {
@@ -3230,7 +3310,8 @@ impl Dialog {
             return Some(());
         }
         if self.details_gated()
-            && (self.page != Section::Rewards || ![USE_CHARACTER, SECTION].contains(&id))
+            && !(self.page == Section::Rewards && [USE_CHARACTER, SECTION].contains(&id)
+                || self.page == Section::Ascendancy && id == USE_CHARACTER)
         {
             return None;
         }
@@ -3344,6 +3425,11 @@ impl Dialog {
                 }
                 Err(error) => self.refresh(Some(&error)),
             }
+            return Some(());
+        }
+        if self.page == Section::Ascendancy {
+            self.ascendancy.command(id, notification)?;
+            self.refresh(None);
             return Some(());
         }
         if id == SECTION && notification == CBN_SELCHANGE {
@@ -3515,9 +3601,14 @@ impl Dialog {
         let rewards_visible = self.page == Section::Rewards;
         let gated = self.details_gated();
         self.route.show(self.page == Section::Route, gated);
-        for handle in self.reward_fields.into_iter().chain([self.header]) {
+        for handle in [self.reward_fields[0], self.reward_fields[1]] {
+            set_visible(handle, rewards_visible || self.page == Section::Ascendancy);
+        }
+        for handle in [self.reward_fields[2], self.header] {
             set_visible(handle, rewards_visible);
         }
+        self.ascendancy
+            .show(self.page == Section::Ascendancy && !gated);
         set_visible(self.open_cleanup, rewards_visible);
         {
             let mut cleanup = self.cleanup.borrow_mut();
@@ -3702,6 +3793,11 @@ impl Dialog {
             } else {
                 self.route.status.clone()
             }
+        } else if self.page == Section::Ascendancy {
+            error.map_or_else(
+                || self.ascendancy.status().to_owned(),
+                |error| error.to_string(),
+            )
         } else if let Some(notice) = &self.tool_notice {
             notice.clone()
         } else if self.page == Section::Cleanup {
@@ -3849,7 +3945,10 @@ unsafe extern "system" fn window_proc(
                     && let Some(dialog) = slot.as_mut()
                 {
                     match dialog.page {
-                        Section::Rewards | Section::Cleanup | Section::Route => {
+                        Section::Rewards
+                        | Section::Cleanup
+                        | Section::Route
+                        | Section::Ascendancy => {
                             dialog.update_observed();
                             dialog.request_tracking();
                         }
@@ -4006,12 +4105,12 @@ unsafe extern "system" fn window_proc(
                 }
                 return 0;
             }
-            let page = if data.dwData == FILTER_CLEANUP {
-                Section::Cleanup
-            } else {
-                Section::Rewards
+            let page = match data.dwData {
+                FILTER_CLEANUP => Section::Cleanup,
+                FILTER_ASCENDANCY => Section::Ascendancy,
+                _ => Section::Rewards,
             };
-            let group = if page == Section::Cleanup {
+            let group = if page != Section::Rewards {
                 Some(0)
             } else {
                 data.dwData
@@ -4060,6 +4159,7 @@ unsafe extern "system" fn window_proc(
                         15 => Section::Town,
                         16 => Section::Cleanup,
                         17 => Section::Route,
+                        18 => Section::Ascendancy,
                         _ => Section::Overlay,
                     });
                 }
@@ -4262,6 +4362,8 @@ mod tests {
             "layout",
             "cleanup",
             "route-preferences",
+            "ascendancy",
+            "restore-ascendancy",
         ] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
@@ -4282,6 +4384,8 @@ mod tests {
         fs::remove_file(path.with_file_name("reward-cleanup.json"))?;
         fs::remove_file(path.with_file_name("route-preferences.json"))?;
         fs::remove_file(path.with_file_name("route-preferences.lock"))?;
+        fs::remove_file(path.with_file_name("ascendancy.json"))?;
+        fs::remove_file(path.with_file_name("ascendancy.lock"))?;
         fs::remove_file(path.with_file_name("overlay-settings.json"))?;
         fs::remove_file(path.with_file_name("overlay-settings.lock"))?;
         fs::remove_file(path.with_file_name("progress.json"))?;
@@ -5443,6 +5547,79 @@ mod tests {
                         .is_empty()
                 );
             }
+            "ascendancy" => {
+                use ascendancy_controls::{
+                    ADVANCE, CORRECT, DEFER, FAIL, LATER_TIERS, REPORT, TOTAL, TRIAL,
+                };
+                let progress = path.with_file_name("progress.json");
+                let saved = |name| crate::ascendancy::load(&progress, name);
+                window.click(ASCENDANCY_NAV);
+                window.choose("Fixture_Trial_Ranger");
+                assert!(window_text(window.item(REPORT)).contains("Choose a trial"));
+                assert_eq!(unsafe { IsWindowEnabled(window.item(ADVANCE)) }, 0);
+                window.select(TRIAL, 1);
+                window.select(TOTAL, 1);
+                window.click(CORRECT);
+                window.click(ADVANCE);
+                assert_eq!(
+                    saved("Fixture_Trial_Ranger")?.stage(),
+                    crate::ascendancy::Stage::Token
+                );
+                window.click(ADVANCE);
+                assert_eq!(saved("Fixture_Trial_Ranger")?.points, Some(0));
+                window.click(ADVANCE);
+                assert_eq!(saved("Fixture_Trial_Ranger")?.points, Some(0));
+                window.click(FAIL);
+                window.click(DEFER);
+                assert!(window_text(window.item(REPORT)).contains("waypoint"));
+                assert_eq!(unsafe { IsWindowEnabled(window.item(ADVANCE)) }, 0);
+                window.click(DEFER);
+                assert!(window_text(window.item(REPORT)).contains("ask Balbala"));
+                window.click(ADVANCE);
+                window.click(ADVANCE);
+                window.select(TOTAL, 2);
+                window.click(ADVANCE);
+                assert_eq!(saved("fixture_trial_ranger")?.points, Some(2));
+                window.click(LATER_TIERS);
+                assert!(window_text(window.item(REPORT)).contains("Points 7–8"));
+                window.click(LATER_TIERS);
+                assert!(!window_text(window.item(REPORT)).contains("Points 7–8"));
+                window.select(TRIAL, 2);
+                assert!(window_text(window.item(REPORT)).contains("Xyclucian"));
+
+                window.choose("Fixture_Trial_Monk");
+                window.select(TRIAL, 2);
+                window.click(ADVANCE);
+                window.click(ADVANCE);
+                window.select(TOTAL, 2);
+                window.click(ADVANCE);
+                assert_eq!(saved("Fixture_Trial_Monk")?.points, Some(2));
+                assert_eq!(
+                    saved("Fixture_Trial_Ranger")?.stage(),
+                    crate::ascendancy::Stage::Seeking
+                );
+            }
+            "restore-ascendancy" => {
+                use ascendancy_controls::{CORRECT, REPORT, TOTAL, TRIAL};
+                let progress = path.with_file_name("progress.json");
+                window.click(ASCENDANCY_NAV);
+                assert!(window_text(window.item(REPORT)).contains("Claim recorded"));
+                window.choose("Fixture_Trial_Ranger");
+                assert!(window_text(window.item(REPORT)).contains("Looking for token"));
+                window.select(TRIAL, 1);
+                assert!(window_text(window.item(REPORT)).contains("Claim recorded"));
+                window.select(TOTAL, 1);
+                window.click(CORRECT);
+                assert!(window_text(window.item(REPORT)).contains("Looking for token"));
+                assert_eq!(
+                    crate::ascendancy::load(&progress, "Fixture_Trial_Ranger")?.points,
+                    Some(0)
+                );
+                assert_eq!(
+                    crate::ascendancy::load(&progress, "Fixture_Trial_Monk")?.points,
+                    Some(2)
+                );
+            }
             "layout" => {
                 let _dpi = PerMonitorDpi::enter();
                 for (dpi, left) in [(96, 0), (144, 0), (192, -1080)] {
@@ -5474,6 +5651,7 @@ mod tests {
                         Section::Town,
                         Section::Cleanup,
                         Section::Route,
+                        Section::Ascendancy,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {
