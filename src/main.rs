@@ -38,6 +38,7 @@ mod reward_log;
 mod rewards;
 #[cfg(windows)]
 mod rewards_window;
+mod route_preferences;
 mod smart_rolling;
 #[cfg(windows)]
 mod spirit_check;
@@ -155,6 +156,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 campaign_edition::Config::load(root)?.active
             }
         },
+        _ if options.preview => std::env::current_exe()
+            .ok()
+            .and_then(|exe| campaign_edition::Config::load(exe.parent()?).ok())
+            .and_then(|config| config.active),
         _ => None,
     };
     let profile = selection.clone().unwrap_or_default();
@@ -181,19 +186,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             log.unwrap_or_default(),
         )?);
     }
-    let edition = if options.preview {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| campaign_edition::Config::load(exe.parent()?).ok())
-            .and_then(|config| config.active)
-            .unwrap_or_default()
-            .edition
-    } else {
-        profile.edition
-    };
     let guide = match options.route.as_deref() {
         Some(path) => Guide::load(Some(path))?,
-        None => Guide::bundled(edition)?,
+        None => Guide::bundled(profile.edition)?,
     };
     let state = root.map(|root| profile.file(root, "progress"));
     let progress = state.as_deref().map(storage::read).transpose()?.flatten();

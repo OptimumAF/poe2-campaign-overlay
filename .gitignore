@@ -35,3 +35,5 @@ town-searches*.lock
 reward-claims*.json
 reward-claims*.lock
 reward-cleanup*.json
+route-preferences*.json
+route-preferences*.lock

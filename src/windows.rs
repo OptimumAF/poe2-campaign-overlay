@@ -142,6 +142,25 @@ enum HoverTarget {
     Pin,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reveal {
+    Hint(usize),
+    Page,
+}
+
+fn guide_row_text<'a>(
+    tracker: &Tracker,
+    objective: &crate::guide::VisibleObjective<'a>,
+    masked: bool,
+    reveal: Option<Reveal>,
+) -> &'a str {
+    if masked && reveal != Some(Reveal::Hint(objective.index)) {
+        tracker.spoiler_hint(objective.index)
+    } else {
+        objective.text
+    }
+}
+
 #[derive(Default)]
 struct OverlayDetails {
     resume: Option<ResumeNotice>,
@@ -154,6 +173,8 @@ struct OverlayDetails {
     hover: Option<(HoverTarget, Instant)>,
     next_hover_refresh: Option<Instant>,
     explanation: Option<String>,
+    reveal: Option<(usize, String, Reveal)>,
+    spoiler_rect: Option<RECT>,
 }
 
 struct Overlay {
@@ -324,6 +345,9 @@ pub fn run(
             .ok()
             .flatten()
     });
+    let preview_source = preview
+        .then(crate::route_preferences::preview_source)
+        .flatten();
     let profile = campaign
         .as_ref()
         .map(|value| value.character.clone())
@@ -332,8 +356,21 @@ pub fn run(
             reward_selection
                 .as_ref()
                 .map(|selection| selection.character.clone())
+        })
+        .or_else(|| {
+            preview_source
+                .as_ref()
+                .map(|(_, character)| character.clone())
+                .filter(|name| !name.is_empty())
         });
     tracker.select_profile(profile.clone());
+    tracker.set_league(campaign.as_ref().map_or("", |selection| &selection.league));
+    let route_path = state_path
+        .as_deref()
+        .or_else(|| preview_source.as_ref().map(|(path, _)| path.as_path()));
+    if let Ok(profiles) = crate::route_preferences::Profiles::load(route_path) {
+        tracker.sync_route_profiles(profiles);
+    }
     let (reward_history, history_status) = start_reward_history(
         &log.path,
         state_path.as_deref(),
@@ -849,6 +886,19 @@ unsafe extern "system" fn task_window_proc(
             });
             return 0;
         }
+        WM_RBUTTONUP => {
+            OVERLAY.with(|slot| {
+                if let Ok(mut state) = slot.try_borrow_mut()
+                    && let Some(app) = state.as_mut()
+                    && window == app.task_window
+                {
+                    let mut point = coord(lp);
+                    point.y += app.action_end;
+                    app.defer_task(point);
+                }
+            });
+            return 0;
+        }
         _ => {}
     }
     unsafe { DefWindowProcW(window, msg, wp, lp) }
@@ -893,6 +943,48 @@ fn set_task_lock(window: HWND, locked: bool) -> bool {
 }
 
 impl Overlay {
+    fn reveal(&self) -> Option<Reveal> {
+        self.details
+            .reveal
+            .as_ref()
+            .and_then(|(page, actor, reveal)| {
+                (*page == self.tracker.page
+                    && actor == self.tracker.session_character().unwrap_or(""))
+                .then_some(*reveal)
+            })
+    }
+
+    fn masked_guide(&self) -> bool {
+        self.tracker.route_options().spoiler_light && self.reveal() != Some(Reveal::Page)
+    }
+
+    fn defer_task(&mut self, point: POINT) {
+        if self.tracker.tasks_locked {
+            return;
+        }
+        let Some(id) = self
+            .objective_at(point)
+            .and_then(|index| self.tracker.deferrable(index))
+        else {
+            return;
+        };
+        let actor = self.tracker.session_character().unwrap_or("");
+        if let Some(path) = &self.state_path {
+            match crate::route_preferences::Profiles::edit(path, actor, |options| {
+                options.deferred.insert(id.to_owned());
+            }) {
+                Ok(profiles) => {
+                    self.tracker.sync_route_profiles(profiles);
+                    self.clear_hover();
+                    self.dirty = true;
+                }
+                Err(error) => {
+                    show_error(&format!("Could not defer the optional objective. {error}"))
+                }
+            }
+        }
+    }
+
     fn set_tool_pin(&mut self, header: HWND, pin: Option<Pin>) -> bool {
         if self.pin == pin {
             return true;
@@ -1000,6 +1092,32 @@ impl Overlay {
     }
 
     fn click_header(&mut self, point: POINT) {
+        if self
+            .details
+            .spoiler_rect
+            .as_ref()
+            .is_some_and(|rect| contains(rect, point))
+        {
+            let current = self.reveal();
+            let reveal = if point.x >= WIDTH / 2 {
+                (current != Some(Reveal::Page)).then_some(Reveal::Page)
+            } else {
+                self.tracker
+                    .next_objective()
+                    .map(|step| Reveal::Hint(step.index))
+                    .filter(|hint| Some(*hint) != current && current != Some(Reveal::Page))
+            };
+            self.details.reveal = reveal.map(|reveal| {
+                (
+                    self.tracker.page,
+                    self.tracker.session_character().unwrap_or("").to_owned(),
+                    reveal,
+                )
+            });
+            self.clear_hover();
+            self.dirty = true;
+            return;
+        }
         if self
             .details
             .town_rect
@@ -1185,6 +1303,7 @@ impl Overlay {
         let page = self.tracker.page;
         self.tracker.manual(offset);
         if self.tracker.page != page {
+            self.details.reveal = None;
             self.persist();
             self.dirty = true;
         }
@@ -1361,7 +1480,26 @@ impl Overlay {
                 .is_none_or(|next| now >= next)
         {
             let next = match target {
-                HoverTarget::Objective(index) => self.tracker.objective_explanation(index),
+                HoverTarget::Objective(index) => {
+                    let objective = self.tracker.objectives().find(|step| step.index == index);
+                    let impact = objective.as_ref().map(|step| step.impact);
+                    let context = if self.masked_guide() && self.reveal() != Some(Reveal::Hint(index)) {
+                        None
+                    } else {
+                        self.tracker.objective_explanation(index)
+                    };
+                    impact.map(|impact| {
+                        let mut explanation = impact.to_owned();
+                        if self.state_path.is_some() && self.tracker.deferrable(index).is_some() {
+                            explanation.push_str(". Right-click to defer this step");
+                        }
+                        if let Some(context) = context {
+                            explanation.push_str(". ");
+                            explanation.push_str(&context);
+                        }
+                        explanation
+                    })
+                },
                 HoverTarget::Build => self.guidance.explanation(now, SystemTime::now()),
                 HoverTarget::Review => Some("This count uses your saved checks and rewards confirmed by the game log. Click to open this character’s act checklist.".into()),
                 HoverTarget::Pin => Some(if self.tracker.detour_status().is_some_and(|(_, returning)| !returning) {
@@ -1436,6 +1574,14 @@ impl Overlay {
             }
         }
         let previous_profile = self.tracker.session_character().map(str::to_owned);
+        if let Some(path) = &self.state_path
+            && let Ok(profiles) = crate::route_preferences::Profiles::load(Some(path))
+            && self.tracker.sync_route_profiles(profiles)
+        {
+            self.details.reveal = None;
+            self.clear_hover();
+            self.dirty = true;
+        }
         let mut profile_changed = false;
         if let Some(path) = self.state_path.as_ref()
             && let Ok(selection) = rewards::selected_character(&paired_file(path, "rewards"))
@@ -1519,6 +1665,9 @@ impl Overlay {
         completed |= self.tracker.refresh_cleanup();
         let profile_changed =
             profile_changed || self.tracker.session_character() != previous_profile.as_deref();
+        if page != self.tracker.page || profile_changed {
+            self.details.reveal = None;
+        }
         if page != self.tracker.page || completed || self.save_failed || profile_changed {
             self.persist();
             self.dirty = true;
@@ -1774,11 +1923,15 @@ impl Overlay {
     fn draw(&mut self, surface: &Surface) {
         let page = &self.tracker.guide.pages[self.tracker.page];
         let dc = surface.dc;
+        let masked = self.masked_guide();
+        let reveal = self.reveal();
         let cleanup = self.tracker.cleanup_stop();
         let title = if cleanup.is_some() {
             "Reward Cleanup"
         } else if self.tracker.atlas() {
             "Endgame"
+        } else if masked {
+            "Campaign guide"
         } else {
             &page.title
         };
@@ -1814,7 +1967,8 @@ impl Overlay {
             .then(|| self.tracker.detour_status())
             .flatten()
             .or_else(|| route_return.map(|(target, _)| (target, true)));
-        let concise_resume = compact || (detour.is_some() && self.details.review.is_some());
+        let concise_resume =
+            masked || compact || (detour.is_some() && self.details.review.is_some());
         self.details.resume_rect = None;
         if let Some(notice) = self.details.resume.as_ref().filter(|_| cleanup.is_none()) {
             let resume = &notice.details;
@@ -1867,6 +2021,11 @@ impl Overlay {
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
+        self.details.spoiler_rect = self.tracker.route_options().spoiler_light.then(|| {
+            let top = action_end;
+            action_end += 27;
+            box_at(0, top, WIDTH, action_end)
+        });
         let town_count = cleanup
             .is_none()
             .then(|| self.tracker.town_visit())
@@ -1892,20 +2051,42 @@ impl Overlay {
         let next_line = if cleanup.is_some() {
             None
         } else if let Some((_, objective)) = route_return {
-            objective.map(|text| (text.to_owned(), false))
+            objective.map(|text| {
+                (
+                    if masked {
+                        "Return to the saved story objective."
+                    } else {
+                        text
+                    }
+                    .to_owned(),
+                    false,
+                )
+            })
         } else if self.tracker.atlas() {
             Some(("Campaign guide paused".into(), false))
         } else if self.tracker.holding_edition_destination() {
             Some((
-                "Follow the story quest in Kingsmarch to start Act 5.".into(),
+                if masked {
+                    "Follow the story quest in game."
+                } else {
+                    "Follow the story quest in Kingsmarch to start Act 5."
+                }
+                .into(),
                 false,
             ))
         } else if let Some(zone) = route_destination {
-            Some((format!("Continue to {zone}"), true))
+            Some((
+                if masked {
+                    "Follow the story marker to continue.".into()
+                } else {
+                    format!("Continue to {zone}")
+                },
+                true,
+            ))
         } else if primary.is_none() {
             let count = self.tracker.guide.pages.len();
             let state = if objectives.is_empty() && self.tracker.objectives().next().is_none() {
-                "No objectives on this page"
+                "No objectives for this preset"
             } else {
                 "All objectives checked"
             };
@@ -1917,7 +2098,7 @@ impl Overlay {
                 },
                 false,
             ))
-        } else if compact {
+        } else if compact && !masked {
             destination.map(|zone| (format!("Destination · {zone}"), false))
         } else {
             None
@@ -1932,7 +2113,8 @@ impl Overlay {
             let is_next = Some(objective.index) == primary;
             let width = WIDTH - objective_text_x(objective.optional, is_next) - 18;
             let font = objective_font(objective.checked, is_next);
-            let height = measure_text(dc, objective.text, width, font, 15).min(108) + 8;
+            let text = guide_row_text(&self.tracker, objective, masked, reveal);
+            let height = measure_text(dc, text, width, font, 15).min(108) + 8;
             if y + height > body_limit {
                 break;
             }
@@ -1950,7 +2132,9 @@ impl Overlay {
             });
         let cleanup_body = cleanup.map(|(trip, _, reward)| {
             use crate::reward_cleanup::directions;
-            let text = if let Some(route) = directions(reward.id) {
+            let text = if masked {
+                "Open the saved cleanup trip to reveal its directions.".into()
+            } else if let Some(route) = directions(reward.id) {
                 let here = self.tracker.zone.as_deref().is_some_and(|zone| {
                     let title = self
                         .tracker
@@ -1977,7 +2161,11 @@ impl Overlay {
             (box_at(17, top, WIDTH - 17, y), text)
         });
         let mut choices = Vec::new();
-        for reminder in self.reminders.iter().filter(|_| cleanup.is_none()) {
+        for reminder in self
+            .reminders
+            .iter()
+            .filter(|_| cleanup.is_none() && !masked)
+        {
             let start = y + 3;
             let end = start
                 + 23
@@ -2025,7 +2213,7 @@ impl Overlay {
             .flatten()
             .count()
                 > 1;
-        let edition_notice = if cleanup.is_some() {
+        let edition_notice = if cleanup.is_some() || masked {
             None
         } else if self.preview {
             Some("Manual guide · Drag to position · [ ] Browse · Esc close")
@@ -2042,6 +2230,7 @@ impl Overlay {
                     .or(page.review_notice.as_deref())
                     .filter(|_| {
                         cleanup.is_none()
+                            && !masked
                             && (self.tracker.atlas() || !self.tracker.holding_edition_destination())
                     }),
             )
@@ -2195,7 +2384,7 @@ impl Overlay {
         }
         if let (Some(rect), Some(notice)) = (self.details.resume_rect, &self.details.resume) {
             fill(dc, rect, rgb(26, 30, 36));
-            let title = match (concise_resume, &notice.details.last) {
+            let title = match (concise_resume && !masked, &notice.details.last) {
                 (true, Some(last)) => format!("Resume {} · Last: {last}", notice.details.character),
                 _ => format!("Resume {}", notice.details.character),
             };
@@ -2262,7 +2451,11 @@ impl Overlay {
                 "Stop {}/{} · {}",
                 index + 1,
                 trip.stops.len(),
-                reward.source
+                if masked {
+                    "Permanent reward"
+                } else {
+                    reward.source
+                },
             );
             draw_label(
                 dc,
@@ -2288,6 +2481,11 @@ impl Overlay {
         }
         if let (Some(rect), Some((location, returning))) = (self.details.detour_rect, detour) {
             fill(dc, rect, rgb(38, 35, 30));
+            let location = if masked {
+                "the saved guide page"
+            } else {
+                location
+            };
             let (text, right) = if route_return.is_some() {
                 fill(
                     dc,
@@ -2316,6 +2514,37 @@ impl Overlay {
                 dc,
                 box_at(17, rect.top, right, rect.bottom),
                 &text,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+        }
+        if let Some(rect) = self.details.spoiler_rect {
+            fill(dc, rect, rgb(34, 39, 46));
+            let hint = match reveal {
+                Some(Reveal::Page) => "Page revealed",
+                Some(Reveal::Hint(index)) if primary == Some(index) => "Hide hint",
+                _ if primary.is_some() => "Reveal next hint",
+                _ => "Spoiler light",
+            };
+            draw_label(
+                dc,
+                box_at(17, rect.top, WIDTH / 2, rect.bottom),
+                hint,
+                ACCENT,
+                14,
+                Font::Label,
+                line,
+            );
+            draw_label(
+                dc,
+                box_at(WIDTH / 2 + 9, rect.top, WIDTH - 16, rect.bottom),
+                if masked {
+                    "Reveal page"
+                } else {
+                    "Hide page details"
+                },
                 ACCENT,
                 14,
                 Font::Label,
@@ -2392,7 +2621,7 @@ impl Overlay {
             draw_label(
                 dc,
                 box_at(text_x, rect.top + 4, WIDTH - 18, rect.bottom),
-                objective.text,
+                guide_row_text(&self.tracker, &objective, masked, reveal),
                 color,
                 15,
                 font,
@@ -3231,7 +3460,7 @@ fn measure(dc: HDC, text: &str, width: i32) -> i32 {
 
 fn objective_text_x(optional: bool, primary: bool) -> i32 {
     match (optional, primary) {
-        (true, _) => 76,
+        (true, _) => 84,
         (_, true) => 58,
         _ => 34,
     }

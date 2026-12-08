@@ -18,6 +18,7 @@ use crate::{
     reward_log::{
         BEIRA_EFFECT, ClaimSource, Confirmation as RewardConfirmation, ManualRewards, Observations,
     },
+    route_preferences::{Category, Options as RouteOptions, Preset, Profiles as RouteProfiles},
     town_errands::{Confirmation, Errand, Visit},
 };
 
@@ -34,6 +35,7 @@ pub struct Page {
     pub steps: Vec<Step>,
     pub reward: Option<Step>,
     pub review_notice: Option<String>,
+    category: Option<Category>,
     #[serde(default)]
     act_exit: bool,
     next: Option<String>,
@@ -63,6 +65,14 @@ pub struct ObjectiveRules {
     reward_id: Option<String>,
     #[serde(default)]
     optional: bool,
+    category: Option<Category>,
+    league: Option<Box<LeagueEncounter>>,
+}
+
+#[derive(Deserialize, Eq, PartialEq)]
+struct LeagueEncounter {
+    profile: String,
+    version: String,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +176,20 @@ impl Page {
         self.steps.iter().chain(&self.reward)
     }
 
+    fn objective_category(&self, index: usize, rules: &ObjectiveRules) -> Category {
+        rules.category.unwrap_or_else(|| {
+            if rules.reward_id.is_some() {
+                Category::Power
+            } else if let Some(category) = self.category {
+                category
+            } else if index >= self.steps.len() || rules.optional {
+                Category::Loot
+            } else {
+                Category::Story
+            }
+        })
+    }
+
     fn objective(&self, index: usize) -> Option<&Step> {
         self.steps.get(index).or_else(|| {
             (index == self.steps.len())
@@ -193,6 +217,7 @@ pub struct Guide {
     index: HashMap<String, usize>,
     page_ids: HashMap<String, usize>,
     objective_ids: HashMap<String, (usize, usize)>,
+    story_objectives: BTreeSet<String>,
 }
 
 impl Guide {
@@ -296,10 +321,63 @@ impl Guide {
             index: HashMap::new(),
             page_ids: HashMap::new(),
             objective_ids: HashMap::new(),
+            story_objectives: BTreeSet::new(),
         };
         guide.index_pages(legacy)?;
         guide.validate_links()?;
+        guide.story_objectives = guide.route_objectives(
+            &RouteOptions {
+                preset: Preset::Story,
+                ..RouteOptions::default()
+            },
+            "",
+        );
         Ok(guide)
+    }
+
+    fn route_objectives(&self, options: &RouteOptions, league: &str) -> BTreeSet<String> {
+        let mut selected = BTreeSet::new();
+        let load = |id| self.objective(id).and_then(Step::rules);
+        for page in &self.pages {
+            let branch = page.branch_plan.as_ref().into_iter().flat_map(|plan| {
+                [plan.after.as_str(), plan.before.as_str()]
+                    .into_iter()
+                    .chain(plan.choices.iter().map(|branch| branch.objective.as_str()))
+            });
+            let objectives = page.objectives().enumerate().filter_map(|(index, step)| {
+                let rules = step.rules()?;
+                page.objective_category(index, rules)
+                    .in_preset(options.preset)
+                    .then_some(rules.id.as_str())
+            });
+            for seed in objectives.chain(page.route_gate.as_deref()).chain(branch) {
+                let mut found = BTreeSet::new();
+                let mut remaining = vec![seed];
+                let mut accepted = true;
+                while let Some(id) = remaining.pop() {
+                    if selected.contains(id) || !found.insert(id) {
+                        continue;
+                    }
+                    let rules = load(id).expect("validated route reference");
+                    let deferred =
+                        options.deferred.contains(id) && !self.story_objectives.contains(id);
+                    let inactive = rules.league.as_ref().is_some_and(|pack| {
+                        self.full_release()
+                            || pack.profile != league
+                            || pack.version != self.version
+                    });
+                    if inactive || deferred {
+                        accepted = false;
+                        break;
+                    }
+                    remaining.extend(rules.prerequisites().iter().map(String::as_str));
+                }
+                if accepted {
+                    selected.append(&mut found);
+                }
+            }
+        }
+        selected.into_iter().map(str::to_owned).collect()
     }
 
     fn index_pages(&mut self, legacy: bool) -> io::Result<()> {
@@ -377,6 +455,11 @@ impl Guide {
     }
 
     fn validate_links(&self) -> io::Result<()> {
+        let base_objective = |id| {
+            self.objective(id)
+                .and_then(Step::rules)
+                .is_some_and(|rules| rules.league.is_none())
+        };
         for (position, page) in self.pages.iter().enumerate() {
             if let Some(next) = &page.next
                 && self.find_reference(next).is_none()
@@ -387,10 +470,11 @@ impl Guide {
                 )));
             }
             if let Some(gate) = &page.route_gate
-                && self
-                    .objective_ids
-                    .get(gate)
-                    .is_none_or(|&(at, _)| at == position)
+                && (!base_objective(gate)
+                    || self
+                        .objective_ids
+                        .get(gate)
+                        .is_none_or(|&(at, _)| at == position))
             {
                 return Err(io::Error::other(format!(
                     "Invalid route gate {gate} on {}",
@@ -401,10 +485,10 @@ impl Guide {
                 let mut entries = BTreeSet::new();
                 if plan.choices.is_empty()
                     || plan.after == plan.before
-                    || !self.has_objective(&plan.after)
-                    || !self.has_objective(&plan.before)
+                    || !base_objective(&plan.after)
+                    || !base_objective(&plan.before)
                     || plan.choices.iter().any(|branch| {
-                        !self.has_objective(&branch.objective)
+                        !base_objective(&branch.objective)
                             || !entries.insert(&branch.objective)
                             || self
                                 .find_reference(&branch.start)
@@ -417,7 +501,33 @@ impl Guide {
                     )));
                 }
             }
-            for rules in page.objectives().filter_map(Step::rules) {
+            if page.category == Some(Category::League) {
+                return Err(io::Error::other(
+                    "League encounters must be tagged on individual objectives",
+                ));
+            }
+            for (index, rules) in page
+                .objectives()
+                .enumerate()
+                .filter_map(|(index, step)| Some((index, step.rules()?)))
+            {
+                let category = page.objective_category(index, rules);
+                if (category == Category::League) != rules.league.is_some()
+                    || rules.league.as_ref().is_some_and(|pack| {
+                        !valid_id(&pack.profile) || pack.version.trim().is_empty()
+                    })
+                    || rules.prerequisites().iter().any(|id| {
+                        self.objective(id)
+                            .and_then(Step::rules)
+                            .and_then(|dependency| dependency.league.as_ref())
+                            .is_some_and(|pack| rules.league.as_ref() != Some(pack))
+                    })
+                {
+                    return Err(io::Error::other(format!(
+                        "Invalid league encounter on {}",
+                        page.title
+                    )));
+                }
                 if let Some(id) = &rules.reward_id
                     && (reward_catalog::by_id(id).is_none()
                         || rules.enter.is_some()
@@ -546,6 +656,7 @@ pub struct VisibleObjective<'a> {
     pub text: &'a str,
     pub checked: bool,
     pub optional: bool,
+    pub impact: &'static str,
 }
 
 pub struct Tracker {
@@ -559,6 +670,10 @@ pub struct Tracker {
     profile_name: String,
     linked_character: String,
     transition_ready: bool,
+    route_profiles: RouteProfiles,
+    route_options: RouteOptions,
+    route_objectives: BTreeSet<String>,
+    league: String,
     completed: BTreeMap<String, BTreeSet<String>>,
     observed_rewards: Observations,
     manual_rewards: ManualRewards,
@@ -604,6 +719,7 @@ impl Tracker {
                 recent_index: None,
             });
         }
+        let route_objectives = guide.route_objectives(&RouteOptions::default(), "");
         Self {
             guide,
             page: page.unwrap_or(0),
@@ -615,6 +731,10 @@ impl Tracker {
             profile_name: String::new(),
             linked_character: String::new(),
             transition_ready: false,
+            route_profiles: RouteProfiles::default(),
+            route_options: RouteOptions::default(),
+            route_objectives,
+            league: String::new(),
             completed: state.completed,
             observed_rewards: progress.observed_rewards,
             manual_rewards: ManualRewards::default(),
@@ -641,6 +761,62 @@ impl Tracker {
 
     pub fn live_log(&self) -> bool {
         self.live_only
+    }
+
+    pub fn set_league(&mut self, league: &str) {
+        self.league = league.to_owned();
+        self.route_objectives = self
+            .guide
+            .route_objectives(&self.route_options, &self.league);
+    }
+
+    pub fn route_options(&self) -> &RouteOptions {
+        &self.route_options
+    }
+
+    pub fn spoiler_hint(&self, index: usize) -> &'static str {
+        let step = self.guide.pages[self.page].objective(index);
+        if step
+            .and_then(Step::rules)
+            .is_some_and(|rules| rules.town_errand)
+        {
+            "Speak to the marked NPC in town."
+        } else if step.is_some_and(|step| !self.guide.story_objectives.contains(step.id())) {
+            "Look for the optional objective in this area."
+        } else if self.objective_destination(index).is_some() {
+            "Follow the story marker toward the next area."
+        } else {
+            "Complete the marked story objective."
+        }
+    }
+
+    pub fn sync_route_profiles(&mut self, profiles: RouteProfiles) -> bool {
+        self.route_profiles = profiles;
+        self.refresh_route_options()
+    }
+
+    fn refresh_route_options(&mut self) -> bool {
+        let actor = self.session_character().unwrap_or_default();
+        let mut options = self.route_profiles.options(actor);
+        if actor.is_empty() && self.route_profiles.has_spoiler_light() {
+            options.spoiler_light = true;
+        }
+        if options == self.route_options {
+            return false;
+        }
+        self.route_options = options;
+        self.route_objectives = self
+            .guide
+            .route_objectives(&self.route_options, &self.league);
+        true
+    }
+
+    pub fn deferrable(&self, index: usize) -> Option<&str> {
+        let step = self.guide.pages[self.page].objective(index)?;
+        (self.step_visible(step)
+            && !self.completed_key(step.id())
+            && !self.guide.story_objectives.contains(step.id()))
+        .then(|| step.id())
     }
 
     pub fn atlas(&self) -> bool {
@@ -697,6 +873,7 @@ impl Tracker {
         self.profile = profile;
         self.profile_name = name;
         self.selected_for_session = !self.profile.is_empty();
+        self.refresh_route_options();
         if self.handle_character_change(before.as_deref()) {
             self.remember_zone();
         }
@@ -717,6 +894,7 @@ impl Tracker {
         let mut replay_zone = None;
         if update.replay {
             self.reward_session = RewardSession::default();
+            changed |= self.refresh_route_options();
             self.review_act = None;
             self.resume = None;
             self.zone = None;
@@ -737,6 +915,9 @@ impl Tracker {
             changed |= self
                 .reward_session
                 .observe(&event, &mut self.observed_rewards);
+            if matches!(event, Event::Character(..) | Event::Login) {
+                changed |= self.refresh_route_options();
+            }
             match event {
                 Event::Reward {
                     character: None,
@@ -789,6 +970,7 @@ impl Tracker {
                     if !self.live_only {
                         self.selected_for_session = false;
                     }
+                    changed |= self.refresh_route_options();
                     self.review_act = None;
                     self.resume = None;
                     if update.replay {
@@ -945,10 +1127,11 @@ impl Tracker {
     }
 
     fn pending_story_on<'a>(&self, page: &'a Page) -> Option<&'a ObjectiveRules> {
-        page.steps
-            .iter()
-            .filter_map(Step::rules)
-            .find(|rules| !rules.optional && rules.pending(&|id| self.completed_key(id)))
+        page.steps.iter().filter_map(Step::rules).find(|rules| {
+            !rules.optional
+                && self.route_objectives.contains(&rules.id)
+                && rules.pending(&|id| self.completed_key(id))
+        })
     }
 
     fn active_town(&self) -> Option<&Page> {
@@ -964,8 +1147,10 @@ impl Tracker {
             .enumerate()
             .filter_map(|(index, step)| {
                 let rules = step.rules()?;
-                (rules.town_errand && rules.pending(&|id| self.completed_key(id)))
-                    .then_some((rules, index >= page.steps.len() || rules.optional))
+                (rules.town_errand
+                    && self.route_objectives.contains(&rules.id)
+                    && rules.pending(&|id| self.completed_key(id)))
+                .then_some((rules, index >= page.steps.len() || rules.optional))
             })
             .collect::<Vec<_>>();
         eligible.sort_by_key(|(_, optional)| *optional);
@@ -1186,7 +1371,9 @@ impl Tracker {
                 .get(&key)
                 .is_some_and(|items| items.contains(id))
         };
-        let pending = |rules: &ObjectiveRules| rules.pending(&checked);
+        let pending = |rules: &ObjectiveRules| {
+            self.route_objectives.contains(&rules.id) && rules.pending(&checked)
+        };
         let town = self
             .guide
             .pages
@@ -1226,6 +1413,7 @@ impl Tracker {
                 .recent
                 .iter()
                 .rev()
+                .filter(|id| self.route_objectives.contains(*id))
                 .find_map(|id| self.guide.objective(id))
                 .map(|step| step.text().to_owned()),
             next,
@@ -1234,10 +1422,11 @@ impl Tracker {
     }
 
     fn step_visible(&self, step: &Step) -> bool {
-        step.rules().is_none_or(|rules| {
-            rules.visible(&|id| self.completed_key(id))
-                || (rules.reward_id.is_some() && self.completed_key(step.id()))
-        })
+        self.route_objectives.contains(step.id())
+            && step.rules().is_none_or(|rules| {
+                rules.visible(&|id| self.completed_key(id))
+                    || (rules.reward_id.is_some() && self.completed_key(step.id()))
+            })
     }
     pub fn sync_manual_rewards(&mut self, manual: ManualRewards) -> bool {
         if manual == self.manual_rewards {
@@ -1400,6 +1589,12 @@ impl Tracker {
                 checked: self.completed_key(step.id()),
                 optional: index >= page.steps.len()
                     || step.rules().is_some_and(|rules| rules.optional),
+                impact: if self.guide.story_objectives.contains(step.id()) {
+                    Category::Story.impact()
+                } else {
+                    page.objective_category(index, step.rules().expect("indexed step"))
+                        .impact()
+                },
             })
     }
 
@@ -1611,10 +1806,23 @@ impl Tracker {
         if self.atlas() || self.cleaning_up() {
             return;
         }
-        let new_page = self
-            .page
-            .saturating_add_signed(offset)
-            .min(self.guide.pages.len() - 1);
+        let mut new_page = self.page;
+        let mut candidate = new_page;
+        let mut remaining = offset.unsigned_abs();
+        while remaining > 0
+            && let Some(index) = candidate
+                .checked_add_signed(offset.signum())
+                .filter(|&index| index < self.guide.pages.len())
+        {
+            candidate = index;
+            if self.guide.pages[index]
+                .objectives()
+                .any(|step| self.route_objectives.contains(step.id()))
+            {
+                new_page = index;
+                remaining -= 1;
+            }
+        }
         if new_page != self.page {
             self.show_page(new_page);
             self.follow = false;
@@ -1854,6 +2062,105 @@ mod tests {
             }
         }
     }"#;
+
+    #[test]
+    fn presets_preserve_prerequisites_and_gate_league_encounters_by_version() {
+        let source = r#"{
+          "family":"fixture", "edition":"early", "version":"v2",
+          "pages":[
+            { "id":"main", "act":1, "title":"Fixture area", "areas":["main_1"],
+              "steps":[
+                {"id":"advance","text":"Complete the marked quest.","after":"find-key"},
+                {"id":"power","text":"Claim a permanent bonus.","category":"power"},
+                {"id":"loot","text":"Open a loot chest.","category":"loot"},
+                {"id":"event","text":"Complete the league event.","category":"league","league":{"profile":"example","version":"v2"}}
+              ], "reward":{"id":"trial","text":"Attempt the trial.","category":"trial"}
+            },
+            { "id":"key-area", "act":1, "title":"Fixture key area", "areas":["main_2"],
+              "steps":[{"id":"find-key","text":"Find the key.","category":"unlock"}] }
+          ]
+        }"#;
+        let mut tracker = Tracker::new(Guide::parse(source).unwrap(), None);
+        tracker.select_profile(Some("Test_Story".into()));
+        let profiles = || {
+            serde_json::from_value(json!({
+                "test_story": {"preset":"story","spoiler_light":true},
+                "test_power": {"preset":"power"},
+                "test_full": {"preset":"full"},
+                "test_deferred":{"preset":"full","deferred":["loot"]}
+            }))
+            .unwrap()
+        };
+        let visible = |tracker: &Tracker| {
+            let page = &tracker.guide.pages[tracker.page];
+            tracker
+                .objectives()
+                .map(|step| page.objective(step.index).unwrap().id().to_owned())
+                .collect::<Vec<_>>()
+        };
+        tracker.sync_route_profiles(profiles());
+        assert!(tracker.route_options().spoiler_light);
+        assert!(visible(&tracker).is_empty());
+        tracker.manual(1);
+        assert_eq!(visible(&tracker), ["find-key"]);
+        assert!(
+            tracker.deferrable(0).is_none(),
+            "story prerequisites cannot be deferred"
+        );
+        assert!(tracker.toggle_objective(0));
+        tracker.manual(-1);
+        assert_eq!(visible(&tracker), ["advance"]);
+
+        tracker.select_profile(Some("Test_Power".into()));
+        assert_eq!(visible(&tracker), ["power", "trial"]);
+        assert!(!tracker.route_options().spoiler_light);
+        tracker.manual(1);
+        assert!(!tracker.objectives().next().unwrap().checked);
+        assert!(tracker.toggle_objective(0));
+        tracker.manual(-1);
+        assert_eq!(visible(&tracker), ["advance", "power", "trial"]);
+
+        tracker.select_profile(Some("Test_Full".into()));
+        assert_eq!(visible(&tracker), ["power", "loot", "trial"]);
+        tracker.set_league("example");
+        assert_eq!(visible(&tracker), ["power", "loot", "event", "trial"]);
+        tracker.guide.version = "v3".into();
+        tracker.set_league("example");
+        assert_eq!(visible(&tracker), ["power", "loot", "trial"]);
+        assert!(
+            Guide::parse(&source.replace("\"after\":\"find-key\"", "\"after\":\"event\"")).is_err()
+        );
+
+        tracker.select_profile(Some("Test_Deferred".into()));
+        assert_eq!(visible(&tracker), ["power", "trial"]);
+        tracker.sync_route_profiles(RouteProfiles::default());
+        assert_eq!(visible(&tracker), ["power", "loot", "trial"]);
+        assert!(!tracker.completed_key("loot"));
+        tracker.sync_route_profiles(profiles());
+        tracker.select_profile(Some("Test_Story".into()));
+        assert_eq!(visible(&tracker), ["advance"]);
+    }
+
+    #[test]
+    fn bundled_story_route_skips_detours_and_keeps_the_jungle_exit_visible() {
+        let mut tracker = Tracker::new(Guide::load(None).unwrap(), None);
+        tracker
+            .sync_route_profiles(serde_json::from_value(json!({"":{"preset":"story"}})).unwrap());
+        tracker.on_zone(Some("G1_2".into()));
+        assert_eq!(tracker.objectives().count(), 1);
+        tracker.manual(1);
+        assert_eq!(tracker.guide.pages[tracker.page].id(), "grelwood");
+        tracker.toggle_follow();
+        tracker.on_zone(Some("G3_3".into()));
+        assert_eq!(tracker.objectives().count(), 1);
+        assert!(
+            tracker
+                .next_objective()
+                .unwrap()
+                .text
+                .contains("Infested Barrens")
+        );
+    }
 
     fn active_objective(tracker: &Tracker, id: &str) -> Option<(String, bool)> {
         tracker.objectives().find_map(|objective| {

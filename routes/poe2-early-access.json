@@ -72,7 +72,8 @@
         "text": "Give Una her lute to obtain the passive-point book.",
         "after": "unas-lute",
         "town_errand": true,
-        "town_contact": "Una"
+        "town_contact": "Una",
+        "category": "power"
       }
     },
     {
@@ -113,7 +114,8 @@
           "id": "report-to-renly",
           "text": "Go back through Clearfell and report the Devourer's defeat to Renly in town."
         }
-      ]
+      ],
+      "category": "loot"
     },
     {
       "id": "grelwood",
@@ -254,7 +256,15 @@
       "steps": [
         {
           "id": "choose-freythorn-or-farmlands",
-          "text": "Follow the outer edge to Freythorn for the Spirit reward, or to Ogham Farmlands to advance."
+          "text": "Follow the outer edge to the Ogham Farmlands exit.",
+          "enter": "ogham-farmlands"
+        },
+        {
+          "id": "detour-to-freythorn",
+          "text": "Take the Freythorn exit for the permanent Spirit bonus.",
+          "category": "power",
+          "optional": true,
+          "enter": "freythorn"
         }
       ],
       "reward": {
@@ -285,7 +295,8 @@
         "id": "freythorn-optional-reward",
         "text": "Use the Gembloom Skull for +30 Spirit.",
         "reward_id": "gembloom"
-      }
+      },
+      "category": "power"
     },
     {
       "id": "ogham-farmlands",
@@ -297,7 +308,8 @@
       "steps": [
         {
           "id": "unas-lute",
-          "text": "Find Una's home and pick up her lute."
+          "text": "Find Una's home and pick up her lute.",
+          "category": "power"
         },
         {
           "id": "enter-ogham-village",
@@ -323,7 +335,8 @@
       "steps": [
         {
           "id": "renlys-tools",
-          "text": "Follow the road to Renly's workshop and collect his tools for the salvage bench."
+          "text": "Follow the road to Renly's workshop and collect his tools for the salvage bench.",
+          "category": "unlock"
         },
         {
           "id": "free-leitis",
@@ -337,7 +350,8 @@
       ],
       "reward": {
         "id": "ogham-village-optional-reward",
-        "text": "Find Renly's tools and return them to him to unlock salvage."
+        "text": "Find Renly's tools and return them to him to unlock salvage.",
+        "category": "unlock"
       }
     },
     {
@@ -443,7 +457,8 @@
         "text": "Give the Final Letter to Shambrin to obtain the passive-point book.",
         "after": "deshar-final-letter",
         "town_errand": true,
-        "town_contact": "Shambrin"
+        "town_contact": "Shambrin",
+        "category": "power"
       },
       "branch_plan": {
         "after": "start-horn-quest",
@@ -513,7 +528,8 @@
         },
         {
           "id": "balbalas-barya",
-          "text": "For early Ascendancy, follow the parchment markers to Balbala and take her Barya."
+          "text": "For early Ascendancy, follow the parchment markers to Balbala and take her Barya.",
+          "category": "trial"
         }
       ]
     },
@@ -570,12 +586,14 @@
         {
           "id": "sun-clan-relic",
           "text": "Kill hyenas for the Sun Clan Relic if you want the Ancient Vows reward.",
-          "optional": true
+          "optional": true,
+          "category": "power"
         }
       ],
       "reward": {
         "id": "bone-pits-optional-reward",
-        "text": "Collect the clan relic if you are completing Ancient Vows."
+        "text": "Collect the clan relic if you are completing Ancient Vows.",
+        "category": "power"
       }
     },
     {
@@ -588,7 +606,8 @@
       "steps": [
         {
           "id": "kabala-clan-relic",
-          "text": "Follow serpent enemies toward Kabala's arena and look for the Kabala Clan Relic."
+          "text": "Follow serpent enemies toward Kabala's arena and look for the Kabala Clan Relic.",
+          "category": "power"
         },
         {
           "id": "find-lost-city",
@@ -598,7 +617,8 @@
         {
           "id": "keth-optional-reward",
           "text": "Defeat Kabala for the book. Also look for the clan relic.",
-          "optional": true
+          "optional": true,
+          "category": "power"
         }
       ],
       "reward": {
@@ -654,7 +674,8 @@
       "steps": [
         {
           "id": "ancient-vows",
-          "text": "Bring both clan relics to the altar for Ancient Vows if you collected them."
+          "text": "Bring both clan relics to the altar for Ancient Vows if you collected them.",
+          "category": "power"
         },
         {
           "id": "enter-titan-grotto",
@@ -670,7 +691,8 @@
       ],
       "reward": {
         "id": "valley-of-the-titans-optional-reward",
-        "text": "Bring both clan relics to the altar if completing Ancient Vows."
+        "text": "Bring both clan relics to the altar if completing Ancient Vows.",
+        "category": "power"
       }
     },
     {
@@ -699,7 +721,8 @@
       "steps": [
         {
           "id": "deshar-final-letter",
-          "text": "Look for the Fallen Dekhara near the towers and collect the Final Letter."
+          "text": "Look for the Fallen Dekhara near the towers and collect the Final Letter.",
+          "category": "power"
         },
         {
           "id": "enter-path-of-mourning",
@@ -716,7 +739,8 @@
       ],
       "reward": {
         "id": "deshar-optional-reward",
-        "text": "Recover the Final Letter from the Fallen Dekhara and give it to Shambrin."
+        "text": "Recover the Final Letter from the Fallen Dekhara and give it to Shambrin.",
+        "category": "power"
       },
       "route_gate": "sound-horn"
     },
@@ -746,7 +770,7 @@
       "steps": [
         {
           "id": "sisters-of-garukhan",
-          "text": "Find and activate the Sisters of Garukhan statue. Defeat Tor Gul."
+          "text": "Find and defeat Tor Gul, then return to the caravan."
         },
         {
           "id": "depart-for-dreadnought",
@@ -801,7 +825,8 @@
           "id": "claim-sekhemas-ascendancy",
           "text": "Complete the trial and use the Ascendancy altar before leaving."
         }
-      ]
+      ],
+      "category": "trial"
     },
     {
       "id": "sandswept-marsh",
@@ -836,7 +861,8 @@
           "after": "corpse-snake-venom",
           "town_errand": true,
           "town_contact": "Servi",
-          "optional": true
+          "optional": true,
+          "category": "power"
         },
         {
           "id": "depart-for-kingsmarch",
@@ -862,12 +888,13 @@
       "steps": [
         {
           "id": "enter-venom-crypts",
-          "text": "Find the waypoint. Take the Venom Crypts detour for Servi's reward or continue to the Infested Barrens.",
+          "text": "Find the waypoint and head for the Infested Barrens exit.",
           "hide_after": "zicoatls-soul-core"
         },
         {
           "id": "find-silverfist",
-          "text": "Look for Mighty Silverfist in the Jungle Ruins for the passive-point book."
+          "text": "Find Silverfist for a passive-point book. The Venom Crypts entrance near the waypoint leads to Servi's quest item.",
+          "category": "power"
         },
         {
           "id": "find-stone-altar",
@@ -908,7 +935,8 @@
       "reward": {
         "id": "venom-crypts-optional-reward",
         "text": "Bring the venom to Servi to choose one permanent bonus."
-      }
+      },
+      "category": "power"
     },
     {
       "id": "infested-barrens",
@@ -940,12 +968,14 @@
         },
         {
           "id": "xyclucians-ultimatum",
-          "text": "For the Trial of Chaos, defeat Xyclucian and pick up its Inscribed Ultimatum."
+          "text": "For the Trial of Chaos, defeat Xyclucian and pick up its Inscribed Ultimatum.",
+          "category": "trial"
         }
       ],
       "reward": {
         "id": "chimeral-wetlands-optional-reward",
-        "text": "Xyclucian can drop an Ultimatum for the Trial of Chaos."
+        "text": "Xyclucian can drop an Ultimatum for the Trial of Chaos.",
+        "category": "trial"
       }
     },
     {
@@ -1012,7 +1042,8 @@
         },
         {
           "id": "branch-to-azak-bog",
-          "text": "Take the Azak Bog branch if you want Ignagduk's Spirit reward."
+          "text": "Take the Azak Bog branch if you want Ignagduk's Spirit reward.",
+          "category": "power"
         },
         {
           "id": "alva-drowned-city",
@@ -1038,7 +1069,8 @@
           "id": "report-to-servi",
           "text": "Return to Servi for her quest turn-in."
         }
-      ]
+      ],
+      "category": "power"
     },
     {
       "id": "drowned-city",
@@ -1055,7 +1087,8 @@
         },
         {
           "id": "branch-to-molten-vault",
-          "text": "For the Reforging Bench, take the separate branch into the Molten Vault."
+          "text": "For the Reforging Bench, take the separate branch into the Molten Vault.",
+          "category": "unlock"
         }
       ]
     },
@@ -1072,7 +1105,8 @@
           "id": "mektuls-hammer",
           "text": "Defeat Mektul, take the hammer, and talk to Oswald to unlock reforging."
         }
-      ]
+      ],
+      "category": "unlock"
     },
     {
       "id": "apex-of-filth",
@@ -1118,12 +1152,18 @@
       "steps": [
         {
           "id": "find-sacrificial-heart",
-          "text": "Kill Vaal Goliaths for the Sacrificial Heart and find Napuatzi's arena."
+          "text": "Find Napuatzi's arena and defeat Viper Napuatzi."
         },
         {
           "id": "enter-aggorat",
           "text": "Continue into Aggorat.",
           "enter": "aggorat"
+        },
+        {
+          "id": "pick-up-sacrificial-heart",
+          "text": "Pick up the Sacrificial Heart before you leave for Aggorat.",
+          "category": "power",
+          "optional": true
         }
       ]
     },
@@ -1179,7 +1219,8 @@
           "id": "claim-chaos-ascendancy",
           "text": "Complete the trial and use the Ascendancy altar before leaving."
         }
-      ]
+      ],
+      "category": "trial"
     },
     {
       "id": "kingsmarch",
@@ -1210,7 +1251,8 @@
         {
           "id": "unlock-plunders-point",
           "text": "Optional: turn in four map pieces for Plunder's Point.",
-          "optional": true
+          "optional": true,
+          "category": "unlock"
         }
       ],
       "review_notice": "Weapon-piece and Matiki locations vary by league.",
@@ -1247,7 +1289,8 @@
       "steps": [
         {
           "id": "isle-of-kin-map-piece",
-          "text": "Search the boat for a Torn Map Piece."
+          "text": "Search the boat for a Torn Map Piece.",
+          "category": "unlock"
         },
         {
           "id": "enter-volcanic-warrens",
@@ -1257,7 +1300,8 @@
         {
           "id": "isle-of-kin-optional-reward",
           "text": "Look for the Blind Beast at the Primal Arena.",
-          "optional": true
+          "optional": true,
+          "category": "power"
         }
       ],
       "reward": {
@@ -1300,7 +1344,8 @@
       "steps": [
         {
           "id": "kedge-bay-map-piece",
-          "text": "Find the Torn Map Piece in the Dead Man's Chest."
+          "text": "Find the Torn Map Piece in the Dead Man's Chest.",
+          "category": "unlock"
         },
         {
           "id": "enter-journeys-end",
@@ -1345,7 +1390,8 @@
       "steps": [
         {
           "id": "whakapanu-map-piece-and-fin",
-          "text": "Search the petrified pirate for the map piece. The Great White One drops Kaimana's fin."
+          "text": "Search the petrified pirate for the map piece. The Great White One drops Kaimana's fin.",
+          "category": "unlock"
         },
         {
           "id": "enter-singing-caverns",
@@ -1377,7 +1423,8 @@
         {
           "id": "speak-to-ange",
           "text": "Optional: follow Ange's quest marker in Kingsmarch.",
-          "optional": true
+          "optional": true,
+          "category": "unlock"
         }
       ]
     },
@@ -1399,7 +1446,8 @@
           "destination": "halls-of-the-dead",
           "reward_id": "navali-rest"
         }
-      ]
+      ],
+      "category": "power"
     },
     {
       "id": "halls-of-the-dead",
@@ -1436,7 +1484,8 @@
         "text": "Optional: claim a Ngamahu tattoo.",
         "reward_id": "ngamahu",
         "optional": true
-      }
+      },
+      "category": "power"
     },
     {
       "id": "trial-of-the-ancestors",
@@ -1452,7 +1501,8 @@
           "text": "Give the Silver Coin to Navali for the Tattoo of Hinekora and use it for passive points.",
           "reward_id": "hinekora-tattoo"
         }
-      ]
+      ],
+      "category": "power"
     },
     {
       "id": "abandoned-prison",
@@ -1507,7 +1557,8 @@
         {
           "id": "shrike-torn-map-piece",
           "text": "Optional: pick up the Torn Map Piece near the Corpse Nest.",
-          "optional": true
+          "optional": true,
+          "category": "unlock"
         },
         {
           "id": "shrike-island-map-piece",
@@ -1574,7 +1625,8 @@
       "steps": [
         {
           "id": "kaimanas-shark-fin",
-          "text": "Give Kaimana the Shark Fin if you have it."
+          "text": "Give Kaimana the Shark Fin if you have it.",
+          "category": "loot"
         },
         {
           "id": "enter-heart-of-the-tribe",
@@ -1612,7 +1664,8 @@
           "id": "complete-plunders-point",
           "text": "Complete Dannig's Expedition, then head into the Deserted Post."
         }
-      ]
+      ],
+      "category": "unlock"
     }
   ],
   "reward_catalog": 1

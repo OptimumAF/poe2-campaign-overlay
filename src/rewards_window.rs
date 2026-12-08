@@ -96,6 +96,9 @@ use town_controls::TownControls;
 #[path = "cleanup_controls.rs"]
 mod cleanup_controls;
 use cleanup_controls::CleanupControls;
+#[path = "route_controls.rs"]
+mod route_controls;
+use route_controls::RouteControls;
 #[path = "waystone_controls.rs"]
 mod waystone_controls;
 use waystone_controls::WaystoneControls;
@@ -188,17 +191,19 @@ const RULE: u32 = rgb(49, 54, 63);
 const COMPACT_HUD: u16 = 217;
 const RESET_HUD_POSITION: u16 = 218;
 const SETTINGS_CANVAS: (i32, i32) = (850, 650);
-const NAVIGATION: [(u16, &str, i32); 10] = [
+const ROUTE_NAV: u16 = 741;
+const NAVIGATION: [(u16, &str, i32); 11] = [
     (REWARDS_NAV, "Permanent Rewards", 116),
     (QUEST_NAV, "Quest Choices", 150),
     (EDITION_NAV, "Campaign Edition", 184),
     (PROGRESS_NAV, "Saved Progress", 218),
     (TOWN_NAV, "Town Errands", 252),
-    (BUILD_NAV, "Build Guidance", 316),
-    (REVIEW_NAV, "Character Review", 350),
-    (INSPECT_NAV, "Item Tools", 414),
-    (CRAFT_NAV, "Smart Rolling", 448),
-    (SETTINGS_NAV, "Overlay & Tracking", 512),
+    (ROUTE_NAV, "Route Preferences", 286),
+    (BUILD_NAV, "Build Guidance", 350),
+    (REVIEW_NAV, "Character Review", 384),
+    (INSPECT_NAV, "Item Tools", 448),
+    (CRAFT_NAV, "Smart Rolling", 482),
+    (SETTINGS_NAV, "Overlay & Tracking", 546),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -220,6 +225,7 @@ enum Section {
     Review,
     Town,
     Cleanup,
+    Route,
 }
 
 impl Section {
@@ -241,6 +247,18 @@ impl Section {
 
     fn has_tool_context(self) -> bool {
         self.item_tool()
+    }
+
+    fn has_campaign_details(self) -> bool {
+        matches!(
+            self,
+            Self::Rewards
+                | Self::Cleanup
+                | Self::Choices
+                | Self::Town
+                | Self::Progress
+                | Self::Edition
+        )
     }
 }
 
@@ -295,6 +313,8 @@ struct Dialog {
     review: ReviewControls,
     town: TownControls,
     cleanup: RefCell<CleanupControls>,
+    route: RouteControls,
+    details_revealed: bool,
     open_cleanup: HWND,
     quest_fields: [HWND; 4],
     quest_open_build: HWND,
@@ -1397,6 +1417,7 @@ impl Dialog {
         )?;
         let status = control(window, w!("STATIC"), "", (222, 601, 595, 44), 0, 0)?;
         unsafe { SendMessageW(slider, TBM_SETRANGEMAX, 1, 100) };
+        let route = RouteControls::new(window, progress_path.clone(), preview)?;
         let mut dialog = Self {
             window,
             checklist,
@@ -1451,6 +1472,8 @@ impl Dialog {
             review,
             town,
             cleanup,
+            route,
+            details_revealed: false,
             open_cleanup,
             quest_fields: [quest, reward_choice, reason, save_choice],
             quest_open_build,
@@ -1472,6 +1495,7 @@ impl Dialog {
                     (SECTION, "Campaign section"),
                     (CLAIM_REWARD, "Reward with a choice"),
                     (CLAIM_BENEFIT, "Benefit actually received"),
+                    (route_controls::PRESET, "Campaign route preset"),
                     (cleanup_controls::ACT, "Filter by campaign act"),
                     (cleanup_controls::BENEFIT, "Filter by benefit"),
                     (cleanup_controls::TRIP, "Unconfirmed rewards or saved trip"),
@@ -1588,6 +1612,7 @@ impl Dialog {
         };
         dialog.read_observed();
         dialog.reload_names(None);
+        dialog.sync_route_options();
         if entry.1 == Section::Edition {
             dialog.load_edition();
         }
@@ -1623,6 +1648,8 @@ impl Dialog {
             self.craft.clear_preview();
         }
         self.page = page;
+        self.details_revealed = false;
+        self.sync_route_options();
         self.tool_notice = None;
         if page == Section::Tools {
             self.hub.reload();
@@ -1645,7 +1672,7 @@ impl Dialog {
         if page.has_tool_context() {
             self.update_tool_context();
         }
-        if page == Section::Rewards {
+        if matches!(page, Section::Rewards | Section::Route) {
             self.update_observed();
             self.request_tracking();
         } else if page == Section::Cleanup {
@@ -1670,6 +1697,12 @@ impl Dialog {
         }
         if page == Section::Compare {
             self.compare.render();
+        }
+        if matches!(
+            page,
+            Section::Choices | Section::Progress | Section::Edition
+        ) {
+            self.request_tracking();
         }
         self.refresh(None);
         unsafe { InvalidateRect(self.window, null(), 0) };
@@ -1707,16 +1740,52 @@ impl Dialog {
 
     fn update_reward_tracking(&mut self, tracking: Option<&TrackingStatus>) {
         let previous = self.checklist.active_name().map(str::to_owned);
-        if self
+        let tracked_changed = self
             .checklist
-            .sync_tracked(tracking.and_then(|status| status.character.as_deref()))
-        {
+            .sync_tracked(tracking.and_then(|status| status.character.as_deref()));
+        if tracked_changed {
             let entered = window_text(self.selector);
             let edited = entered != previous.as_deref().unwrap_or("");
             self.reload_names(edited.then_some(entered.as_str()));
-            self.refresh(None);
         }
         self.update_reward_history(tracking.and_then(|status| status.reward_history));
+        if self.sync_route_options() || tracked_changed {
+            self.refresh(None);
+            unsafe { InvalidateRect(self.window, null(), 0) };
+        }
+    }
+
+    fn sync_route_options(&mut self) -> bool {
+        let configured = self
+            .progress_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .and_then(|root| EditionConfig::load(root).ok())
+            .and_then(|config| config.active)
+            .filter(|selection| !selection.character.is_empty());
+        let preview_source = self
+            .preview
+            .then(crate::route_preferences::preview_source)
+            .flatten();
+        let name = self
+            .checklist
+            .active_name()
+            .or_else(|| {
+                configured
+                    .as_ref()
+                    .map(|selection| selection.character.as_str())
+            })
+            .or_else(|| preview_source.as_ref().map(|(_, actor)| actor.as_str()))
+            .unwrap_or("");
+        if self.route.sync(name) {
+            self.details_revealed = false;
+            return true;
+        }
+        false
+    }
+
+    fn details_gated(&self) -> bool {
+        self.page.has_campaign_details() && self.route.spoiler_light() && !self.details_revealed
     }
 
     fn update_tracking(&self, tracking: Option<&TrackingStatus>) {
@@ -1888,6 +1957,9 @@ impl Dialog {
     }
 
     fn focus_field(&self) -> HWND {
+        if self.details_gated() && self.page != Section::Rewards {
+            return self.route.reveal;
+        }
         match self.page {
             Section::Rewards => self.selector,
             Section::Overlay => self.settings_fields[0],
@@ -1909,6 +1981,7 @@ impl Dialog {
                 .cleanup
                 .borrow()
                 .first(self.checklist.active_name().is_some()),
+            Section::Route => self.route.preset,
         }
     }
 
@@ -2331,9 +2404,9 @@ impl Dialog {
         );
         for (text, top) in [
             ("CAMPAIGN", 92),
-            ("BUILDS", 293),
-            ("ITEMS", 391),
-            ("APP", 489),
+            ("BUILDS", 327),
+            ("ITEMS", 425),
+            ("APP", 523),
         ] {
             draw_text(
                 dc,
@@ -2411,6 +2484,10 @@ impl Dialog {
                 "Reward Cleanup",
                 "Find an unconfirmed bonus and pin the return trip.",
             ),
+            Section::Route => (
+                "Route Preferences",
+                "Choose which objectives to see and when to reveal story details.",
+            ),
         };
         draw_text(
             dc,
@@ -2437,6 +2514,18 @@ impl Dialog {
         );
         fill(dc, box_at(222, 101, 817, 102), RULE);
         fill(dc, box_at(222, 592, 817, 593), RULE);
+        if self.details_gated() && self.page != Section::Rewards {
+            draw_text(
+                dc,
+                box_at(222, 269, 817, 330),
+                "Spoiler light is on. You can reveal the details for this visit.",
+                BODY,
+                16,
+                Font::Body,
+                DT_WORDBREAK,
+            );
+            return;
+        }
         if self.page == Section::Rewards {
             draw_text(
                 dc,
@@ -2456,6 +2545,18 @@ impl Dialog {
                 Font::Label,
                 DT_SINGLELINE,
             );
+            if self.details_gated() {
+                draw_text(
+                    dc,
+                    box_at(222, 257, 817, 330),
+                    "Spoiler light is on. The checklist count stays visible. Reveal details to review individual rewards.",
+                    BODY,
+                    16,
+                    Font::Body,
+                    DT_WORDBREAK,
+                );
+                return;
+            }
             for index in 0..=GROUPS[self.group].1.len() as i32 {
                 let top = 234 + index * 37;
                 fill(dc, box_at(222, top, 817, top + 1), RULE);
@@ -2470,6 +2571,27 @@ impl Dialog {
                     Font::Label,
                     DT_SINGLELINE,
                 );
+            }
+        } else if self.page == Section::Route {
+            for (text, rect, color) in [
+                ("Route preset", box_at(222, 145, 817, 168), BODY),
+                (
+                    "Use Reveal next hint or Reveal page on the HUD. Revealed details reset when you move to another page.",
+                    box_at(222, 344, 817, 405),
+                    MUTED,
+                ),
+                (
+                    "Right-click an optional objective on the unlocked HUD to defer it. Restore brings it back with its saved checks.",
+                    box_at(222, 494, 817, 552),
+                    MUTED,
+                ),
+                (
+                    "Choose a different character in Permanent Rewards to edit their settings.",
+                    box_at(222, 554, 817, 584),
+                    MUTED,
+                ),
+            ] {
+                draw_text(dc, rect, text, color, 14, Font::Body, DT_WORDBREAK);
             }
         } else if self.page == Section::Build {
             for (text, x, top) in [
@@ -2758,6 +2880,9 @@ impl Dialog {
                 matches!(self.page, Section::Rewards | Section::Cleanup),
             ),
             TOWN_NAV => ("Town Errands", self.page == Section::Town),
+            ROUTE_NAV => ("Route Preferences", self.page == Section::Route),
+            route_controls::RESTORE => ("Restore deferred objectives", false),
+            route_controls::REVEAL => ("Reveal details", false),
             town_controls::CONFIRM => ("Mark hand-in done", false),
             town_controls::SAVE_SEARCH => ("Save search", false),
             town_controls::COPY_SEARCH => ("Copy saved text", false),
@@ -2837,6 +2962,8 @@ impl Dialog {
             EDITION_PREVIEW,
             EDITION_SAVE,
             EDITION_DISCARD,
+            route_controls::RESTORE,
+            route_controls::REVEAL,
             CRAFT_PREVIEW,
             CRAFT_SAVE,
             INSPECT_PASTE,
@@ -2962,6 +3089,7 @@ impl Dialog {
             let entered = window_text(self.selector);
             let preserve = entered != previous_active.as_deref().unwrap_or("");
             self.reload_names(preserve.then_some(entered.as_str()));
+            self.sync_route_options();
             self.refresh(None);
         }
     }
@@ -2980,7 +3108,10 @@ impl Dialog {
     }
 
     fn command(&mut self, id: u16, notification: u32, source: HWND) -> Option<()> {
-        if self.page == Section::Town && self.town.command(id, notification) {
+        if self.page == Section::Town
+            && !self.details_gated()
+            && self.town.command(id, notification)
+        {
             if id == town_controls::CONFIRM {
                 self.request_tracking();
             }
@@ -3001,10 +3132,20 @@ impl Dialog {
                 QUEST_NAV => Some(Section::Choices),
                 REVIEW_NAV => Some(Section::Review),
                 TOWN_NAV => Some(Section::Town),
+                ROUTE_NAV => Some(Section::Route),
                 _ => None,
             };
             if let Some(page) = page {
                 self.navigate(page);
+                return Some(());
+            }
+            if id == route_controls::REVEAL && self.details_gated() {
+                self.details_revealed = true;
+                self.refresh(None);
+                unsafe {
+                    InvalidateRect(self.window, null(), 0);
+                    SetFocus(self.focus_field());
+                }
                 return Some(());
             }
             if self.page.item_tool() {
@@ -3082,6 +3223,16 @@ impl Dialog {
                 self.navigate(Section::Build);
                 return Some(());
             }
+        }
+        if self.page == Section::Route {
+            self.route.command(id, notification)?;
+            self.refresh(None);
+            return Some(());
+        }
+        if self.details_gated()
+            && (self.page != Section::Rewards || ![USE_CHARACTER, SECTION].contains(&id))
+        {
+            return None;
         }
         if self.page == Section::Cleanup {
             self.cleanup
@@ -3187,7 +3338,9 @@ impl Dialog {
             match self.checklist.switch(&name) {
                 Ok(()) => {
                     self.reload_names(None);
+                    self.sync_route_options();
                     self.refresh(None);
+                    unsafe { InvalidateRect(self.window, null(), 0) };
                 }
                 Err(error) => self.refresh(Some(&error)),
             }
@@ -3337,7 +3490,9 @@ impl Dialog {
 
     fn refresh_reward_choices(&self) {
         let active = self.checklist.active_name();
-        let visible = self.page == Section::Rewards && self.choice_rewards().next().is_some();
+        let visible = self.page == Section::Rewards
+            && !self.details_gated()
+            && self.choice_rewards().next().is_some();
         for handle in self.reward_choice_fields {
             set_visible(handle, visible);
             unsafe { EnableWindow(handle, i32::from(active.is_some())) };
@@ -3358,13 +3513,15 @@ impl Dialog {
 
     fn refresh(&self, error: Option<&io::Error>) {
         let rewards_visible = self.page == Section::Rewards;
+        let gated = self.details_gated();
+        self.route.show(self.page == Section::Route, gated);
         for handle in self.reward_fields.into_iter().chain([self.header]) {
             set_visible(handle, rewards_visible);
         }
         set_visible(self.open_cleanup, rewards_visible);
         {
             let mut cleanup = self.cleanup.borrow_mut();
-            let open = self.page == Section::Cleanup;
+            let open = self.page == Section::Cleanup && !gated;
             cleanup.show(open);
             if open {
                 cleanup.render(&self.checklist, self.group_limit);
@@ -3376,13 +3533,16 @@ impl Dialog {
         for handle in self.build_fields {
             set_visible(handle, self.page == Section::Build);
         }
-        set_visible(self.progress_report, self.page == Section::Progress);
+        set_visible(
+            self.progress_report,
+            self.page == Section::Progress && !gated,
+        );
         set_visible(
             unsafe { GetDlgItem(self.window, i32::from(REFRESH_PROGRESS)) },
-            self.page == Section::Progress,
+            self.page == Section::Progress && !gated,
         );
         for handle in self.edition.handles() {
-            set_visible(handle, self.page == Section::Edition);
+            set_visible(handle, self.page == Section::Edition && !gated);
         }
         self.craft.show(self.page == Section::Craft);
         for handle in self.inspect.handles() {
@@ -3399,7 +3559,7 @@ impl Dialog {
         );
         self.spirit.show(self.page == Section::Spirit);
         self.review.show(self.page == Section::Review);
-        self.town.show(self.page == Section::Town);
+        self.town.show(self.page == Section::Town && !gated);
         self.trade.show(
             self.page == Section::Trade,
             self.inspect.item.current().is_some(),
@@ -3411,11 +3571,11 @@ impl Dialog {
             self.tool_source().is_some(),
         );
         for handle in self.quest_fields {
-            set_visible(handle, self.page == Section::Choices);
+            set_visible(handle, self.page == Section::Choices && !gated);
         }
         set_visible(
             self.quest_open_build,
-            self.page == Section::Choices && self.linked.build.is_none(),
+            self.page == Section::Choices && self.linked.build.is_none() && !gated,
         );
         unsafe {
             EnableWindow(
@@ -3491,6 +3651,11 @@ impl Dialog {
         };
         label(self.header, &header);
         for (index, &row) in self.rows.iter().enumerate() {
+            if !rewards_visible || gated {
+                label(row, "");
+                set_visible(row, false);
+                continue;
+            }
             if let Some(reward) = rewards.get(index) {
                 let observed = self.checklist.observed(reward.id);
                 let confirmation = self.checklist.confirmation(reward.id);
@@ -3525,7 +3690,19 @@ impl Dialog {
     }
 
     fn refresh_status(&self, error: Option<&io::Error>) {
-        let text = if let Some(notice) = &self.tool_notice {
+        let text = if self.details_gated() {
+            "Reveal details when you want to see names and instructions on this screen.".into()
+        } else if self.page == Section::Route {
+            if self.route.status.is_empty() {
+                if self.preview {
+                    "Open the installed overlay settings to save route preferences.".into()
+                } else {
+                    "Changes apply to this character as you make them.".into()
+                }
+            } else {
+                self.route.status.clone()
+            }
+        } else if let Some(notice) = &self.tool_notice {
             notice.clone()
         } else if self.page == Section::Cleanup {
             let cleanup = self.cleanup.borrow();
@@ -3672,7 +3849,7 @@ unsafe extern "system" fn window_proc(
                     && let Some(dialog) = slot.as_mut()
                 {
                     match dialog.page {
-                        Section::Rewards | Section::Cleanup => {
+                        Section::Rewards | Section::Cleanup | Section::Route => {
                             dialog.update_observed();
                             dialog.request_tracking();
                         }
@@ -3690,6 +3867,10 @@ unsafe extern "system" fn window_proc(
                             }
                         }
                         _ => {}
+                    }
+                    if dialog.sync_route_options() {
+                        dialog.refresh(None);
+                        unsafe { InvalidateRect(window, null(), 0) };
                     }
                 }
             });
@@ -3795,9 +3976,8 @@ unsafe extern "system" fn window_proc(
                         };
                         if dialog.page == Section::Overlay {
                             dialog.update_tracking(Some(&tracking));
-                        } else if matches!(dialog.page, Section::Rewards | Section::Cleanup) {
-                            dialog.update_reward_tracking(Some(&tracking));
                         } else if dialog.page == Section::Town {
+                            dialog.update_reward_tracking(Some(&tracking));
                             let character = tracking
                                 .character
                                 .as_deref()
@@ -3806,6 +3986,10 @@ unsafe extern "system" fn window_proc(
                                 .town
                                 .set_context(tracking.town, character, &dialog.linked);
                             dialog.refresh_status(None);
+                        } else if dialog.page.has_campaign_details()
+                            || dialog.page == Section::Route
+                        {
+                            dialog.update_reward_tracking(Some(&tracking));
                         } else if dialog.page == Section::Review {
                             dialog.review.update_tracking(Some(tracking));
                             if window_text(dialog.status) != dialog.review.status() {
@@ -3875,6 +4059,7 @@ unsafe extern "system" fn window_proc(
                         14 => Section::Review,
                         15 => Section::Town,
                         16 => Section::Cleanup,
+                        17 => Section::Route,
                         _ => Section::Overlay,
                     });
                 }
@@ -4070,7 +4255,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rewards-window-{stamp}"));
         fs::create_dir(&dir)?;
         let path = dir.join("rewards.json");
-        for phase in ["first", "restore", "confirm", "layout", "cleanup"] {
+        for phase in [
+            "first",
+            "restore",
+            "confirm",
+            "layout",
+            "cleanup",
+            "route-preferences",
+        ] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
                 .env(PATH_ENV, &path)
@@ -4088,6 +4280,8 @@ mod tests {
         fs::remove_file(path.with_file_name("reward-claims.json"))?;
         fs::remove_file(path.with_file_name("reward-claims.lock"))?;
         fs::remove_file(path.with_file_name("reward-cleanup.json"))?;
+        fs::remove_file(path.with_file_name("route-preferences.json"))?;
+        fs::remove_file(path.with_file_name("route-preferences.lock"))?;
         fs::remove_file(path.with_file_name("overlay-settings.json"))?;
         fs::remove_file(path.with_file_name("overlay-settings.lock"))?;
         fs::remove_file(path.with_file_name("progress.json"))?;
@@ -5203,6 +5397,52 @@ mod tests {
                         .is_none()
                 );
             }
+            "route-preferences" => {
+                use route_controls::{PRESET, RESTORE, REVEAL, SPOILERS};
+
+                window.choose("Fixture_Endgame");
+                window.click(ROUTE_NAV);
+                window.select(PRESET, 0);
+                window.click(SPOILERS);
+                let profiles = crate::route_preferences::Profiles::load(Some(&path))?;
+                let options = profiles.options("fixture_endgame");
+                assert_eq!(options.preset, crate::route_preferences::Preset::Story);
+                assert!(options.spoiler_light);
+                assert!(!profiles.options("test_monk").spoiler_light);
+                window.click(REWARDS_NAV);
+                assert!(window_text(window.item(FIRST_ROW)).is_empty());
+                assert_ne!(
+                    unsafe { GetWindowLongW(window.item(REVEAL), GWL_STYLE) as u32 & WS_VISIBLE },
+                    0
+                );
+                window.click(REVEAL);
+                assert!(window_text(window.item(FIRST_ROW)).contains("Beira"));
+                window.click(TOWN_NAV);
+                assert_eq!(
+                    unsafe {
+                        GetWindowLongW(window.item(town_controls::REPORT), GWL_STYLE) as u32
+                            & WS_VISIBLE
+                    },
+                    0
+                );
+                window.click(REWARDS_NAV);
+                assert!(window_text(window.item(FIRST_ROW)).is_empty());
+                window.choose("Test_Monk");
+                assert!(window_text(window.item(FIRST_ROW)).contains("Beira"));
+                window.choose("Fixture_Endgame");
+                crate::route_preferences::Profiles::edit(&path, "Fixture_Endgame", |options| {
+                    options.deferred.insert("beira-cold-resistance".into());
+                })?;
+                window.click(ROUTE_NAV);
+                assert_ne!(unsafe { IsWindowEnabled(window.item(RESTORE)) }, 0);
+                window.click(RESTORE);
+                assert!(
+                    crate::route_preferences::Profiles::load(Some(&path))?
+                        .options("Fixture_Endgame")
+                        .deferred
+                        .is_empty()
+                );
+            }
             "layout" => {
                 let _dpi = PerMonitorDpi::enter();
                 for (dpi, left) in [(96, 0), (144, 0), (192, -1080)] {
@@ -5233,6 +5473,7 @@ mod tests {
                         Section::Review,
                         Section::Town,
                         Section::Cleanup,
+                        Section::Route,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {
