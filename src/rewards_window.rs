@@ -2806,6 +2806,13 @@ impl Dialog {
         self.build_status = Some(match result {
             Ok(()) if id == CLEAR_BUILD => "Build disconnected.".into(),
             Ok(()) if saving_defaults => "Planner defaults saved for the linked build.".into(),
+            Ok(())
+                if self.linked.build.as_ref().is_some_and(|build|
+                    build.planner["passives"].as_array().is_none_or(Vec::is_empty)
+                ) =>
+            {
+                "Skill-only build connected. Include allocated passives in PoB2 to export a tree route.".into()
+            }
             Ok(()) => "Build connected. Review the planner details before exporting.".into(),
             Err(error) if id == CLEAR_BUILD || saving_defaults => error.to_string(),
             Err(error) if self.linked.build.is_some() => {
@@ -3192,7 +3199,7 @@ impl Dialog {
                     (
                         format!("Linked build · {}", build.name),
                         format!(
-                            "Skill groups · {}    Passive entries · {}",
+                            "Skill groups · {}    Planned passives · {}",
                             build.skills.len(),
                             build.planner["passives"].as_array().map_or(0, Vec::len)
                         ),

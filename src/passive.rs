@@ -6,7 +6,10 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{build::Build, build_screen::Bounds};
+use crate::{
+    build::{Build, is_class_start},
+    build_screen::Bounds,
+};
 
 const OFFSETS: [(f32, f32); 12] = [
     (1.0, 0.0),
@@ -127,8 +130,7 @@ impl PassivePath {
             let value = raw.get(&id.to_string())?;
             let point = coordinates(&tree, value)?;
             let name = value["name"].as_str()?.to_owned();
-            let start = value["classStartIndex"].is_number()
-                || value["isClassStartNode"].as_bool() == Some(true)
+            let start = is_class_start(value)
                 || (name.len() > 2 && name.bytes().all(|byte| byte.is_ascii_uppercase()));
             nodes.push(Node {
                 point,

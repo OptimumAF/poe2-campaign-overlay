@@ -287,7 +287,7 @@ fn find_saved(folders: &[PathBuf], names: &[&str]) -> io::Result<PathBuf> {
     }
     let Some(files) = matches.into_iter().find(|files| !files.is_empty()) else {
         return Err(invalid(
-            "Save the open build in PoB2 first, or select its XML with Browse.",
+            "Save the open build in the PoB2 library, or use Browse to choose its saved XML.",
         ));
     };
     if files.len() != 1 {

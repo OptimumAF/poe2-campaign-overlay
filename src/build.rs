@@ -382,9 +382,7 @@ fn passives(spec: Node<'_, '_>, pob: Option<&Path>) -> io::Result<Vec<Value>> {
     let mut result = Vec::new();
     for id in ids {
         let node = &tree["nodes"][id];
-        if node.get("classStartIndex").is_some()
-            || node["isAscendancyStart"].as_bool() == Some(true)
-        {
+        if is_class_start(node) || node["isAscendancyStart"].as_bool() == Some(true) {
             continue;
         }
         let stable = node["stringId"]
@@ -398,6 +396,14 @@ fn passives(spec: Node<'_, '_>, pob: Option<&Path>) -> io::Result<Vec<Value>> {
         result.push(json!({ "id": stable, "weapon_set": weapons.get(id).unwrap_or(&0) }));
     }
     Ok(result)
+}
+
+pub(crate) fn is_class_start(node: &Value) -> bool {
+    node["classStartIndex"].is_number()
+        || node["isClassStartNode"].as_bool() == Some(true)
+        || node["classesStart"]
+            .as_array()
+            .is_some_and(|classes| !classes.is_empty())
 }
 
 fn node_ids<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = &'a str> {
@@ -514,6 +520,49 @@ mod tests {
         let build = Build::import(&raw.to_string(), None).unwrap();
         assert_eq!(build.planner, raw);
         assert_eq!(build.skills[0].gem.name, "Lightning Rod");
+    }
+
+    #[test]
+    fn planner_routes_exclude_class_and_ascendancy_start_markers() -> io::Result<()> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!("planner-start-markers-{stamp}"));
+        let tree_folder = folder.join("TreeData").join("0_5");
+        fs::create_dir_all(&tree_folder)?;
+        let tree_path = tree_folder.join("tree.json");
+        fs::write(
+            &tree_path,
+            json!({
+                "nodes": {
+                    "1": {"stringId":"modern-start","classesStart":["Ranger","Huntress"]},
+                    "2": {"stringId":"legacy-start","classStartIndex":2},
+                    "3": {"stringId":"ascendancy-start","isAscendancyStart":true},
+                    "4": {"stringId":"projectiles2","classesStart":[]},
+                    "5": {"stringId":"increased-evasion"},
+                    "6": {"stringId":"boolean-start","isClassStartNode":true}
+                }
+            })
+            .to_string(),
+        )?;
+        let xml = r#"<PathOfBuilding2><Build className="Ranger"/><Tree>
+            <Spec treeVersion="0_5" nodes="1,2,3,4,5,6"><WeaponSet2 nodes="5"/></Spec>
+            </Tree></PathOfBuilding2>"#;
+        let built = Build::import(xml, Some(&folder));
+        fs::remove_file(tree_path)?;
+        fs::remove_dir(&tree_folder)?;
+        fs::remove_dir(folder.join("TreeData"))?;
+        fs::remove_dir(folder)?;
+        assert_eq!(
+            built?.planner["passives"],
+            json!([
+                {"id":"projectiles2","weapon_set":0},
+                {"id":"increased-evasion","weapon_set":2}
+            ])
+        );
+        Ok(())
     }
 
     #[cfg(windows)]

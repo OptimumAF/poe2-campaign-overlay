@@ -486,6 +486,8 @@ impl Snapshot {
             out.push_str("Select your primary damage skill as Main Skill in PoB and save to get skill-specific checks.\n");
             return;
         };
+        let _ = writeln!(out, "PoB2 main skill · {}", skill.name);
+        out.push_str("To review a different skill, select it as Main Skill in PoB2 and save.\n");
         let _ = writeln!(
             out,
             "• Compare the next usable gem level for {}. Check requirements before cutting it.",
@@ -816,6 +818,7 @@ Implicits: 0
         for expected in [
             "Level 24 · Ranger · Deadeye",
             "area is 7 levels above",
+            "PoB2 main skill · Fixture Arrow",
             "Fixture Arrow level 7 (PoB main skill)",
             "Prevents this skill from inflicting elemental ailments",
             "tier II version",

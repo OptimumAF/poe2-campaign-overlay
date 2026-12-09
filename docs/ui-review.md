@@ -1,5 +1,14 @@
 # Windows UI review
 
+## Live character and passive route pass · based on `53d228a`
+
+| Surface | Verified improvement | Evidence still needed |
+| --- | --- | --- |
+| Character Review | **Connect to PoB2** matched the actual level-92 character and named the open XML. The Life and Energy Shield totals matched the in-game character sheet. A native Windows file-picker run also checked the same import, damage advice, survival advice and manual refresh. The candidate identifies the configured main skill at the top of Damage, displays a familiar Windows save path and explains why a pending connection is waiting. | Observe an automatic refresh after a fresh import from changed live gear in a separate profile. |
+| Build Guidance and Build Planner | Current PoB2 tree data marked class starts with `classesStart`. The exporter now skips those markers and counts playable passives. The earlier Monk test had exported just its start marker. A five-passive Deadeye fixture exported through the Windows Settings UI and showed cyan nodes and connecting lines in the running game. Returning to the original Planner selection removed the cyan route. No passive points were allocated. | Walk the beta overlay's separate screen-reading box across passive-tree zoom and pan, and verify physical high-DPI keyboard navigation. |
+
+The real character import and existing Planner files were kept intact. The fixture route was archived outside the game after restoring the initial selection. The full 9.0 gate remains open.
+
 ## Live build handoff and recovery pass · based on `381898d`
 
 | Surface | Verification | Evidence still needed |

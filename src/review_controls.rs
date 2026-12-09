@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    path::{Component, Path, Prefix},
+    time::{Duration, Instant, SystemTime},
+};
 
 use super::*;
 use crate::{
@@ -322,11 +325,14 @@ impl ReviewControls {
         }
         if self.next_read.is_none_or(|next| now >= next) {
             self.next_read = Some(now + REFRESH_INTERVAL);
-            if self.connecting && !self.name_pending() && self.try_connect().is_ok() {
-                self.notice = "Connected to the verified PoB2 save for this character.".into();
+            if self.connecting && !self.name_pending() {
+                let result = self.try_connect();
+                self.notice = Self::connection_status(result);
             }
             if self.watch.poll(false) {
-                self.notice.clear();
+                if !self.connecting {
+                    self.notice.clear();
+                }
                 self.render();
             }
         }
@@ -359,10 +365,7 @@ impl ReviewControls {
         self.update_source_controls();
         self.set(
             SOURCE,
-            &path.map_or_else(
-                || "No XML selected".into(),
-                |path| path.to_string_lossy().into_owned(),
-            ),
+            &path.map_or_else(|| "No XML selected".into(), display_save_path),
         );
         self.watch.select(path, name);
         self.watch.poll(false);
@@ -396,12 +399,19 @@ impl ReviewControls {
                 "Choose Use character before connecting a save.",
             ));
         }
-        if self.try_connect().is_ok() {
-            return Ok("Connected to the verified PoB2 save for this character.".into());
+        let result = self.try_connect();
+        if result.is_err() {
+            open_pob::show_pob()?;
+            self.connecting = true;
         }
-        open_pob::show_pob()?;
-        self.connecting = true;
-        Ok("Looking for the open PoB2 import for this character. Import it, save the XML, and leave it open.".into())
+        Ok(Self::connection_status(result))
+    }
+
+    fn connection_status(result: io::Result<()>) -> String {
+        match result {
+            Ok(()) => "Connected to the verified PoB2 save for this character.".into(),
+            Err(error) => format!("Waiting for a matching PoB2 import. {error}"),
+        }
     }
 
     fn try_connect(&mut self) -> io::Result<()> {
@@ -428,7 +438,7 @@ impl ReviewControls {
                 .is_some_and(|(snapshot, _)| snapshot.has_import())
         {
             return Err(io::Error::other(
-                "The open PoB save has no recorded character import.",
+                "Import this character in PoB2, save the XML, and leave the build open.",
             ));
         }
         let mut settings = self.pending_settings()?;
@@ -546,8 +556,41 @@ impl ReviewControls {
     }
 }
 
+fn display_save_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return text.into_owned();
+    };
+    match prefix.kind() {
+        Prefix::VerbatimDisk(_) => text[4..].to_owned(),
+        Prefix::VerbatimUNC(..) => format!(r"\\{}", &text[8..]),
+        _ => text.into_owned(),
+    }
+}
+
 fn set_text(window: HWND, text: &str) {
     if window_text(window) != text {
         label(window, text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displays_readable_windows_save_paths() {
+        assert_eq!(
+            display_save_path(Path::new(r"\\?\D:\Fixtures\saved-build.xml")),
+            r"D:\Fixtures\saved-build.xml"
+        );
+        assert_eq!(
+            display_save_path(Path::new(r"\\?\UNC\FixtureHost\Builds\saved-build.xml")),
+            r"\\FixtureHost\Builds\saved-build.xml"
+        );
+        assert_eq!(
+            display_save_path(Path::new(r"D:\Fixtures\saved-build.xml")),
+            r"D:\Fixtures\saved-build.xml"
+        );
     }
 }
