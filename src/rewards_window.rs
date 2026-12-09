@@ -225,6 +225,7 @@ const AMBER: u32 = rgb(240, 185, 107);
 const RULE: u32 = rgb(49, 54, 63);
 const COMPACT_HUD: u16 = 217;
 const RESET_HUD_POSITION: u16 = 218;
+const LOWER_HUD_POSITION: u16 = 242;
 const SETTINGS_CANVAS: (i32, i32) = (850, 650);
 const ROUTE_NAV: u16 = 741;
 const ASCENDANCY_NAV: u16 = 746;
@@ -362,7 +363,7 @@ struct Dialog {
     reward_fields: [HWND; 3],
     reward_choice_fields: [HWND; 3],
     reward_choice_context: RefCell<Option<(usize, Option<String>)>>,
-    settings_fields: [HWND; 6],
+    settings_fields: [HWND; 7],
     tracking_fields: [HWND; 7],
     reward_history: Option<HistoryStatus>,
     build_fields: [HWND; 10],
@@ -1501,20 +1502,29 @@ impl Dialog {
         for (_, title) in Backdrop::CHOICES {
             combo_add(backdrop, title);
         }
-        let pin = control(
+        let slider = control(
             window,
-            w!("BUTTON"),
-            "Keep the guide visible when PoE 2 loses focus",
-            (222, 335, 407, 30),
-            PIN,
-            WS_TABSTOP | BS_CHECKBOX as u32,
+            w!("msctls_trackbar32"),
+            "",
+            (219, 224, 465, 33),
+            OPACITY,
+            WS_TABSTOP | TBS_NOTICKS,
         )?;
+        let percentage = control(window, w!("STATIC"), "", (708, 227, 109, 24), 0, 0)?;
         let compact = control(
             window,
             w!("BUTTON"),
             "Compact HUD · show the next objective",
             (222, 304, 390, 27),
             COMPACT_HUD,
+            WS_TABSTOP | BS_CHECKBOX as u32,
+        )?;
+        let pin = control(
+            window,
+            w!("BUTTON"),
+            "Keep the guide visible when PoE 2 loses focus",
+            (222, 335, 407, 30),
+            PIN,
             WS_TABSTOP | BS_CHECKBOX as u32,
         )?;
         let reset_position = control(
@@ -1525,15 +1535,14 @@ impl Dialog {
             RESET_HUD_POSITION,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
-        let slider = control(
+        let lower_position = control(
             window,
-            w!("msctls_trackbar32"),
-            "",
-            (219, 224, 465, 33),
-            OPACITY,
-            WS_TABSTOP | TBS_NOTICKS,
+            w!("BUTTON"),
+            "Lower HUD position",
+            (640, 368, 177, 30),
+            LOWER_HUD_POSITION,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
-        let percentage = control(window, w!("STATIC"), "", (708, 227, 109, 24), 0, 0)?;
         let tracking_state = control(window, w!("STATIC"), "", (240, 437, 556, 21), 0, 0)?;
         let tracking_log = control(
             window,
@@ -1605,7 +1614,15 @@ impl Dialog {
             reward_fields: [selector, use_character, section],
             reward_choice_fields: [claim_reward, claim_benefit, record_benefit],
             reward_choice_context: RefCell::default(),
-            settings_fields: [backdrop, pin, slider, percentage, compact, reset_position],
+            settings_fields: [
+                backdrop,
+                pin,
+                slider,
+                percentage,
+                compact,
+                reset_position,
+                lower_position,
+            ],
             tracking_fields: [
                 tracking_state,
                 tracking_log,
@@ -2836,16 +2853,24 @@ impl Dialog {
             }
             (PIN, BN_CLICKED) => |next| next.pin = !next.pin,
             (COMPACT_HUD, BN_CLICKED) => |next| next.compact = !next.compact,
-            (RESET_HUD_POSITION, BN_CLICKED) if self.preview => {
-                let message = if crate::windows::reset_preview_position() {
-                    "Preview position reset on its monitor."
+            (RESET_HUD_POSITION | LOWER_HUD_POSITION, BN_CLICKED) if self.preview => {
+                let offset = if id == LOWER_HUD_POSITION {
+                    crate::windows::HUD_HEADER_CLEARANCE
                 } else {
-                    "Open Preview overlay to reset its position."
+                    0
+                };
+                let message = if crate::windows::place_preview(offset) {
+                    "Preview position updated on its monitor."
+                } else {
+                    "Open Preview overlay to see the position change."
                 };
                 label(self.status, message);
                 return Some(());
             }
             (RESET_HUD_POSITION, BN_CLICKED) => |next| next.position_offset = (0, 0),
+            (LOWER_HUD_POSITION, BN_CLICKED) => {
+                |next| next.position_offset = (0, crate::windows::HUD_HEADER_CLEARANCE)
+            }
             _ => return None,
         };
         self.apply_appearance(change);
@@ -3449,8 +3474,8 @@ impl Dialog {
             );
             draw_text(
                 dc,
-                box_at(222, 372, 817, 396),
-                "The HUD hides when PoE 2 is minimized or closed. Use Lock HUD to play through it.",
+                box_at(222, 373, 626, 393),
+                "Lower the HUD if it covers a game heading.",
                 MUTED,
                 14,
                 Font::Body,
@@ -3640,6 +3665,7 @@ impl Dialog {
                 false,
             ),
             RESET_HUD_POSITION => ("Reset HUD position", false),
+            LOWER_HUD_POSITION => ("Lower HUD position", false),
             id => match self
                 .review
                 .button(id)
@@ -3698,6 +3724,7 @@ impl Dialog {
             PREVIEW_OVERLAY,
             TRACKING_RESUME,
             RESET_HUD_POSITION,
+            LOWER_HUD_POSITION,
         ]
         .contains(&(item.CtlID as u16))
             || currency_controls::button_title(item.CtlID as u16).is_some()
@@ -5780,6 +5807,11 @@ mod tests {
                 window.click(PIN);
                 window.click(COMPACT_HUD);
                 Preferences::update(Some(&prefs), |settings| settings.position_offset = (91, 17))?;
+                window.click(LOWER_HUD_POSITION);
+                assert_eq!(
+                    Preferences::load(Some(&prefs))?.position_offset,
+                    (0, crate::windows::HUD_HEADER_CLEARANCE)
+                );
                 window.click(RESET_HUD_POSITION);
                 assert!(!Preferences::load(Some(&prefs))?.pin);
                 assert_eq!(Preferences::load(Some(&prefs))?.position_offset, (0, 0));
@@ -7343,6 +7375,13 @@ mod tests {
                                 );
                                 assert_ne!(GetNextDlgTabItem(window.0, first, 0), first);
                                 if section == Section::Overlay {
+                                    for (from, to) in [(BACKDROP, OPACITY), (OPACITY, COMPACT_HUD), (COMPACT_HUD, PIN)] {
+                                        assert_eq!(
+                                            GetNextDlgTabItem(window.0, window.item(from), 0),
+                                            window.item(to),
+                                            "Appearance tab order changed at {dpi} DPI"
+                                        );
+                                    }
                                     let mut visibility = RECT::default();
                                     let mut reset = RECT::default();
                                     let mut timer = RECT::default();
@@ -7352,6 +7391,13 @@ mod tests {
                                     assert!(timer.bottom <= compact.top, "Run Timer overlaps the appearance controls at {dpi} DPI");
                                     GetWindowRect(window.item(PIN), &mut visibility);
                                     GetWindowRect(window.item(RESET_HUD_POSITION), &mut reset);
+                                    let lower = window.item(LOWER_HUD_POSITION);
+                                    let mut lower_bounds = RECT::default();
+                                    let mut tracking = RECT::default();
+                                    GetWindowRect(lower, &mut lower_bounds);
+                                    GetWindowRect(window.item(TRACKING_LOG), &mut tracking);
+                                    assert_eq!(GetNextDlgTabItem(window.0, window.item(RESET_HUD_POSITION), 0), lower);
+                                    assert!(reset.bottom <= lower_bounds.top && lower_bounds.bottom <= tracking.top);
                                     assert!(
                                         visibility.right <= reset.left,
                                         "Reset HUD position overlaps the focus checkbox at {dpi} DPI"

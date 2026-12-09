@@ -680,6 +680,13 @@ fn paint_banner(dc: HDC, notice: &Notice, target: &str, burst: Option<Instant>, 
     if let Some(burst) = burst {
         draw_confetti(dc, burst.elapsed());
     }
+    let roll_hint = |ready| {
+        if ready {
+            "Roll ready · Ctrl+Shift+K once · Release to dismiss"
+        } else {
+            "Release to dismiss · Check again with Ctrl+Shift+L"
+        }
+    };
     let (heading, detail, hint, matched) = match notice {
         Notice::Checking => (
             "Checking item…",
@@ -696,23 +703,12 @@ fn paint_banner(dc: HDC, notice: &Notice, target: &str, burst: Option<Instant>, 
         Notice::Result(ResultText::Miss, ready) => (
             "No match",
             "The checked item didn’t match this target.",
-            if *ready {
-                "Roll ready · Ctrl+Shift+K once · Release to dismiss"
-            } else {
-                "Fresh check required · Ctrl+Shift+L"
-            },
+            roll_hint(*ready),
             false,
         ),
-        Notice::Result(ResultText::Match(text), ready) => (
-            "Target matched",
-            text.as_str(),
-            if *ready {
-                "Roll ready · Ctrl+Shift+K once · Release to dismiss"
-            } else {
-                "Fresh check required · Ctrl+Shift+L"
-            },
-            true,
-        ),
+        Notice::Result(ResultText::Match(text), ready) => {
+            ("Target matched", text.as_str(), roll_hint(*ready), true)
+        }
     };
     let detail = bounded_excerpt(detail);
     let hint = if preview {

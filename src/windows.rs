@@ -382,13 +382,15 @@ pub fn open_preview() -> io::Result<()> {
     Ok(())
 }
 
-const RESET_PREVIEW_POSITION: u32 = WM_APP + 7;
+const PLACE_PREVIEW: u32 = WM_APP + 7;
 const SHOW_TRACKING_HELP: u32 = WM_APP + 8;
 
-pub fn reset_preview_position() -> bool {
+pub const HUD_HEADER_CLEARANCE: i32 = 90;
+
+pub fn place_preview(offset_y: i32) -> bool {
     unsafe {
         let window = FindWindowW(w!("CampaignOverlayPreview"), null());
-        !window.is_null() && PostMessageW(window, RESET_PREVIEW_POSITION, 0, 0) != 0
+        !window.is_null() && PostMessageW(window, PLACE_PREVIEW, 0, offset_y as isize) != 0
     }
 }
 
@@ -711,13 +713,13 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
         let app = state.as_mut()?;
         unsafe {
             match msg {
-                RESET_PREVIEW_POSITION if app.preview => {
+                PLACE_PREVIEW if app.preview => {
                     let (x, y) = preview_position(window);
                     SetWindowPos(
                         window,
                         null_mut(),
                         x,
-                        y,
+                        y + lp as i32,
                         0,
                         0,
                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -2651,7 +2653,8 @@ impl Overlay {
             None
         };
         self.details.hint_rect = hint.map(|hint| {
-            y = guidance_start + 8 + measure(dc, &hint.text, WIDTH - 50).min(58);
+            let text_height = measure_text(dc, &hint.text, WIDTH - 37, Font::Label, 15);
+            y = guidance_start + 8 + text_height.min(58);
             box_at(12, guidance_start, WIDTH - 12, y + 4)
         });
         let help = self
@@ -4686,11 +4689,16 @@ mod tests {
         app.prefs.compact = compact;
         app.tracker = initial;
         app.prefs.screen_guidance_beta = true;
-        app.guidance.hint = Some(Hint::text("Beta screen result"));
+        let passive_hint = "No passive points available. Follow the blue path in Build Planner.";
+        app.guidance.hint = Some(Hint::text(passive_hint));
         app.guidance.due = Some(Instant::now());
         app.draw(&surface);
         surface.apply_alpha(app.height, app.prefs.background_alpha());
         assert!(app.info_control(info));
+        let hint_rect = app.details.hint_rect.expect("rendered passive guidance");
+        let text_height = measure_text(surface.dc, passive_hint, WIDTH - 37, Font::Label, 15);
+        assert!(text_height > 18, "fixture must wrap to a second line");
+        assert!(hint_rect.bottom - hint_rect.top - 7 >= text_height);
         let [settings, follow] = app.header_settings_and_follow();
         assert_eq!(settings.left, SETTINGS.left);
         assert_eq!(follow.left, FOLLOW.left);
