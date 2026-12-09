@@ -296,7 +296,7 @@ fn market(mode: Mode, price: &str) -> String {
     }
 }
 
-fn restriction(item: &ItemSnapshot) -> Option<&'static str> {
+pub fn restriction(item: &ItemSnapshot) -> Option<&'static str> {
     if item.unidentified.is_some() {
         return Some("Unidentified item");
     }

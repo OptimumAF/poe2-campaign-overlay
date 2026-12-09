@@ -117,7 +117,7 @@ type SourceLine<'a> = (usize, &'a str);
 
 static MOD_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r#"^\{\s*(?:(?:Crafted|Desecrated|Fractured|Mutated|Corrupted)\s+)?(Prefix|Suffix|Implicit|Rune|Socket|Enchant(?:ment)?) Modifier(?:\s+"[^"]*")?(?:\s+\(Tier:\s*([0-9]+)\))?(?:\s+—[^}]*)?\s*\}$"#,
+    r#"^\{\s*(?:(?:Crafted|Desecrated|Fractured|Mutated|Corrupted)\s+)?(Prefix|Suffix|Implicit|Rune|Socket|Enchant(?:ment)?) (?i:Modifier)(?:\s+"([^"]*)")?(?:\s+\(Tier:\s*([0-9]+)\))?(?:\s+—[^}]*)?\s*\}$"#,
 ).expect("modifier header regex")
 });
 
@@ -559,6 +559,24 @@ fn is_separator(line: &str) -> bool {
     line.len() >= 8 && line.bytes().all(|byte| byte == b'-')
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum AffixSide {
+    Prefix,
+    Suffix,
+}
+
+#[cfg(windows)]
+pub fn explicit_header(text: &str) -> Option<(AffixSide, Option<&str>)> {
+    let parts = MOD_HEADER.captures(text)?;
+    let side = match parts.get(1)?.as_str() {
+        "Prefix" => AffixSide::Prefix,
+        "Suffix" => AffixSide::Suffix,
+        _ => return None,
+    };
+    Some((side, parts.get(2).map(|part| part.as_str())))
+}
+
 fn mod_header(line: usize, text: &str) -> Modifier {
     let parsed = MOD_HEADER.captures(text);
     let kind = match parsed
@@ -573,7 +591,7 @@ fn mod_header(line: usize, text: &str) -> Modifier {
         _ => ModifierKind::Unknown,
     };
     let tier = parsed
-        .and_then(|captured| captured.get(2))
+        .and_then(|captured| captured.get(3))
         .and_then(|tier| tier.as_str().parse().ok());
     Modifier {
         kind,

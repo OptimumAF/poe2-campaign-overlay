@@ -70,6 +70,9 @@ use crate::{
 #[path = "currency_controls.rs"]
 mod currency_controls;
 use currency_controls::CurrencyControls;
+#[path = "craft_eligibility_controls.rs"]
+mod craft_eligibility_controls;
+use craft_eligibility_controls as eligibility;
 #[path = "filter_controls.rs"]
 mod filter_controls;
 use filter_controls::FilterControls;
@@ -266,6 +269,7 @@ enum Section {
     Profiles,
     Currency,
     FilterProtection,
+    CraftEligibility = 27,
 }
 
 impl Section {
@@ -278,6 +282,7 @@ impl Section {
             Self::Spirit => Some(Tool::Spirit),
             Self::Trade => Some(Tool::Trade),
             Self::Currency => Some(Tool::Currency),
+            Self::CraftEligibility => Some(Tool::Eligibility),
             _ => None,
         }
     }
@@ -287,7 +292,11 @@ impl Section {
     }
 
     fn has_tool_context(self) -> bool {
-        self.item_tool() && !matches!(self, Self::Currency | Self::FilterProtection)
+        self.item_tool()
+            && !matches!(
+                self,
+                Self::Currency | Self::FilterProtection | Self::CraftEligibility
+            )
     }
 
     fn has_campaign_details(self) -> bool {
@@ -314,6 +323,7 @@ impl From<Tool> for Section {
             Tool::Spirit => Self::Spirit,
             Tool::Trade => Self::Trade,
             Tool::Currency => Self::Currency,
+            Tool::Eligibility => Self::CraftEligibility,
         }
     }
 }
@@ -363,6 +373,7 @@ struct Dialog {
     profiles: ProfileControls,
     currency: CurrencyControls,
     protection: protection::ProtectionControls,
+    eligibility: eligibility::EligibilityControls,
     pace: PaceControls,
     timer: TimerControls,
     details_revealed: bool,
@@ -1526,6 +1537,10 @@ impl Dialog {
         let guide_updates = UpdateControls::new(window, progress_path.clone())?;
         let profiles = ProfileControls::new(window, progress_path.clone())?;
         let currency = CurrencyControls::new(window, progress_path.clone())?;
+        let eligibility = eligibility::EligibilityControls::new(
+            window,
+            progress_path.as_deref().is_some_and(is_full_release),
+        )?;
         let protection = protection::ProtectionControls::new(
             window,
             progress_path
@@ -1595,6 +1610,7 @@ impl Dialog {
             profiles,
             currency,
             protection,
+            eligibility,
             pace,
             timer,
             details_revealed: false,
@@ -1748,6 +1764,9 @@ impl Dialog {
                         protection::REPORT,
                         "Filter rule changes and sample outcomes",
                     ),
+                    (eligibility::TARGET, "Target crafting modifier"),
+                    (eligibility::TIER, "Target modifier tier"),
+                    (eligibility::REPORT, "Crafting eligibility and evidence"),
                     (filter_controls::FACTS, "Copied item facts"),
                     (filter_controls::REPORT, "Loot filter trace report"),
                     (spirit_controls::WEAPON_SET, "Weapon set to calculate"),
@@ -2251,6 +2270,7 @@ impl Dialog {
             Section::Profiles => self.profiles.first(),
             Section::Currency => self.currency.first(),
             Section::FilterProtection => self.protection.first(),
+            Section::CraftEligibility => self.eligibility.first(),
         }
     }
 
@@ -2311,6 +2331,10 @@ impl Dialog {
                     self.compare.use_candidate(item);
                     self.navigate(Section::Compare);
                 }
+            }
+            eligibility::OPEN => {
+                self.eligibility.use_item(self.inspect.item.current()?);
+                self.navigate(Section::CraftEligibility);
             }
             INSPECT_CRAFT => {
                 let item = self.inspect.item.current()?;
@@ -2807,6 +2831,10 @@ impl Dialog {
                 "Campaign Pace",
                 "Compare character and area levels, with optional XP and pace guidance.",
             ),
+            Section::CraftEligibility => (
+                "Craft Eligibility",
+                "Preview a bow craft with the Early Access 0.5.5 rules.",
+            ),
             Section::FilterProtection => (
                 "Protect Wanted Bases",
                 "Keep chosen drops visible in a separate copy of your loot filter.",
@@ -3262,6 +3290,9 @@ impl Dialog {
         if self.page == Section::FilterProtection {
             self.protection.paint(dc);
         }
+        if self.page == Section::CraftEligibility {
+            self.eligibility.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
@@ -3305,6 +3336,9 @@ impl Dialog {
                         .map_or("", |&(_, label)| label),
                     false,
                 )
+            }
+            id if eligibility::button_title(id).is_some() => {
+                (eligibility::button_title(id).unwrap_or_default(), false)
             }
             id if protection::button_title(id).is_some() => {
                 (protection::button_title(id).unwrap_or_default(), false)
@@ -3443,6 +3477,7 @@ impl Dialog {
             || waystone_controls::button_title(item.CtlID as u16).is_some()
             || filter_controls::button_title(item.CtlID as u16).is_some()
             || protection::button_title(item.CtlID as u16).is_some()
+            || eligibility::button_title(item.CtlID as u16).is_some()
             || self.spirit.button_title(item.CtlID as u16).is_some()
             || self.hub.button_title(item.CtlID as u16).is_some()
             || self.trade.button(item.CtlID as u16).is_some()
@@ -3873,6 +3908,12 @@ impl Dialog {
             }
             return Some(());
         }
+        if self.page == Section::CraftEligibility {
+            self.eligibility
+                .command(id, notification, self.inspect.item.current())?;
+            self.refresh(None);
+            return Some(());
+        }
         if self.page == Section::FilterProtection {
             self.protection.command(id, notification)?;
             self.refresh_status(None);
@@ -3981,6 +4022,7 @@ impl Dialog {
             Section::Waystone => self.waystone.source_item(),
             Section::Filter => self.filter.source.clone(),
             Section::Trade => self.trade.source(),
+            Section::CraftEligibility => self.eligibility.source(),
             _ => None,
         }
     }
@@ -3997,7 +4039,7 @@ impl Dialog {
             Tool::Filter => self.filter.pin_summary()?,
             Tool::Spirit => self.spirit.pin_summary()?,
             Tool::Trade => self.trade.pin_summary()?,
-            Tool::Currency => return None,
+            Tool::Currency | Tool::Eligibility => return None,
         };
         Pin::new(tool, &summary)
     }
@@ -4145,6 +4187,11 @@ impl Dialog {
             self.inspect.item.current().is_some(),
         );
         self.currency.show(self.page == Section::Currency);
+        self.eligibility.show(
+            self.page == Section::CraftEligibility,
+            self.page == Section::Inspect,
+            self.inspect.item.current().is_some(),
+        );
         self.protection.show(
             self.page == Section::FilterProtection,
             self.page == Section::Filter,
@@ -4302,6 +4349,12 @@ impl Dialog {
                 "The signed gap is character level minus area level.".into()
             } else {
                 self.pace.status.clone()
+            }
+        } else if self.page == Section::CraftEligibility {
+            if self.eligibility.status.is_empty() {
+                "Preview the copied item before spending currency in PoE 2.".into()
+            } else {
+                self.eligibility.status.clone()
             }
         } else if self.page == Section::FilterProtection {
             if self.protection.status.is_empty() {
@@ -4581,6 +4634,7 @@ unsafe extern "system" fn window_proc(
                         i32::from(filter_controls::PATH),
                         i32::from(filter_controls::REPORT),
                         i32::from(protection::REPORT),
+                        i32::from(eligibility::REPORT),
                         i32::from(spirit_controls::BREAKDOWN),
                         i32::from(trade_controls::STAT_TEXT),
                         i32::from(trade_controls::REPORT),
@@ -4762,6 +4816,7 @@ unsafe extern "system" fn window_proc(
                         23 => Section::Profiles,
                         24 => Section::Currency,
                         25 => Section::FilterProtection,
+                        27 => Section::CraftEligibility,
                         _ => Section::Overlay,
                     });
                 }
@@ -4985,6 +5040,7 @@ mod tests {
             "ascendancy",
             "restore-ascendancy",
             "campaign-browser",
+            "craft-eligibility",
         ] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
@@ -5097,6 +5153,50 @@ mod tests {
         let prefs = path.with_file_name("overlay-settings.json");
         let window = TestWindow(open_window()?);
         match phase {
+            "craft-eligibility" => {
+                use crate::craft_eligibility::tests::HYBRID_BOW;
+
+                window.click(INSPECT_NAV);
+                label(window.item(hub_controls::FIND_TOOL), "craft eligibility");
+                window.click(OPEN_TOOL);
+                let report = || window_text(window.item(eligibility::REPORT));
+                assert!(report().contains("Paste an advanced item copy"));
+                assert_eq!(
+                    unsafe { IsWindowEnabled(window.item(eligibility::SIMULATE)) },
+                    0
+                );
+                window.click(INSPECT_NAV);
+                window.click(TOOL_INSPECT_TAB);
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    dialog.inspect.paste(|| Some(HYBRID_BOW.into()));
+                    dialog.refresh(None);
+                });
+                window.click(eligibility::OPEN);
+                assert!(report().starts_with("Eligible to roll · Open prefix"));
+                assert_eq!(
+                    unsafe { IsWindowEnabled(window.item(eligibility::SIMULATE)) },
+                    1
+                );
+                window.select(eligibility::TARGET, 2);
+                window.select(eligibility::TIER, 1);
+                assert!(report().starts_with("Eligible to roll · Open suffix"));
+                assert!(report().contains("Perfect Exalted Orb · No selected tier"));
+                window.click(INSPECT_RESULT);
+                assert!(window_text(window.item(INSPECT_SOURCE)).contains("Fixture Dusk"));
+                window.click(eligibility::OPEN);
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .eligibility
+                        .paste_item(|| Some(format!("{HYBRID_BOW}\n--------\nCorrupted")));
+                });
+                assert!(report().starts_with("Restricted · Corrupted item"));
+                window.click(eligibility::CLEAR);
+                assert!(report().contains("Paste an advanced item copy"));
+            }
             "item-decision" | "item-decision-restart" => {
                 const CANDIDATE: &str = "Item Class: Bows\nRarity: Rare\nFixture Storm\nFixture Longbow\n--------\nPhysical Damage: 30-50\nAttacks per Second: 1.50\nQuality: +12%\n--------\nSockets: S S\n--------\nItem Level: 72";
                 const BASELINE: &str = "Item Class: Bows\nRarity: Normal\nFixture Equipped Bow\n--------\nPhysical Damage: 20-40\nAttacks per Second: 1.50\n--------\nItem Level: 60";
@@ -6425,6 +6525,7 @@ mod tests {
                         Section::Profiles,
                         Section::Currency,
                         Section::FilterProtection,
+                        Section::CraftEligibility,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

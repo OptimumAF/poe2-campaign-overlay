@@ -16,6 +16,8 @@ mod character_review;
 mod client_log;
 mod craft_check;
 #[cfg(windows)]
+mod craft_eligibility;
+#[cfg(windows)]
 mod craft_window;
 #[cfg(windows)]
 mod currency_exchange;
