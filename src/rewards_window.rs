@@ -1590,7 +1590,7 @@ impl Dialog {
         let click_through = control(
             window,
             w!("BUTTON"),
-            "Lock HUD · clicks reach PoE 2",
+            "Lock HUD · padlock only",
             (419, 540, 226, 27),
             TRACKING_LOCK,
             WS_TABSTOP | WS_DISABLED | BS_AUTOCHECKBOX as u32,
@@ -6846,11 +6846,60 @@ mod tests {
                 assert_eq!(window_text(window.item(trade::MIN)), "invalid roll");
                 window.click(trade::LISTING_VIEW);
                 assert!(visible(window.item(trade::MIN)));
-                DIALOG.with(|slot| {
-                    let slot = slot.borrow();
-                    let dialog = slot.as_ref().unwrap();
-                    assert!(window_text(dialog.status).contains("Selected stat"));
-                });
+                let status =
+                    || DIALOG.with(|slot| window_text(slot.borrow().as_ref().unwrap().status));
+                let focused =
+                    || unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+                let saved_ranges = || {
+                    trade_search::Book::load(Some(&trade_path))
+                        .map(|book| book.briefs[0].stats[0].ranges.clone())
+                };
+                let saved_before = saved_ranges()?;
+                // A malformed Minimum names Minimum and focuses it.
+                let message = status();
+                assert!(message.contains("Selected stat"), "{message}");
+                assert!(
+                    message.contains("Minimum roll is not a number"),
+                    "{message}"
+                );
+                assert_eq!(focused(), window.item(trade::MIN));
+                // A valid Minimum with a malformed Maximum keeps focus in Maximum, keeps both
+                // drafts, the selected row and roll, and leaves the saved brief alone.
+                let roll_index =
+                    || unsafe { SendMessageW(window.item(trade::ROLL), CB_GETCURSEL, 0, 0) };
+                let roll_before = roll_index();
+                label(window.item(trade::MIN), "20");
+                label(window.item(trade::MAX), "invalid roll");
+                select_stat(6);
+                assert_eq!(unsafe { SendMessageW(stats, LB_GETCURSEL, 0, 0) }, 0);
+                assert_eq!(roll_index(), roll_before);
+                let message = status();
+                assert!(
+                    message.contains("Maximum roll is not a number"),
+                    "{message}"
+                );
+                assert!(!message.contains("Minimum roll"), "{message}");
+                assert_eq!(focused(), window.item(trade::MAX));
+                assert_eq!(window_text(window.item(trade::MIN)), "20");
+                assert_eq!(window_text(window.item(trade::MAX)), "invalid roll");
+                // An inverted pair always recovers at Minimum, and says which way to fix it.
+                label(window.item(trade::MIN), "30");
+                label(window.item(trade::MAX), "20");
+                select_stat(6);
+                assert_eq!(unsafe { SendMessageW(stats, LB_GETCURSEL, 0, 0) }, 0);
+                assert_eq!(roll_index(), roll_before);
+                let message = status();
+                assert!(
+                    message.contains("Minimum roll is above Maximum roll"),
+                    "{message}"
+                );
+                assert_eq!(focused(), window.item(trade::MIN));
+                assert_eq!(window_text(window.item(trade::MAX)), "20");
+                assert!(
+                    saved_ranges()? == saved_before,
+                    "errors never save the brief"
+                );
+                label(window.item(trade::MAX), "");
                 label(window.item(trade::MIN), "24");
                 // Typing a valid bound shows it in the selected row at once, before any
                 // Apply, and keeps the selection and the typed text.
@@ -7561,6 +7610,7 @@ mod tests {
                                     assert!(!dc.is_null());
                                     let font = SendMessageW(lock, WM_GETFONT, 0, 0);
                                     let previous = SelectObject(dc, font as _);
+                                    assert_eq!(window_text(lock), "Lock HUD · padlock only");
                                     let text = wide(&window_text(lock));
                                     let mut measured = windows_sys::Win32::Foundation::SIZE::default();
                                     let result = GetTextExtentPoint32W(

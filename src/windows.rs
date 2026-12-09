@@ -31,8 +31,9 @@ use windows_sys::{
             Input::{
                 GetRawInputData, HRAWINPUT,
                 KeyboardAndMouse::{
-                    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CONTROL, VK_ESCAPE,
-                    VK_LBUTTON, VK_MENU, VK_OEM_4, VK_OEM_6, VK_SHIFT,
+                    GetAsyncKeyState, GetCapture, GetLastInputInfo, LASTINPUTINFO, ReleaseCapture,
+                    SetCapture, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_OEM_4, VK_OEM_6,
+                    VK_SHIFT,
                 },
                 RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE,
                 RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
@@ -74,13 +75,17 @@ const HEADER_HEIGHT: i32 = 37;
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 const RESUME_TIME: Duration = Duration::from_secs(12);
 const LOCK_NOTICE_TIME: Duration = Duration::from_secs(10);
-const LOCK_NOTICE: &str = "HUD locked · Unlock in Settings › Overlay & Tracking";
-const PREVIEW_LOCK_NOTICE: &str = "Locked preview · Hover stays quiet · Click the lock to unlock";
+const LOCK_NOTICE: &str =
+    "HUD locked · Click the padlock to unlock · Or open Settings › Overlay & Tracking";
+const PREVIEW_LOCK_NOTICE: &str = "Locked preview · Click the padlock to unlock · Esc closes";
 const PREVIOUS: RECT = box_at(108, 6, 132, 31);
 const NEXT: RECT = box_at(133, 6, 157, 31);
 const SETTINGS: RECT = box_at(378, 6, 404, 31);
 const FOLLOW: RECT = box_at(407, 6, 433, 31);
 const INFO: RECT = box_at(436, 6, 462, 31);
+/// The padlock glyph. While the live HUD is locked this is also the only rectangle that takes
+/// the pointer: a dedicated `CampaignOverlayLock` window covers exactly these 25 × 25 HUD
+/// pixels, and every other HUD window carries `WS_EX_TRANSPARENT`.
 const LOCK: RECT = box_at(464, 6, 489, 31);
 const CLOSE: RECT = box_at(492, 6, 516, 31);
 const LOG_TIMER: usize = 1;
@@ -232,6 +237,10 @@ struct Overlay {
     header_window: HWND,
     task_window: HWND,
     pin_window: HWND,
+    /// The nonactivating padlock target shown while the live HUD or preview is locked.
+    lock_window: HWND,
+    /// A left press began on the padlock target, so its release may unlock once.
+    lock_press: bool,
     pin: Option<Pin>,
     body_end: i32,
     status_window: Option<StatusWindow>,
@@ -541,6 +550,8 @@ pub fn run(
             header_window: null_mut(),
             task_window: null_mut(),
             pin_window: null_mut(),
+            lock_window: null_mut(),
+            lock_press: false,
             pin: None,
             body_end: HEADER_HEIGHT,
             status_window: None,
@@ -598,7 +609,6 @@ pub fn run(
                 .as_ref()
                 .is_some_and(|app| app.tracker.tasks_locked)
         });
-        let ex_style = header_style(preview, locked);
         let title = if preview {
             w!("Campaign Overlay Preview")
         } else {
@@ -609,23 +619,6 @@ pub fn run(
         } else {
             (96, 120)
         };
-        let window = CreateWindowExW(
-            ex_style,
-            class,
-            title,
-            WS_POPUP,
-            x,
-            y,
-            WIDTH,
-            HEADER_HEIGHT,
-            null_mut(),
-            null_mut(),
-            module,
-            null(),
-        );
-        if window.is_null() {
-            return Err(io::Error::last_os_error());
-        }
         let tasks_class = w!("CampaignOverlayTasks");
         let tasks_wndclass = WNDCLASSW {
             lpfnWndProc: Some(task_window_proc),
@@ -635,27 +628,13 @@ pub fn run(
         if RegisterClassW(&tasks_wndclass) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let tasks = CreateWindowExW(
-            task_style(preview, locked),
-            tasks_class,
-            w!("Campaign Overlay Tasks"),
-            WS_POPUP,
-            x,
-            y + HEADER_HEIGHT,
-            WIDTH,
-            1,
-            window,
-            null_mut(),
-            module,
-            null(),
-        );
-        if tasks.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        let [window, tasks, lock_target] =
+            create_hud_windows([class, tasks_class], title, preview, locked, (x, y))?;
         OVERLAY.with(|state| {
             if let Some(app) = state.borrow_mut().as_mut() {
                 app.header_window = window;
                 app.task_window = tasks;
+                app.lock_window = lock_target;
                 if !preview {
                     app.raw_brackets = register_overlay_input(window, 6, true);
                     app.keys
@@ -720,6 +699,60 @@ pub fn run(
         crate::craft_window::stop();
     }
     Ok(())
+}
+
+/// Creates the header, its owned objectives window and its owned padlock target, with the
+/// styles for this mode and lock state. Callers register the two classes, so tests can run the
+/// real procedures under their own class names.
+fn create_hud_windows(
+    classes: [*const u16; 2],
+    title: *const u16,
+    preview: bool,
+    locked: bool,
+    (x, y): (i32, i32),
+) -> io::Result<[HWND; 3]> {
+    unsafe {
+        let module = GetModuleHandleW(null());
+        let header = CreateWindowExW(
+            header_style(preview, locked),
+            classes[0],
+            title,
+            WS_POPUP,
+            x,
+            y,
+            WIDTH,
+            HEADER_HEIGHT,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        if header.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let tasks = CreateWindowExW(
+            task_style(preview, locked),
+            classes[1],
+            w!("Campaign Overlay Tasks"),
+            WS_POPUP,
+            x,
+            y + HEADER_HEIGHT,
+            WIDTH,
+            1,
+            header,
+            null_mut(),
+            module,
+            null(),
+        );
+        // The only window that takes the pointer while the HUD, live or preview, is locked.
+        let lock = new_lock_target(header, preview);
+        if tasks.is_null() || lock.is_null() {
+            let error = io::Error::last_os_error();
+            DestroyWindow(header);
+            return Err(error);
+        }
+        Ok([header, tasks, lock])
+    }
 }
 
 fn preview_work_left(reference: HWND) -> Option<i32> {
@@ -1021,8 +1054,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     None
                 }
                 WM_MOUSEACTIVATE if !app.preview => Some(MA_NOACTIVATE as LRESULT),
-                // A locked live HUD carries WS_EX_TRANSPARENT, so Windows normally skips it.
-                // Keep the hit test consistent in case the style is briefly out of step.
+                // A locked header, live or preview, carries WS_EX_TRANSPARENT, so Windows skips it
+                // for every process. This same-thread backstop covers a briefly out-of-step style
+                // only. The padlock is the separate `lock_target_proc` window.
                 WM_NCHITTEST if app.passes_input() => Some(HTTRANSPARENT as LRESULT),
                 WM_NCHITTEST => {
                     let mut point = coord(lp);
@@ -1122,18 +1156,17 @@ unsafe extern "system" fn task_window_proc(
     unsafe { DefWindowProcW(window, msg, wp, lp) }
 }
 
-/// The live header and notices pass input through with the objectives when locked. The
-/// desktop preview keeps a clickable header so its lock can be released without Settings.
+/// The header and notices pass input through with the objectives when locked, live or preview.
+/// Windows skips a `WS_EX_TRANSPARENT` layered window for every process, which `HTTRANSPARENT`
+/// alone cannot promise across threads. The padlock is a separate window (`lock_target_style`).
+/// The preview stays a taskbar window, so it can still be activated for Escape and `[` `]`.
 fn header_style(preview: bool, locked: bool) -> u32 {
-    if preview {
+    let base = if preview {
         WS_EX_APPWINDOW | WS_EX_LAYERED
     } else {
-        WS_EX_TOOLWINDOW
-            | WS_EX_NOACTIVATE
-            | WS_EX_TOPMOST
-            | WS_EX_LAYERED
-            | if locked { WS_EX_TRANSPARENT } else { 0 }
-    }
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED
+    };
+    base | if locked { WS_EX_TRANSPARENT } else { 0 }
 }
 
 fn task_style(preview: bool, locked: bool) -> u32 {
@@ -1171,6 +1204,110 @@ fn set_task_lock(window: HWND, locked: bool) -> bool {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
         true
+    }
+}
+
+/// The padlock target, live and preview. It is the only HUD window without `WS_EX_TRANSPARENT`
+/// while locked, it never activates, and it is owned by the header so it moves, stacks and hides
+/// with the HUD. Its layered pixels all carry alpha ≥ 1 (`Surface::floor_alpha`), so the hit
+/// area is the whole 25 × 25 square even with a transparent backdrop. It shares the HUD
+/// thread's DPI awareness, so Windows scales it exactly like the glyph drawn beneath it. The
+/// preview header is not topmost, so neither is its padlock.
+fn lock_target_style(preview: bool) -> u32 {
+    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | if preview { 0 } else { WS_EX_TOPMOST }
+}
+
+fn new_lock_target(header: HWND, preview: bool) -> HWND {
+    let class = w!("CampaignOverlayLock");
+    unsafe {
+        let module = GetModuleHandleW(null());
+        let mut existing = WNDCLASSW::default();
+        if GetClassInfoW(module, class, &mut existing) == 0 {
+            // No class cursor and no CS_DBLCLKS: hover never changes the game's cursor, and a
+            // fast second click arrives as an ordinary press.
+            let spec = WNDCLASSW {
+                hInstance: module,
+                lpszClassName: class,
+                lpfnWndProc: Some(lock_target_proc),
+                ..Default::default()
+            };
+            // A failed registration surfaces as a failed CreateWindowExW below.
+            RegisterClassW(&spec);
+        }
+        CreateWindowExW(
+            lock_target_style(preview),
+            class,
+            w!("Campaign Overlay Lock"),
+            WS_POPUP,
+            0,
+            0,
+            LOCK.right - LOCK.left,
+            LOCK.bottom - LOCK.top,
+            header,
+            null_mut(),
+            module,
+            null(),
+        )
+    }
+}
+
+/// Runs `action` on the overlay that owns `window`, unless the overlay is already borrowed.
+fn with_lock_owner<T>(window: HWND, action: impl FnOnce(&mut Overlay) -> T) -> Option<T> {
+    OVERLAY.with(|slot| {
+        let mut state = slot.try_borrow_mut().ok()?;
+        let app = state.as_mut().filter(|app| app.lock_window == window)?;
+        Some(action(app))
+    })
+}
+
+/// Unlocks on the release of a left press that began on the padlock. A release without that
+/// press, such as the end of the header click that just locked the HUD, changes nothing, and so
+/// does a press dragged off the padlock. Other buttons are absorbed without effect.
+unsafe extern "system" fn lock_target_proc(
+    window: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_NCHITTEST => HTCLIENT as LRESULT,
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+            // Leave the cursor as the game set it, so hover stays quiet.
+            WM_SETCURSOR => 1,
+            WM_LBUTTONDOWN => {
+                if with_lock_owner(window, |app| {
+                    app.lock_press = app.tracker.tasks_locked;
+                    app.lock_press
+                }) == Some(true)
+                {
+                    SetCapture(window);
+                }
+                0
+            }
+            WM_LBUTTONUP => {
+                let pressed = with_lock_owner(window, |app| std::mem::take(&mut app.lock_press))
+                    == Some(true);
+                if GetCapture() == window {
+                    ReleaseCapture();
+                }
+                let size = box_at(0, 0, LOCK.right - LOCK.left, LOCK.bottom - LOCK.top);
+                if pressed && contains(&size, coord(lp)) {
+                    with_lock_owner(window, |app| app.set_objectives_locked(false));
+                }
+                0
+            }
+            WM_CAPTURECHANGED => {
+                if lp as HWND != window {
+                    with_lock_owner(window, |app| app.lock_press = false);
+                }
+                0
+            }
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => 0,
+            // Absorbed so Windows does not turn them into Back or Forward commands.
+            WM_XBUTTONDOWN | WM_XBUTTONUP => 1,
+            _ => DefWindowProcW(window, msg, wp, lp),
+        }
     }
 }
 
@@ -1257,7 +1394,8 @@ impl Overlay {
 
     fn header_control(&self, point: POINT) -> bool {
         if self.tracker.tasks_locked {
-            return self.preview && contains(&LOCK, point);
+            // The padlock is its own window. A locked header has no controls and no drag area.
+            return false;
         }
         [
             PREVIOUS,
@@ -1328,10 +1466,8 @@ impl Overlay {
 
     fn click_header(&mut self, point: POINT) {
         if self.tracker.tasks_locked {
-            // Only the desktop preview can reach this. Its lock glyph stays clickable.
-            if self.preview && contains(&LOCK, point) {
-                self.set_objectives_locked(false);
-            }
+            // Windows routes no clicks to a locked header. The padlock, live or preview, is a
+            // separate window handled in `lock_target_proc`.
             return;
         }
         if self
@@ -1553,26 +1689,39 @@ impl Overlay {
         if locked == self.tracker.tasks_locked || !set_task_lock(self.task_window, locked) {
             return;
         }
-        // The live header and its notices share the lock, so the whole HUD passes input.
-        if !self.preview
-            && !self.header_window.is_null()
-            && !set_task_lock(self.header_window, locked)
-        {
+        // The header and its notices share the lock, live and preview, so the whole HUD passes
+        // input except the padlock target, which this shows or hides below.
+        if !self.header_window.is_null() && !set_task_lock(self.header_window, locked) {
             set_task_lock(self.task_window, !locked);
             return;
         }
         self.tracker.tasks_locked = locked;
         self.hover = false;
         self.cursor = None;
+        self.lock_press = false;
         self.details.lock_notice = locked.then(|| Instant::now() + LOCK_NOTICE_TIME);
         self.clear_hover();
         self.persist();
         self.dirty = true;
+        // Paint before showing the padlock target, so it is clickable as soon as it appears.
+        if !self.header_window.is_null() {
+            let painted = unsafe { IsWindowVisible(self.header_window) } != 0
+                && self.render(self.header_window).is_ok();
+            if !painted {
+                self.position_tasks(self.header_window, false);
+            }
+        }
     }
 
-    /// True while the HUD must ignore the pointer: no hover, no clicks and no drags.
+    /// Whether the padlock target should be on screen over a header in this state.
+    fn shows_lock_target(&self, header_visible: bool) -> bool {
+        self.tracker.tasks_locked && header_visible && !self.lock_window.is_null()
+    }
+
+    /// True while the header must ignore the pointer: no hover, no clicks and no drags, live or
+    /// preview. The padlock target is the one exception, and it is a separate window.
     fn passes_input(&self) -> bool {
-        self.tracker.tasks_locked && !self.preview
+        self.tracker.tasks_locked
     }
 
     /// Pointer position used for hover. A locked HUD, live or preview, never reacts to hover.
@@ -2255,6 +2404,9 @@ impl Overlay {
                     if !self.pin_window.is_null() {
                         ShowWindow(self.pin_window, SW_HIDE);
                     }
+                    if !self.lock_window.is_null() {
+                        ShowWindow(self.lock_window, SW_HIDE);
+                    }
                     ShowWindow(window, SW_HIDE);
                 }
             }
@@ -2317,6 +2469,38 @@ impl Overlay {
                     );
                 }
             }
+            self.position_lock_target(header, show);
+        }
+    }
+
+    /// Keeps the padlock target exactly over the drawn glyph, and on screen only while the
+    /// HUD or preview is locked and visible.
+    fn position_lock_target(&self, header: HWND, show: bool) {
+        if self.lock_window.is_null() {
+            return;
+        }
+        let mut rect = RECT::default();
+        unsafe {
+            let visible = self.shows_lock_target(show || IsWindowVisible(header) != 0)
+                && GetWindowRect(header, &mut rect) != 0;
+            if !visible {
+                if GetCapture() == self.lock_window {
+                    ReleaseCapture();
+                }
+                if IsWindowVisible(self.lock_window) != 0 {
+                    ShowWindow(self.lock_window, SW_HIDE);
+                }
+                return;
+            }
+            SetWindowPos(
+                self.lock_window,
+                null_mut(),
+                rect.left + LOCK.left,
+                rect.top + LOCK.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
         }
     }
 
@@ -2324,7 +2508,17 @@ impl Overlay {
         let surface = Surface::new()?;
         self.draw(&surface);
         surface.apply_alpha(self.height, self.prefs.background_alpha());
-        surface.display(window, 0, self.action_end)?;
+        if self.shows_lock_target(true) {
+            // The padlock target draws the glyph square itself. Leaving those pixels empty in
+            // the header keeps a dimmed backdrop from being composited twice.
+            let glyph = surface.take(LOCK);
+            surface.display(window, 0, self.action_end)?;
+            surface.restore(LOCK, &glyph);
+            surface.floor_alpha(LOCK);
+            surface.display_rect(self.lock_window, LOCK)?;
+        } else {
+            surface.display(window, 0, self.action_end)?;
+        }
         surface.display(
             self.task_window,
             self.action_end,
@@ -2790,6 +2984,9 @@ impl Overlay {
             })
         } else if cleanup.is_some() || masked {
             None
+        } else if self.preview && self.tracker.tasks_locked {
+            // A locked preview cannot be dragged, so keep its unlock path in view.
+            Some(PREVIEW_LOCK_NOTICE)
         } else if self.preview {
             Some("Manual guide · Drag to position · [ ] Browse · Esc close")
         } else if stacked_notices {
@@ -3928,11 +4125,66 @@ impl Surface {
     }
 
     fn display(&self, window: HWND, top: i32, height: i32) -> io::Result<()> {
+        self.display_rect(window, box_at(0, top, WIDTH, top + height))
+    }
+
+    /// Visits each row of premultiplied BGRA pixels inside `rect`, clipped to the surface.
+    fn each_row(&self, rect: RECT, mut visit: impl FnMut(&mut [[u8; 4]])) {
+        let left = rect.left.clamp(0, WIDTH);
+        let right = rect.right.clamp(left, WIDTH);
+        // The DIB owns the pixel storage. GdiFlush completes all drawing before we touch it.
+        unsafe { GdiFlush() };
+        for y in rect.top.max(0)..rect.bottom.min(MAX_HEIGHT) {
+            let row = unsafe {
+                std::slice::from_raw_parts_mut(
+                    self.pixels
+                        .add(((y * WIDTH + left) * 4) as usize)
+                        .cast::<[u8; 4]>(),
+                    (right - left) as usize,
+                )
+            };
+            visit(row);
+        }
+    }
+
+    /// Copies `rect` out and clears it to fully transparent.
+    fn take(&self, rect: RECT) -> Vec<[u8; 4]> {
+        let mut saved = Vec::new();
+        self.each_row(rect, |row| {
+            saved.extend_from_slice(row);
+            row.fill([0; 4]);
+        });
+        saved
+    }
+
+    fn restore(&self, rect: RECT, saved: &[[u8; 4]]) {
+        let mut source = saved.iter();
+        self.each_row(rect, |row| {
+            for (pixel, value) in row.iter_mut().zip(source.by_ref()) {
+                *pixel = *value;
+            }
+        });
+    }
+
+    /// Gives every pixel in `rect` at least alpha 1, so a layered window shown from it takes the
+    /// pointer across its whole square. Black at alpha 1 is invisible over the game.
+    fn floor_alpha(&self, rect: RECT) {
+        self.each_row(rect, |row| {
+            for pixel in row {
+                pixel[3] = pixel[3].max(1);
+            }
+        });
+    }
+
+    fn display_rect(&self, window: HWND, rect: RECT) -> io::Result<()> {
         let size = SIZE {
-            cx: WIDTH,
-            cy: height,
+            cx: rect.right - rect.left,
+            cy: rect.bottom - rect.top,
         };
-        let origin = POINT { x: 0, y: top };
+        let origin = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -4385,6 +4637,20 @@ fn wide(value: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use windows_sys::Win32::{
+        Foundation::GENERIC_ALL,
+        System::{
+            StationsAndDesktops::{CloseDesktop, CreateDesktopW, HDESK, SetThreadDesktop},
+            Threading::GetCurrentThreadId,
+        },
+        UI::Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+            SendInput,
+        },
+    };
+
     use super::*;
     use crate::{guide::Guide, preferences::Backdrop};
 
@@ -4396,6 +4662,8 @@ mod tests {
             header_window: null_mut(),
             task_window: null_mut(),
             pin_window: null_mut(),
+            lock_window: null_mut(),
+            lock_press: false,
             pin: None,
             body_end: HEADER_HEIGHT,
             status_window: None,
@@ -5161,11 +5429,18 @@ mod tests {
 
     #[test]
     fn locking_makes_the_whole_live_hud_ignore_the_pointer() -> io::Result<()> {
-        // Header, notices and objectives all pass input when the live HUD is locked.
-        assert_ne!(header_style(false, true) & WS_EX_TRANSPARENT, 0);
-        assert_eq!(header_style(false, false) & WS_EX_TRANSPARENT, 0);
-        // The desktop preview keeps a clickable header so its lock can be released.
-        assert_eq!(header_style(true, true) & WS_EX_TRANSPARENT, 0);
+        // Header, notices and objectives all pass input when the live HUD is locked. This checks
+        // styles and calls `click_header` directly, so it cannot show that Windows delivers a
+        // click to the padlock. It passed while the live padlock was unreachable. See
+        // `locked_padlock_is_the_only_click_target` for the routed boundary.
+        for preview in [false, true] {
+            assert_ne!(header_style(preview, true) & WS_EX_TRANSPARENT, 0);
+            assert_eq!(header_style(preview, false) & WS_EX_TRANSPARENT, 0);
+            assert_eq!(lock_target_style(preview) & WS_EX_TRANSPARENT, 0);
+            assert_ne!(lock_target_style(preview) & WS_EX_NOACTIVATE, 0);
+        }
+        // The preview stays a taskbar window, so it can be activated for Escape and paging.
+        assert_ne!(header_style(true, true) & WS_EX_APPWINDOW, 0);
         for style in [header_style(false, true), task_style(false, true)] {
             assert_ne!(
                 style & WS_EX_NOACTIVATE,
@@ -5213,7 +5488,8 @@ mod tests {
         app.set_objectives_locked(false);
         let unlocked = [transparent(app.header_window), transparent(app.task_window)];
         let unlocked_hover = app.hover_position(Some(inside));
-        // The desktop preview keeps its header clickable and unlocks from the lock glyph.
+        // The locked desktop preview passes input the same way. Its padlock is its own window,
+        // so the header has no control or drag area and ignores a stray click on the glyph.
         app.preview = true;
         app.set_objectives_locked(true);
         let lock_point = POINT {
@@ -5224,14 +5500,11 @@ mod tests {
             app.tracker.tasks_locked,
             transparent(app.header_window),
             app.hover_position(Some(inside)).is_some(),
+            app.passes_input(),
+            app.header_control(lock_point),
         );
-        let preview_lock_target = app.header_control(lock_point);
-        let hidden_settings_target = app.header_control(POINT {
-            x: FOLLOW.left + 1,
-            y: FOLLOW.top + 1,
-        });
         app.click_header(lock_point);
-        let preview_unlocked = !app.tracker.tasks_locked;
+        let preview_stays_locked = app.tracker.tasks_locked;
         unsafe {
             DestroyWindow(app.header_window);
             DestroyWindow(app.task_window);
@@ -5240,10 +5513,757 @@ mod tests {
         assert_eq!(locked_hover, (false, false, true));
         assert_eq!(unlocked, [false, false]);
         assert!(unlocked_hover.is_some());
-        assert_eq!(preview_locked, (true, false, false));
-        assert!(preview_lock_target);
-        assert!(!hidden_settings_target, "hidden buttons leave room to drag");
-        assert!(preview_unlocked);
+        assert_eq!(preview_locked, (true, true, false, true, false));
+        assert!(preview_stays_locked);
+        Ok(())
+    }
+
+    static GAME_PRESSES: AtomicUsize = AtomicUsize::new(0);
+    static GAME_RELEASES: AtomicUsize = AtomicUsize::new(0);
+    static GAME_CAPTURED_MOVES: AtomicUsize = AtomicUsize::new(0);
+
+    /// Stand-in for PoE 2. It captures the pointer for a press, as a game drag does, and never
+    /// activates so the test leaves focus alone.
+    unsafe extern "system" fn fixture_game_proc(
+        window: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        unsafe {
+            match msg {
+                WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+                WM_LBUTTONDOWN => {
+                    GAME_PRESSES.fetch_add(1, SeqCst);
+                    SetCapture(window);
+                    0
+                }
+                WM_MOUSEMOVE => {
+                    if GetCapture() == window {
+                        GAME_CAPTURED_MOVES.fetch_add(1, SeqCst);
+                    }
+                    0
+                }
+                WM_LBUTTONUP => {
+                    GAME_RELEASES.fetch_add(1, SeqCst);
+                    ReleaseCapture();
+                    0
+                }
+                _ => DefWindowProcW(window, msg, wp, lp),
+            }
+        }
+    }
+
+    /// A visible fixture game on its own thread, so every hit test against it crosses threads,
+    /// as the real game crosses processes.
+    struct FixtureGame {
+        window: HWND,
+        thread: u32,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl FixtureGame {
+        /// Opens the fixture on `desktop` when given, the same private desktop as the test
+        /// driver thread, or on the caller's desktop otherwise.
+        fn open(bounds: RECT, per_monitor: bool, desktop: Option<usize>) -> io::Result<Self> {
+            let (sender, receiver) = mpsc::channel();
+            let worker = thread::spawn(move || unsafe {
+                if let Some(desktop) = desktop
+                    && SetThreadDesktop(desktop as HDESK) == 0
+                {
+                    let error = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    let _ = sender.send((0, GetCurrentThreadId(), error));
+                    return;
+                }
+                let _dpi = per_monitor.then(crate::native_layout::PerMonitorDpi::enter);
+                let module = GetModuleHandleW(null());
+                let class = w!("CampaignOverlayFixtureGame");
+                let mut existing = WNDCLASSW::default();
+                if GetClassInfoW(module, class, &mut existing) == 0 {
+                    let spec = WNDCLASSW {
+                        hInstance: module,
+                        lpszClassName: class,
+                        lpfnWndProc: Some(fixture_game_proc),
+                        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                        ..Default::default()
+                    };
+                    RegisterClassW(&spec);
+                }
+                // Not topmost, so the non-topmost preview can sit above it as on a desktop. The
+                // default test runs on a private desktop, so no unrelated window covers it.
+                let window = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    class,
+                    w!("Campaign Overlay Fixture Game"),
+                    WS_POPUP,
+                    bounds.left,
+                    bounds.top,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                    null_mut(),
+                    null_mut(),
+                    module,
+                    null(),
+                );
+                let error = if window.is_null() {
+                    io::Error::last_os_error().raw_os_error().unwrap_or(0)
+                } else {
+                    SetWindowPos(
+                        window,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    0
+                };
+                // Reply once the fixture is on screen, so the HUD is stacked above it.
+                let _ = sender.send((window as usize, GetCurrentThreadId(), error));
+                if window.is_null() {
+                    return;
+                }
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                DestroyWindow(window);
+            });
+            let (window, thread, error) = receiver.recv().map_err(io::Error::other)?;
+            let game = Self {
+                window: window as HWND,
+                thread,
+                worker: Some(worker),
+            };
+            if game.window.is_null() {
+                return Err(io::Error::other(format!(
+                    "the fixture game window did not open: {}",
+                    io::Error::from_raw_os_error(error)
+                )));
+            }
+            Ok(game)
+        }
+
+        fn bounds(&self) -> RECT {
+            let mut rect = RECT::default();
+            unsafe { GetWindowRect(self.window, &mut rect) };
+            rect
+        }
+    }
+
+    impl Drop for FixtureGame {
+        fn drop(&mut self) {
+            unsafe { PostThreadMessageW(self.thread, WM_QUIT, 0, 0) };
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    /// The real header procedure, except that destroying the test HUD does not post WM_QUIT.
+    unsafe extern "system" fn test_header_proc(
+        window: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_DESTROY {
+            return 0;
+        }
+        unsafe { window_proc(window, msg, wp, lp) }
+    }
+
+    fn register_test_class(class: *const u16, procedure: WNDPROC) {
+        unsafe {
+            let module = GetModuleHandleW(null());
+            let mut existing = WNDCLASSW::default();
+            if GetClassInfoW(module, class, &mut existing) == 0 {
+                let spec = WNDCLASSW {
+                    lpfnWndProc: procedure,
+                    hInstance: module,
+                    lpszClassName: class,
+                    ..Default::default()
+                };
+                // A concurrent registration is fine. Window creation reports a missing class.
+                RegisterClassW(&spec);
+            }
+        }
+    }
+
+    fn with_app<T>(action: impl FnOnce(&mut Overlay) -> T) -> T {
+        OVERLAY.with(|slot| action(slot.borrow_mut().as_mut().expect("the test HUD is open")))
+    }
+
+    /// Destroys the test HUD. The owned objectives, pin and padlock windows go with the header.
+    struct TestHud;
+
+    impl Drop for TestHud {
+        fn drop(&mut self) {
+            if let Some(app) = OVERLAY.with(|slot| slot.borrow_mut().take()) {
+                unsafe { DestroyWindow(app.header_window) };
+            }
+        }
+    }
+
+    /// Opens HUD windows through `create_hud_windows`, as `run` does after a restart with the
+    /// lock saved, with the real procedures, a pinned result and the given mode and density.
+    fn open_locked_test_hud(
+        preview: bool,
+        origin: POINT,
+        compact: bool,
+        backdrop: Backdrop,
+    ) -> io::Result<TestHud> {
+        let classes = [
+            w!("CampaignOverlayPadlockHeader"),
+            w!("CampaignOverlayPadlockTasks"),
+        ];
+        register_test_class(classes[0], Some(test_header_proc));
+        register_test_class(classes[1], Some(task_window_proc));
+        let [header, tasks, lock] =
+            create_hud_windows(classes, null(), preview, true, (origin.x, origin.y))?;
+        let mut app = test_overlay();
+        app.preview = preview;
+        app.tracker.tasks_locked = true;
+        app.prefs.compact = compact;
+        app.prefs.backdrop = backdrop;
+        app.header_window = header;
+        app.task_window = tasks;
+        app.lock_window = lock;
+        OVERLAY.with(|slot| slot.replace(Some(app)));
+        let hud = TestHud;
+        // `set_tool_pin` creates the pin window under the production objectives class.
+        add_test_pin(classes[1])?;
+        with_app(|app| {
+            // As in production: the live HUD is topmost, and the preview sits at the top of
+            // ordinary windows, above the non-topmost fixture.
+            let order = if preview { HWND_TOP } else { HWND_TOPMOST };
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            unsafe { SetWindowPos(header, order, 0, 0, 0, 0, flags) };
+            app.render(header)?;
+            app.position_tasks(header, true);
+            Ok::<(), io::Error>(())
+        })?;
+        Ok(hud)
+    }
+
+    fn add_test_pin(class: *const u16) -> io::Result<()> {
+        with_app(|app| {
+            app.pin_window = unsafe {
+                CreateWindowExW(
+                    task_style(app.preview, true),
+                    class,
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    WIDTH,
+                    PIN_HEIGHT,
+                    app.header_window,
+                    null_mut(),
+                    GetModuleHandleW(null()),
+                    null(),
+                )
+            };
+            app.pin = Pin::new(
+                tool_hub::Tool::Compare,
+                "Fixture comparison · Bow attack speed +12%",
+            );
+            if app.pin_window.is_null() {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn work_area_near(point: POINT) -> io::Result<RECT> {
+        unsafe {
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(info.rcWork)
+        }
+    }
+
+    /// The padlock in screen coordinates, from the header's actual position.
+    fn screen_padlock() -> (RECT, RECT) {
+        let (header, lock) = with_app(|app| (app.header_window, app.lock_window));
+        let mut origin = RECT::default();
+        let mut actual = RECT::default();
+        unsafe {
+            GetWindowRect(header, &mut origin);
+            GetWindowRect(lock, &mut actual);
+        }
+        let expected = box_at(
+            origin.left + LOCK.left,
+            origin.top + LOCK.top,
+            origin.left + LOCK.right,
+            origin.top + LOCK.bottom,
+        );
+        (expected, actual)
+    }
+
+    /// Real Windows hit testing, as used for mouse routing: `WindowFromPoint` skips
+    /// `WS_EX_TRANSPARENT` and zero-alpha layered pixels for every thread.
+    fn assert_lock_boundary(game: HWND, label: &str) {
+        let (header, lock, row, body_end, locked) = with_app(|app| {
+            (
+                app.header_window,
+                app.lock_window,
+                app.rows.first().map(|(_, rect)| *rect),
+                app.body_end,
+                app.tracker.tasks_locked,
+            )
+        });
+        assert!(locked, "{label}: the HUD is locked");
+        let (target, actual) = screen_padlock();
+        assert_eq!(
+            (actual.left, actual.top, actual.right, actual.bottom),
+            (target.left, target.top, target.right, target.bottom),
+            "{label}: the padlock target covers exactly the drawn glyph"
+        );
+        assert_ne!(
+            unsafe { IsWindowVisible(lock) },
+            0,
+            "{label}: padlock shown"
+        );
+        let mut origin = RECT::default();
+        unsafe { GetWindowRect(header, &mut origin) };
+        let at = |x: i32, y: i32| unsafe { WindowFromPoint(POINT { x, y }) };
+        let cx = (target.left + target.right) / 2;
+        let cy = (target.top + target.bottom) / 2;
+        for (name, x, y) in [
+            ("center", cx, cy),
+            ("left edge", target.left, cy),
+            ("right edge", target.right - 1, cy),
+            ("top edge", cx, target.top),
+            ("bottom edge", cx, target.bottom - 1),
+            ("top-left corner", target.left, target.top),
+            ("bottom-right corner", target.right - 1, target.bottom - 1),
+        ] {
+            assert_eq!(at(x, y), lock, "{label}: {name} ({x}, {y}) is the padlock");
+        }
+        let row = row.expect("the fixture page has an objective");
+        for (name, x, y) in [
+            ("just left of the padlock", target.left - 1, cy),
+            ("just right of the padlock", target.right, cy),
+            ("just above the padlock", cx, target.top - 1),
+            ("just below the padlock", cx, target.bottom),
+            ("header padding", origin.left + 4, origin.top + 4),
+            ("act label", origin.left + 30, origin.top + 18),
+            ("title", origin.left + 200, origin.top + 18),
+            ("objective text", origin.left + 40, origin.top + row.top + 4),
+            (
+                "objective padding",
+                origin.left + WIDTH - 6,
+                origin.top + row.top + 4,
+            ),
+            (
+                "notice or bottom padding",
+                origin.left + 40,
+                origin.top + body_end - 4,
+            ),
+            (
+                "pinned result",
+                origin.left + 40,
+                origin.top + body_end + PIN_HEIGHT / 2,
+            ),
+        ] {
+            assert_eq!(
+                at(x, y),
+                game,
+                "{label}: {name} ({x}, {y}) reaches the game"
+            );
+        }
+    }
+
+    fn pack(point: POINT) -> LPARAM {
+        (((point.y as u16 as u32) << 16) | (point.x as u16 as u32)) as LPARAM
+    }
+
+    fn transparent_style(window: HWND) -> bool {
+        (unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } & WS_EX_TRANSPARENT as isize) != 0
+    }
+
+    /// Delivers the padlock's own messages in the order Windows sends them, through the real
+    /// procedures, and checks single-toggle, no-activation and quiet-hover behavior.
+    fn check_padlock_clicks(game: HWND, label: &str, opaque_backdrop: bool) {
+        let (header, lock) = with_app(|app| (app.header_window, app.lock_window));
+        let locked = || with_app(|app| app.tracker.tasks_locked);
+        let center = POINT {
+            x: (LOCK.right - LOCK.left) / 2,
+            y: (LOCK.bottom - LOCK.top) / 2,
+        };
+        let header_center = POINT {
+            x: (LOCK.left + LOCK.right) / 2,
+            y: (LOCK.top + LOCK.bottom) / 2,
+        };
+        let (target, _) = screen_padlock();
+        let screen_center = POINT {
+            x: (target.left + target.right) / 2,
+            y: (target.top + target.bottom) / 2,
+        };
+        let send = |window: HWND, msg: u32, wp: WPARAM, point: POINT| unsafe {
+            SendMessageW(window, msg, wp, pack(point))
+        };
+        assert_eq!(
+            send(lock, WM_NCHITTEST, 0, screen_center),
+            HTCLIENT as LRESULT
+        );
+        assert_eq!(
+            send(lock, WM_MOUSEACTIVATE, header as WPARAM, center),
+            MA_NOACTIVATE as LRESULT,
+            "{label}: the padlock never activates"
+        );
+        assert_eq!(
+            send(lock, WM_SETCURSOR, lock as WPARAM, POINT::default()),
+            1,
+            "{label}: hover keeps the game's cursor"
+        );
+        let quiet = with_app(|app| {
+            app.update_hover(Some(header_center), Instant::now());
+            app.update_hover(Some(header_center), Instant::now() + HOVER_DELAY);
+            !app.hover
+                && app.hover_position(Some(header_center)).is_none()
+                && app.details.explanation.is_none()
+        });
+        assert!(quiet, "{label}: hover over the locked padlock stays quiet");
+
+        send(lock, WM_LBUTTONUP, 0, center);
+        assert!(
+            locked(),
+            "{label}: a release without a press changes nothing"
+        );
+        let outside = POINT {
+            x: LOCK.right - LOCK.left,
+            y: center.y,
+        };
+        send(lock, WM_LBUTTONDOWN, 0, center);
+        send(lock, WM_LBUTTONUP, 0, outside);
+        assert!(
+            locked(),
+            "{label}: a press dragged off the padlock changes nothing"
+        );
+        send(lock, WM_RBUTTONDOWN, 0, center);
+        send(lock, WM_RBUTTONUP, 0, center);
+        assert!(locked(), "{label}: right-click does not unlock");
+
+        send(lock, WM_LBUTTONDOWN, 0, center);
+        send(lock, WM_LBUTTONUP, 0, center);
+        assert!(!locked(), "{label}: one click on the padlock unlocks");
+        assert_eq!(
+            unsafe { IsWindowVisible(lock) },
+            0,
+            "{label}: target hidden"
+        );
+        assert!(
+            !transparent_style(header),
+            "{label}: header takes the pointer"
+        );
+        assert_eq!(
+            unsafe { GetCapture() },
+            null_mut(),
+            "{label}: capture released"
+        );
+        if opaque_backdrop {
+            let hit = unsafe { WindowFromPoint(screen_center) };
+            assert_eq!(
+                hit, header,
+                "{label}: the unlocked header owns the same glyph"
+            );
+        }
+
+        // The same glyph on the unlocked header locks again. Its release must not bounce.
+        send(header, WM_LBUTTONUP, 0, header_center);
+        assert!(locked(), "{label}: one click on the header padlock locks");
+        send(lock, WM_LBUTTONUP, 0, center);
+        assert!(locked(), "{label}: the locking release does not unlock");
+        assert!(
+            transparent_style(header),
+            "{label}: header passes input again"
+        );
+        assert_lock_boundary(game, &format!("{label}, relocked"));
+    }
+
+    /// A fixture game in the chosen monitor's top-left corner, and the HUD origin inside it.
+    fn open_fixture(
+        per_monitor: bool,
+        desktop: Option<usize>,
+        monitor_point: POINT,
+    ) -> io::Result<(FixtureGame, POINT)> {
+        let work = work_area_near(monitor_point)?;
+        let (left, top) = (work.left + 16, work.top + 16);
+        let game = FixtureGame::open(
+            box_at(left, top, left + WIDTH + 120, top + 360),
+            per_monitor,
+            desktop,
+        )?;
+        let bounds = game.bounds();
+        let origin = POINT {
+            x: bounds.left + 40,
+            y: bounds.top + 40,
+        };
+        Ok((game, origin))
+    }
+
+    const PADLOCK_CASES: [(&str, bool, bool, Backdrop, bool); 5] = [
+        ("live expanded dimmed", false, false, Backdrop::Dim, true),
+        (
+            "live compact transparent",
+            false,
+            true,
+            Backdrop::Transparent,
+            false,
+        ),
+        ("live compact solid", false, true, Backdrop::Solid, true),
+        ("preview expanded dimmed", true, false, Backdrop::Dim, true),
+        (
+            "preview compact transparent",
+            true,
+            true,
+            Backdrop::Transparent,
+            false,
+        ),
+    ];
+
+    /// A private Win32 desktop that is never switched to. Windows on it are not shown to the
+    /// user, and no window from the user's desktop, such as a running game, can cover them.
+    struct PrivateDesktop(HDESK);
+
+    impl PrivateDesktop {
+        fn create() -> io::Result<Self> {
+            let stamp = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos();
+            let name = wide(&format!(
+                "CampaignOverlayPadlockTest-{}-{stamp}",
+                std::process::id()
+            ));
+            let desktop =
+                unsafe { CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null()) };
+            if desktop.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(desktop))
+        }
+    }
+
+    impl Drop for PrivateDesktop {
+        // Runs only after the driver and fixture threads that used it have exited.
+        fn drop(&mut self) {
+            unsafe { CloseDesktop(self.0) };
+        }
+    }
+
+    #[test]
+    fn locked_padlock_is_the_only_click_target() -> io::Result<()> {
+        // A fresh driver thread can join the private desktop because it owns no windows yet.
+        // The fixture worker joins the same desktop, so every hit test stays on it.
+        let desktop = PrivateDesktop::create()?;
+        let handle = desktop.0 as usize;
+        let driver = thread::spawn(move || {
+            if unsafe { SetThreadDesktop(handle as HDESK) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            padlock_routing_on_this_desktop(handle)
+        });
+        // Every window and thread on the desktop is gone before it closes.
+        let outcome = driver.join();
+        drop(desktop);
+        match outcome {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    fn padlock_routing_on_this_desktop(desktop: usize) -> io::Result<()> {
+        // Shows nonactivating fixture windows in the primary work area's top-left corner and
+        // asks Windows which window owns each point. No pointer input is sent.
+        for per_monitor in [false, true] {
+            let _dpi = per_monitor.then(crate::native_layout::PerMonitorDpi::enter);
+            let (game, origin) = open_fixture(per_monitor, Some(desktop), POINT::default())?;
+            let context = if per_monitor {
+                "per-monitor DPI"
+            } else {
+                "HUD DPI context"
+            };
+            for (name, preview, compact, backdrop, opaque) in PADLOCK_CASES {
+                let label = format!("{name}, {context}");
+                let hud = open_locked_test_hud(preview, origin, compact, backdrop)?;
+                assert_lock_boundary(game.window, &label);
+                check_padlock_clicks(game.window, &label, opaque);
+                let ours = with_app(|app| {
+                    [
+                        app.header_window,
+                        app.task_window,
+                        app.pin_window,
+                        app.lock_window,
+                    ]
+                });
+                let foreground = unsafe { GetForegroundWindow() };
+                assert!(
+                    !ours.contains(&foreground) && foreground != game.window,
+                    "{label}: no HUD or fixture window took focus"
+                );
+                if preview {
+                    // Keyboard recovery: Escape still closes a locked preview that has focus.
+                    let header = ours[0];
+                    unsafe { SendMessageW(header, WM_KEYDOWN, VK_ESCAPE as WPARAM, 0) };
+                    assert_eq!(unsafe { IsWindow(header) }, 0, "{label}: Escape closes");
+                }
+                drop(hud);
+            }
+        }
+        Ok(())
+    }
+
+    fn pump(milliseconds: u64) {
+        let until = Instant::now() + Duration::from_millis(milliseconds);
+        let mut message = MSG::default();
+        while Instant::now() < until {
+            unsafe {
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn press(flags: u32) {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..MOUSEINPUT::default()
+                },
+            },
+        };
+        unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+        pump(120);
+    }
+
+    /// Restores the pointer when the real-input test ends, including on failure.
+    struct RestoreCursor(POINT);
+
+    impl Drop for RestoreCursor {
+        fn drop(&mut self) {
+            unsafe { SetCursorPos(self.0.x, self.0.y) };
+        }
+    }
+
+    /// Moves the pointer and refuses to continue unless Windows routes that point to
+    /// `expected`. Nothing is pressed when another window covers the fixture.
+    fn point_at(x: i32, y: i32, expected: HWND) -> io::Result<()> {
+        unsafe { SetCursorPos(x, y) };
+        pump(80);
+        let mut actual = POINT::default();
+        let owner = unsafe {
+            GetCursorPos(&mut actual);
+            WindowFromPoint(POINT { x, y })
+        };
+        if (actual.x, actual.y) != (x, y) || owner != expected {
+            return Err(io::Error::other(format!(
+                "({x}, {y}) is not routed to the fixture window, so no input was sent"
+            )));
+        }
+        Ok(())
+    }
+
+    fn real_click(x: i32, y: i32, expected: HWND) -> io::Result<()> {
+        point_at(x, y, expected)?;
+        press(MOUSEEVENTF_LEFTDOWN);
+        press(MOUSEEVENTF_LEFTUP);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "moves the real pointer and sends left clicks to fixture windows; run alone on an idle Windows desktop"]
+    fn padlock_takes_a_real_click_and_the_game_keeps_the_rest() -> io::Result<()> {
+        let mut saved = POINT::default();
+        unsafe { GetCursorPos(&mut saved) };
+        let _restore = RestoreCursor(saved);
+        // Deliberately on the active desktop: real pointer input only reaches that one.
+        let (game, origin) = open_fixture(false, None, saved)?;
+        let locked = || with_app(|app| app.tracker.tasks_locked);
+        let presses = || GAME_PRESSES.load(SeqCst);
+        for (name, preview, compact) in [
+            ("live compact", false, true),
+            ("live expanded", false, false),
+            ("preview compact", true, true),
+        ] {
+            let _hud = open_locked_test_hud(preview, origin, compact, Backdrop::Dim)?;
+            let (header, lock) = with_app(|app| (app.header_window, app.lock_window));
+            let (target, _) = screen_padlock();
+            let cx = (target.left + target.right) / 2;
+            let cy = (target.top + target.bottom) / 2;
+            let title = (origin.x + 200, origin.y + 18);
+            // Check every target before the first press, so a covering window stops the run.
+            for (x, y, owner) in [
+                (title.0, title.1, game.window),
+                (target.right, cy, game.window),
+                (cx, cy, lock),
+            ] {
+                point_at(x, y, owner)?;
+            }
+
+            let before = presses();
+            real_click(title.0, title.1, game.window)?;
+            assert_eq!((presses() - before, locked()), (1, true), "{name}: title");
+            let before = presses();
+            real_click(target.right, cy, game.window)?;
+            assert_eq!((presses() - before, locked()), (1, true), "{name}: beside");
+            let before = presses();
+            real_click(cx, cy, lock)?;
+            assert_eq!((presses() - before, locked()), (0, false), "{name}: unlock");
+            let before = presses();
+            real_click(cx, cy, header)?;
+            assert_eq!((presses() - before, locked()), (0, true), "{name}: relock");
+
+            // A drag that starts on the game title, crosses the padlock and ends past it.
+            let path = (title.0..target.right + 12).step_by(3);
+            for x in path.clone() {
+                let owner = if (target.left..target.right).contains(&x) {
+                    lock
+                } else {
+                    game.window
+                };
+                point_at(x, cy, owner)?;
+            }
+            point_at(title.0, cy, game.window)?;
+            let (before, released, moved) = (
+                presses(),
+                GAME_RELEASES.load(SeqCst),
+                GAME_CAPTURED_MOVES.load(SeqCst),
+            );
+            press(MOUSEEVENTF_LEFTDOWN);
+            for x in path {
+                unsafe { SetCursorPos(x, cy) };
+                pump(10);
+            }
+            press(MOUSEEVENTF_LEFTUP);
+            let drag = (
+                presses() - before,
+                GAME_RELEASES.load(SeqCst) - released,
+                GAME_CAPTURED_MOVES.load(SeqCst) > moved,
+                locked(),
+            );
+            assert_eq!(
+                drag,
+                (1, 1, true, true),
+                "{name}: game drag crosses the padlock"
+            );
+        }
         Ok(())
     }
 }

@@ -28,7 +28,7 @@ pub(super) const STAT_TEXT: u16 = 298;
 pub(super) const REQUIRED: u16 = 299;
 pub(super) const ROLL: u16 = 300;
 pub(super) const MIN: u16 = 301;
-const MAX: u16 = 302;
+pub(super) const MAX: u16 = 302;
 pub(super) const APPLY: u16 = 303;
 const UNDO: u16 = 304;
 const ORIGIN: u16 = 305;
@@ -934,12 +934,22 @@ impl TradeControls {
         }
     }
 
+    /// Reads the selected stat's requirement and roll bounds. A rejected range focuses the
+    /// bound that needs correcting and selects its text, so the player can retype it. Both
+    /// drafted values stay in their fields.
     fn stat_settings_for(&self, axis: Option<usize>) -> io::Result<(bool, Option<(usize, Range)>)> {
         let roll = axis
             .map(|axis| Range::parse(&self.text(MIN), &self.text(MAX)).map(|range| (axis, range)))
             .transpose()
             .map_err(|error| {
-                unsafe { SetFocus(self.field(MIN)) };
+                let field = self.field(match error.bound() {
+                    trade_search::Bound::Min => MIN,
+                    trade_search::Bound::Max => MAX,
+                });
+                unsafe {
+                    SetFocus(field);
+                    SendMessageW(field, EM_SETSEL, 0, -1);
+                }
                 io::Error::other(format!("Selected stat. {error}"))
             })?;
         Ok((self.checked(REQUIRED), roll))

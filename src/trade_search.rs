@@ -200,25 +200,72 @@ pub struct Range {
     pub max: Option<f64>,
 }
 
+/// The roll bound a player corrects to recover from a `RangeError`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    Min,
+    Max,
+}
+
+/// Why a drafted roll range was rejected, and which bound needs the correction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeError {
+    /// One bound is not a number. The other one parsed or was blank.
+    NotNumber(Bound),
+    /// Neither bound is a number. Recovery starts at Minimum, in reading order.
+    NeitherNumber,
+    /// Both are numbers, but Minimum is above Maximum. Recovery starts at Minimum,
+    /// in reading order, so an inverted pair always lands in the same field.
+    Inverted,
+}
+
+impl RangeError {
+    /// The field that receives focus for recovery.
+    pub fn bound(self) -> Bound {
+        match self {
+            Self::NotNumber(bound) => bound,
+            Self::NeitherNumber | Self::Inverted => Bound::Min,
+        }
+    }
+}
+
+impl std::fmt::Display for RangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotNumber(Bound::Min) => {
+                "Minimum roll is not a number. Enter a number, or leave it blank for no lower limit."
+            }
+            Self::NotNumber(Bound::Max) => {
+                "Maximum roll is not a number. Enter a number, or leave it blank for no upper limit."
+            }
+            Self::NeitherNumber => {
+                "Minimum and Maximum roll are not numbers. Enter numbers, or leave them blank."
+            }
+            Self::Inverted => "Minimum roll is above Maximum roll. Lower Minimum or raise Maximum.",
+        })
+    }
+}
+
 impl Range {
-    pub fn parse(min: &str, max: &str) -> Result<Self, &'static str> {
+    pub fn parse(min: &str, max: &str) -> Result<Self, RangeError> {
+        // `None` is a bound that is not a number. Blank is a valid open bound.
         let parse = |text: &str| {
             if text.trim().is_empty() {
-                Ok(None)
+                Some(None)
             } else {
-                amount(text)
-                    .map(Some)
-                    .ok_or("Enter a number for each bound, or leave it blank.")
+                amount(text).map(Some)
             }
         };
-        let result = Self {
-            min: parse(min)?,
-            max: parse(max)?,
+        let (min, max) = match (parse(min), parse(max)) {
+            (Some(min), Some(max)) => (min, max),
+            (None, Some(_)) => return Err(RangeError::NotNumber(Bound::Min)),
+            (Some(_), None) => return Err(RangeError::NotNumber(Bound::Max)),
+            (None, None) => return Err(RangeError::NeitherNumber),
         };
-        if matches!((result.min, result.max), (Some(min), Some(max)) if min > max) {
-            return Err("Minimum must be at or below maximum.");
+        if matches!((min, max), (Some(min), Some(max)) if min > max) {
+            return Err(RangeError::Inverted);
         }
-        Ok(result)
+        Ok(Self { min, max })
     }
 
     fn contains(self, value: Option<f64>) -> bool {
@@ -871,6 +918,35 @@ pub(crate) mod tests {
         assert_eq!(brief.undo(), None);
         assert!(Range::parse("25", "20").is_err());
         assert!(Range::parse("inf", "").is_err());
+        // Each rejection names the bound to correct, with field-specific copy.
+        for (min, max, error, bound) in [
+            ("abc", "24", RangeError::NotNumber(Bound::Min), Bound::Min),
+            ("inf", "", RangeError::NotNumber(Bound::Min), Bound::Min),
+            ("20", "abc", RangeError::NotNumber(Bound::Max), Bound::Max),
+            ("", "NaN", RangeError::NotNumber(Bound::Max), Bound::Max),
+            ("abc", "xyz", RangeError::NeitherNumber, Bound::Min),
+            ("25", "20", RangeError::Inverted, Bound::Min),
+        ] {
+            let rejected = Range::parse(min, max).unwrap_err();
+            assert_eq!(
+                (rejected, rejected.bound()),
+                (error, bound),
+                "{min:?} {max:?}"
+            );
+        }
+        assert!(
+            RangeError::NotNumber(Bound::Max)
+                .to_string()
+                .starts_with("Maximum roll")
+        );
+        assert!(RangeError::Inverted.to_string().contains("Lower Minimum"));
+        assert_eq!(
+            Range::parse(" ", "24"),
+            Ok(Range {
+                min: None,
+                max: Some(24.0)
+            })
+        );
 
         let candidate = facts(&RARE_BOW.replace("+12 to Dexterity", "-12 to Dexterity"));
         assert!(!brief.stats[6].evaluate(&candidate).0);
