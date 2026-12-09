@@ -27,7 +27,7 @@ pub(super) const STATS: u16 = 297;
 pub(super) const STAT_TEXT: u16 = 298;
 pub(super) const REQUIRED: u16 = 299;
 const ROLL: u16 = 300;
-const MIN: u16 = 301;
+pub(super) const MIN: u16 = 301;
 const MAX: u16 = 302;
 pub(super) const APPLY: u16 = 303;
 const UNDO: u16 = 304;
@@ -36,7 +36,7 @@ const STAT_ENTRY: u16 = 306;
 const ADD_STAT: u16 = 307;
 const COPY_BRIEF: u16 = 308;
 pub(super) const PASTE_LISTING: u16 = 309;
-const OBS_ITEM: u16 = 310;
+pub(super) const OBS_ITEM: u16 = 310;
 pub(super) const OBS_PRICE: u16 = 311;
 pub(super) const OBS_LEAGUE: u16 = 312;
 pub(super) const OBS_DATE: u16 = 313;
@@ -269,6 +269,11 @@ impl TradeControls {
             ("League as listed", (222, 375, 236, 19), View::Prices),
             ("Date seen", (222, 419, 236, 19), View::Prices),
             (
+                "Copy your requirements for official trade or your SSF checklist.",
+                (344, 568, 473, 19),
+                View::Brief,
+            ),
+            (
                 "Source · link or description",
                 (222, 463, 236, 19),
                 View::Prices,
@@ -403,7 +408,7 @@ impl TradeControls {
 
     pub(super) fn confirm_close(&self) -> bool {
         self.confirm_discard(w!(
-            "Close Item Tools and discard unsaved trade search changes?"
+            "Close Settings and discard unsaved trade search changes or the unrecorded comparable?"
         ))
     }
 
@@ -487,9 +492,10 @@ impl TradeControls {
                 self.status = if url.trim().is_empty() {
                     "Open trade site opens the official search page. A saved URL opens that search directly.".into()
                 } else if trade_search::official_url(&url).is_err() {
-                    "Use a saved search URL from pathofexile.com/trade2.".into()
+                    "Use an official PoE 2 search URL or clear this field. Copy brief still works."
+                        .into()
                 } else {
-                    "Open trade launches this saved search in your browser.".into()
+                    "Open search launches this saved search in your browser.".into()
                 };
             }
             (NAME | CLASS | BASE | BUDGET | MIN | MAX, EN_CHANGE) | (REQUIRED, BN_CLICKED) => {
@@ -534,6 +540,13 @@ impl TradeControls {
                     "Select an affix, change its requirement or bounds, then choose Apply stat."
                 }
                 LISTING_VIEW => {
+                    if self.view == View::Brief {
+                        let selected = self.selected(STATS);
+                        let mut changed = self.draft.clone();
+                        self.apply_stat_draft(&mut changed)?;
+                        self.draft = changed;
+                        self.render_stats(selected);
+                    }
                     self.view = View::Listings;
                     if self.is_ssf() {
                         "Solo Self-Found · review the wanted item checklist."
@@ -591,6 +604,7 @@ impl TradeControls {
                 SAVE | RETIRE => {
                     let mut changed = self.read_fields()?;
                     if changed.name.is_empty() {
+                        unsafe { SetFocus(self.field(NAME)) };
                         return Err(io::Error::other("Name the brief before saving."));
                     }
                     if id == RETIRE {
@@ -600,10 +614,7 @@ impl TradeControls {
                         changed.retired = !changed.retired;
                     }
                     let selected = self.selected(STATS);
-                    if let Some(index) = selected {
-                        let (required, roll) = self.stat_settings()?;
-                        changed.update_stat(index, required, roll);
-                    }
+                    self.apply_stat_draft(&mut changed)?;
                     self.prefs.save(self.path.as_deref(), &mut changed)?;
                     self.draft = changed;
                     self.dirty = false;
@@ -652,9 +663,13 @@ impl TradeControls {
                     "Added a wanted stat as required."
                 }
                 COPY_BRIEF => {
-                    let brief = self.read_fields()?;
-                    ItemClipboard::copy_unicode(self.window, &brief.directions())?;
-                    "Copied the brief and manual search instructions."
+                    let (directions, invalid_budget) = self.manual_directions()?;
+                    ItemClipboard::copy_unicode(self.window, &directions)?;
+                    if invalid_budget {
+                        "Copied the manual brief. Fix the budget to include it."
+                    } else {
+                        "Copied the brief and manual search instructions."
+                    }
                 }
                 OPEN_TRADE if !self.is_ssf() => {
                     let raw = self.text(URL);
@@ -700,9 +715,10 @@ impl TradeControls {
                     self.dirty = true;
                     self.listing = None;
                     self.set_text(OBS_ITEM, "No comparable item pasted");
-                    self.set_text(OBS_PRICE, "");
-                    self.set_text(OBS_SOURCE, "");
-                    "Added the manually recorded listing. Save brief to keep it."
+                    for field in [OBS_PRICE, OBS_LEAGUE, OBS_DATE, OBS_SOURCE] {
+                        self.set_text(field, "");
+                    }
+                    "Comparable recorded in this draft. Save brief to keep it."
                 }
                 _ => return Err(io::Error::other("This action is unavailable.")),
             })
@@ -722,20 +738,21 @@ impl TradeControls {
         let item = ItemFacts::from_snapshot(copy).map_err(io::Error::other)?;
         self.set_text(OBS_ITEM, &item.title());
         self.listing = Some(item);
-        if self.text(OBS_LEAGUE).is_empty() {
-            self.set_text(OBS_LEAGUE, &self.text(LEAGUE));
+        self.set_text(OBS_LEAGUE, &self.text(LEAGUE));
+        for id in [OBS_PRICE, OBS_DATE, OBS_SOURCE] {
+            self.set_text(id, "");
         }
         Ok(())
     }
 
     fn confirm_replace(&self) -> bool {
         self.confirm_discard(w!(
-            "Open a different brief and discard your unsaved changes?"
+            "Replace this brief and discard unsaved changes or the unrecorded comparable?"
         ))
     }
 
     fn confirm_discard(&self, prompt: *const u16) -> bool {
-        !self.dirty
+        (!self.dirty && self.listing.is_none())
             || unsafe {
                 MessageBoxW(
                     self.window,
@@ -779,12 +796,40 @@ impl TradeControls {
             brief.budget = (!budget.trim().is_empty())
                 .then(|| Price::parse(&budget))
                 .transpose()
-                .map_err(io::Error::other)?;
+                .map_err(|error| {
+                    unsafe { SetFocus(self.field(BUDGET)) };
+                    io::Error::other(format!("Budget. {error}"))
+                })?;
             let url = self.text(URL);
-            trade_search::official_url(&url).map_err(io::Error::other)?;
+            trade_search::official_url(&url).map_err(|error| {
+                unsafe { SetFocus(self.field(URL)) };
+                io::Error::other(format!(
+                    "Saved search. {error} Clear the URL to save a manual brief."
+                ))
+            })?;
             brief.url = url.trim().into();
         }
         Ok(brief)
+    }
+
+    pub(super) fn manual_directions(&self) -> io::Result<(String, bool)> {
+        let mut brief = self.read_identity()?;
+        self.apply_stat_draft(&mut brief)?;
+        if brief.ssf {
+            return Ok((brief.directions(), false));
+        }
+        let raw = self.text(BUDGET);
+        brief.budget = Price::parse(&raw).ok();
+        let invalid_budget = !raw.trim().is_empty() && brief.budget.is_none();
+        Ok((brief.directions(), invalid_budget))
+    }
+
+    fn apply_stat_draft(&self, brief: &mut Brief) -> io::Result<()> {
+        if let Some(index) = self.selected(STATS) {
+            let (required, roll) = self.stat_settings()?;
+            brief.update_stat(index, required, roll);
+        }
+        Ok(())
     }
 
     fn listings_title(&self) -> &'static str {
@@ -800,7 +845,10 @@ impl TradeControls {
             .selected(ROLL)
             .map(|axis| Range::parse(&self.text(MIN), &self.text(MAX)).map(|range| (axis, range)))
             .transpose()
-            .map_err(io::Error::other)?;
+            .map_err(|error| {
+                unsafe { SetFocus(self.field(MIN)) };
+                io::Error::other(format!("Selected stat. {error}"))
+            })?;
         Ok((self.checked(REQUIRED), roll))
     }
 
@@ -822,6 +870,9 @@ impl TradeControls {
     fn render_saved(&self) {
         let combo = self.field(SAVED);
         unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
+        if self.prefs.briefs.is_empty() {
+            combo_add(combo, "No saved briefs");
+        }
         for brief in &self.prefs.briefs {
             let title = if brief.retired {
                 format!("Retired · {}", brief.name)

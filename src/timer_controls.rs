@@ -92,7 +92,7 @@ impl TimerControls {
         };
         let path = progress.as_deref().map(Book::path);
         let page = Self {
-            launch: button(OPEN, "Run Timer", (640, 566, 177, 27))?,
+            launch: button(OPEN, "Run Timer", (640, 270, 177, 27))?,
             back: button(BACK, "Overlay & Tracking", (640, 115, 177, 30))?,
             show: check(SHOW, "Show the timer on the PoE 2 HUD", (222, 115, 396, 28))?,
             name: control(

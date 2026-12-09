@@ -16,7 +16,7 @@ A locked HUD shows a static lock glyph in place of the hover toolbar. Locking fr
 
 **Adding a HUD feature.** Choose its rank, lifetime and retrieval before drawing it.
 
-1. *Rank.* `Overlay::draw` lays the HUD out top to bottom, and that order is the priority. Header (act, page, title) → resume, reward review, detour or return, spoiler, landmark, town, boss prep and ascendancy rows → travel line → objectives (compact: the next objective only) → next or destination line → cleanup, landmark and boss detail → timer → quest reminders → beta screen hint → unlocked hover explanation → pace → one muted notice line (lock notice, preview help or coverage) → pinned tool result. Every row above the objectives pushes the next action down. Give a new row a place there only if it changes the player's next decision. Otherwise put it below the objectives or in Settings.
+1. *Rank.* `Overlay::draw` lays the HUD out top to bottom, and that order is the priority. Header (act, page, title) → resume, reward review, detour or return, spoiler, landmark, town, boss prep and ascendancy rows → travel line → objectives (compact: the next objective only) → next or destination line → cleanup, landmark and boss detail → timer → quest reminders → beta screen hint → unlocked hover explanation → pace → one muted notice line (lock notice, preview help or coverage) → pinned tool result. In locked compact mode the current objective or travel instruction follows the title. Informational notices move below it, and their click controls are hidden. A return destination or pinned reward cleanup stop stays first when it is the current action. Give a new row priority only if it changes the player's next decision. Otherwise put it below the objectives or in Settings.
 2. *Lifetime.* Passive rows must not change unless the underlying state changes. Give transient rows a timer in `poll_window`, as `RESUME_TIME` and `LOCK_NOTICE_TIME` do, and clear them when the page or character changes. A locked player cannot click to dismiss, so a timer is the dismissal path.
 3. *Retrieval.* A locked row cannot be clicked, so every detail it hides must be reachable from Settings or the owning tool. Name that place in the row or in its Settings page.
 4. *Tests.* Extend `overlay_renders_every_page_with_compact_rows_and_hover_only_controls` with the row's height in full and compact modes. Assert that a locked `click_header` on it changes nothing.
@@ -30,6 +30,10 @@ Settings and tools share the dark canvas, grouped navigation, owner-drawn button
 - **Recovery** · Reset HUD position restores top-center placement. Preview overlay opens a safe preview. Missing-log setup offers the Client.txt picker. A save error appears beside the settings.
 - **While tracking** · Resume following returns manual browsing to the last detected zone. **Lock HUD · clicks reach PoE 2** makes the whole HUD ignore the mouse, and the line above the tracking panel explains that it unlocks here. Both controls reflect the running HUD's state and stay disabled while no HUD is running.
 - **Implementation** · `Dialog::apply_appearance`, `Dialog::update_tracking` and `Preferences::update` own these interactions. Change one persisted preference at a time so a HUD action and a Settings action can retain one another’s values.
+
+## Settings example · Quest Choices
+
+The linked build and selected quest define the reminder. Show the saved reward and reason on entry. Retain a draft while the player visits another quest or Settings page, keyed to the build and quest. Enable **Save reminder** after an edit and confirm when it saves. Choosing **No reminder** and saving clears the stored choice. If there is no linked build, show **Open Build Guidance** where the player can recover.
 
 ## Setup example · Tracking readiness
 

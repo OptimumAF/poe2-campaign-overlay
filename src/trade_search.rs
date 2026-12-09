@@ -535,6 +535,9 @@ impl Brief {
             "{count} comparable out of {} recorded\n",
             self.listings.len()
         );
+        if self.league.is_empty() || (self.class.is_empty() && self.base.is_empty()) {
+            out.push_str("Enter the league and an item class or base in Search brief to identify comparables.\n");
+        }
         if self.listings.is_empty() {
             out.push_str(
                 "Paste an observed item and enter its asking price, league, date and source.\n",

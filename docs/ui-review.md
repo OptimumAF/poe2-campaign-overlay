@@ -1,5 +1,16 @@
 # Windows UI review
 
+## Follow-up polish · based on `12cc02e`
+
+| Surface | Verified improvement | Evidence still needed |
+| --- | --- | --- |
+| Locked compact HUD | The stacked Ogham Manor fixture now shows the next objective directly under the title. Its top moved from 148 to 40 px in the 528 × 257 px sample. The reminder, timer, and pinned result are still visible. Locked notices show their state without inert click controls. The expanded and unlocked layouts keep the actionable notices above their objective list. | Live clicks, drags and wheel, bright and busy terrain, and overlap with boss and encounter UI. |
+| Overlay & Tracking | Run Timer sits with Campaign Pace and Reset HUD position. It no longer crosses the tracking panel border. Native bounds checks cover the alignment at simulated 96, 144, and 192 DPI. | Physical high-DPI and monitor change. |
+| Trade Search and Comparables | Manual copies use the current stat bounds when a saved URL is unusable. A malformed budget is omitted from the copy with feedback. Invalid stat bounds keep the brief open. The comparison uses the corrected bounds, and pasting a different comparable clears stale observation fields. | Physical high-DPI keyboard walkthrough and live official search handoff. |
+| Quest Choices | The connected build and active quest retain their own draft while the player switches context. The page distinguishes saved, unsaved, and missing-build states, and the native test verifies recovery of a saved reminder after restart. | Live trigger in the matching quest area and a second Windows display configuration. |
+
+These are synthetic Windows fixture observations. The follow-up remains unscored. Its before-and-after captures are under `.build/ui-qa/windows-polish-20261209-final/` in the checkout that ran the pass.
+
 ## Locked HUD pass · `13049f34fe8df33808549a70299e0e2295f2d25b`
 
 A source review of the locked HUD found two automatic failures. Locking made only the objective rows click-through. The header window was still interactive: it holds the title, the hover toolbar, and the resume, review, detour, spoiler, landmark, town, boss-prep and ascendancy rows. Its default `WM_NCHITTEST` returned `HTCAPTION`, so a click or drag over the top of a locked HUD moved the HUD instead of reaching PoE 2. Hover is polled with `GetCursorPos`, and the locked HUD still showed the toolbar, shifted the title and displayed the Pin explanation. One test asserted the Pin explanation while locked.

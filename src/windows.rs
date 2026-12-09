@@ -2287,7 +2287,6 @@ impl Overlay {
             .is_none_or(|objective| objective.optional)
             .then(|| self.tracker.completed_page_destination())
             .flatten();
-        let body_limit = MAX_HEIGHT - PIN_HEIGHT - 26;
         let mut action_end = self.header_height;
         let mut resume_lines = Vec::new();
         let route_return = cleanup
@@ -2442,7 +2441,17 @@ impl Overlay {
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
-        self.action_end = action_end;
+        // Locked compact mode puts the next objective or travel instruction first.
+        // A return or cleanup trip already uses its notice as the primary destination.
+        let objective_first =
+            compact && self.tracker.tasks_locked && cleanup.is_none() && route_return.is_none();
+        let deferred_height = if objective_first {
+            action_end - self.header_height
+        } else {
+            0
+        };
+        self.action_end = action_end - deferred_height;
+        let body_limit = MAX_HEIGHT - PIN_HEIGHT - 26 - deferred_height;
         self.rows.clear();
         let mut y = self.action_end + 3;
         let objectives: Vec<_> = self
@@ -2536,6 +2545,27 @@ impl Overlay {
                 y += 22;
                 box_at(16, top, WIDTH - 16, y)
             });
+        if deferred_height > 0 {
+            let offset = y - self.header_height;
+            for rect in [
+                &mut self.details.resume_rect,
+                &mut self.details.review_rect,
+                &mut self.details.detour_rect,
+                &mut self.details.spoiler_rect,
+                &mut self.details.landmark_rect,
+                &mut self.details.town_rect,
+                &mut self.details.boss_prep_rect,
+                &mut self.details.ascendancy_rect,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                rect.top += offset;
+                rect.bottom += offset;
+            }
+            y += deferred_height;
+        }
+        let body_limit = body_limit + deferred_height;
         let cleanup_body = cleanup.map(|(trip, _, reward)| {
             use crate::reward_cleanup::directions;
             let text = if masked {
@@ -2833,6 +2863,21 @@ impl Overlay {
                 line,
             );
         }
+        let locked = self.tracker.tasks_locked;
+        let notice_right = if locked { WIDTH - 16 } else { WIDTH - 45 };
+        let affordance = |rect: RECT, glyph, color, size| {
+            if !locked {
+                draw_label(
+                    dc,
+                    box_at(WIDTH - 42, rect.top, WIDTH - 15, rect.bottom),
+                    glyph,
+                    color,
+                    size,
+                    Font::Body,
+                    line | DT_CENTER,
+                );
+            }
+        };
         if let (Some(rect), Some(notice)) = (self.details.resume_rect, &self.details.resume) {
             fill(dc, rect, rgb(26, 30, 36));
             let title = match (concise_resume && !masked, &notice.details.last) {
@@ -2841,22 +2886,14 @@ impl Overlay {
             };
             draw_label(
                 dc,
-                box_at(17, rect.top + 4, WIDTH - 45, rect.top + 25),
+                box_at(17, rect.top + 4, notice_right, rect.top + 25),
                 &title,
                 ACCENT,
                 15,
                 Font::Label,
                 line,
             );
-            draw_label(
-                dc,
-                box_at(WIDTH - 42, rect.top + 4, WIDTH - 15, rect.top + 25),
-                "×",
-                TEXT,
-                20,
-                Font::Body,
-                line | DT_CENTER,
-            );
+            affordance(box_at(0, rect.top + 4, WIDTH, rect.top + 25), "×", TEXT, 20);
             for (bounds, text) in resume_lines {
                 draw_label(
                     dc,
@@ -2879,22 +2916,14 @@ impl Overlay {
             );
             draw_label(
                 dc,
-                box_at(17, rect.top, WIDTH - 45, rect.bottom),
+                box_at(17, rect.top, notice_right, rect.bottom),
                 &text,
                 ACCENT,
                 14,
                 Font::Label,
                 line,
             );
-            draw_label(
-                dc,
-                box_at(WIDTH - 42, rect.top, WIDTH - 15, rect.bottom),
-                "›",
-                ACCENT,
-                19,
-                Font::Body,
-                line | DT_CENTER,
-            );
+            affordance(rect, "›", ACCENT, 19);
         }
         if let (Some(rect), Some((trip, index, reward))) = (self.details.detour_rect, cleanup) {
             fill(dc, rect, rgb(38, 35, 30));
@@ -2910,22 +2939,14 @@ impl Overlay {
             );
             draw_label(
                 dc,
-                box_at(17, rect.top, WIDTH - 38, rect.bottom),
+                box_at(17, rect.top, notice_right, rect.bottom),
                 &text,
                 ACCENT,
                 14,
                 Font::Label,
                 line,
             );
-            draw_label(
-                dc,
-                box_at(WIDTH - 38, rect.top, WIDTH - 12, rect.bottom),
-                "›",
-                ACCENT,
-                19,
-                Font::Body,
-                line | DT_CENTER,
-            );
+            affordance(rect, "›", ACCENT, 19);
         }
         if let Some((rect, text)) = cleanup_body {
             draw_label(dc, rect, &text, TEXT, 15, Font::Body, DT_WORDBREAK);
@@ -2937,7 +2958,9 @@ impl Overlay {
             } else {
                 location
             };
-            let (text, right) = if route_return.is_some() {
+            let (text, right) = if route_return.is_some() && locked {
+                (format!("Return to {location}"), WIDTH - 20)
+            } else if route_return.is_some() {
                 fill(
                     dc,
                     box_at(WIDTH - 116, rect.top + 3, WIDTH - 13, rect.bottom - 3),
@@ -2958,6 +2981,8 @@ impl Overlay {
                     format!("Return to {location} to resume following"),
                     WIDTH - 20,
                 )
+            } else if locked {
+                (format!("Pinned route · {location}"), WIDTH - 20)
             } else {
                 (format!("Resume route · {location}"), WIDTH - 20)
             };
@@ -2975,6 +3000,8 @@ impl Overlay {
             fill(dc, rect, rgb(34, 39, 46));
             let hint = match reveal {
                 Some(Reveal::Page) => "Page revealed",
+                Some(Reveal::Hint(_)) if locked => "Current hint revealed",
+                _ if locked => "Spoiler light · Details hidden",
                 Some(Reveal::Hint(index)) if primary == Some(index) => "Hide hint",
                 _ if primary.is_some() => "Reveal next hint",
                 _ => "Spoiler light",
@@ -2988,23 +3015,31 @@ impl Overlay {
                 Font::Label,
                 line,
             );
-            draw_label(
-                dc,
-                box_at(WIDTH / 2 + 9, rect.top, WIDTH - 16, rect.bottom),
-                if masked {
-                    "Reveal page"
-                } else {
-                    "Hide page details"
-                },
-                ACCENT,
-                14,
-                Font::Label,
-                line,
-            );
+            if !locked {
+                draw_label(
+                    dc,
+                    box_at(WIDTH / 2 + 9, rect.top, WIDTH - 16, rect.bottom),
+                    if masked {
+                        "Reveal page"
+                    } else {
+                        "Hide page details"
+                    },
+                    ACCENT,
+                    14,
+                    Font::Label,
+                    line,
+                );
+            }
         }
         if let (Some(rect), Some(hint)) = (self.details.landmark_rect, landmark) {
             fill(dc, rect, rgb(34, 39, 46));
-            let label = if landmark_mode.is_some() {
+            let label = if locked {
+                if hint.returning {
+                    "Backtracking help"
+                } else {
+                    "Landmark hint"
+                }
+            } else if landmark_mode.is_some() {
                 "Hide landmark"
             } else if masked {
                 "Reveal landmark"
@@ -3013,7 +3048,8 @@ impl Overlay {
             } else {
                 "Landmark hint"
             };
-            let show_switch = landmark_mode.is_some() && hint.patch_matches && !hint.returning;
+            let show_switch =
+                !locked && landmark_mode.is_some() && hint.patch_matches && !hint.returning;
             draw_label(
                 dc,
                 box_at(17, rect.top, WIDTH / 2, rect.bottom),
@@ -3079,7 +3115,11 @@ impl Overlay {
             draw_label(
                 dc,
                 box_at(17, rect.top, WIDTH - 17, rect.bottom),
-                "Ascendancy Trials  ›",
+                if locked {
+                    "Ascendancy Trials"
+                } else {
+                    "Ascendancy Trials  ›"
+                },
                 ACCENT,
                 14,
                 Font::Label,
@@ -3088,7 +3128,9 @@ impl Overlay {
         }
         if let Some(rect) = self.details.boss_prep_rect {
             fill(dc, rect, rgb(34, 39, 46));
-            let label = if self.details.open_boss_prep.is_some() {
+            let label = if locked {
+                "Boss preparation"
+            } else if self.details.open_boss_prep.is_some() {
                 "Hide boss tips"
             } else if masked {
                 "Reveal boss tips"
@@ -3130,22 +3172,14 @@ impl Overlay {
             };
             draw_label(
                 dc,
-                box_at(17, rect.top, WIDTH - 30, rect.bottom),
+                box_at(17, rect.top, notice_right, rect.bottom),
                 &text,
                 TEXT,
                 14,
                 Font::Label,
                 line,
             );
-            draw_label(
-                dc,
-                box_at(WIDTH - 42, rect.top, WIDTH - 15, rect.bottom),
-                "›",
-                ACCENT,
-                19,
-                Font::Body,
-                line | DT_CENTER,
-            );
+            affordance(rect, "›", ACCENT, 19);
         }
         for ((index, rect), objective) in self.rows.iter().zip(objectives) {
             let done = objective.checked;
@@ -4720,12 +4754,16 @@ mod tests {
         app.prefs.compact = true;
         app.draw(&surface);
         assert!(app.header_height > HEADER_HEIGHT);
-        assert_eq!(
-            app.details.resume_rect.unwrap().bottom - app.header_height,
-            27
-        );
-        assert!(app.details.detour_rect.is_some());
-        assert!(app.details.review_rect.is_some());
+        let first = app.rows[0].1;
+        let resume = app.details.resume_rect.unwrap();
+        let review = app.details.review_rect.unwrap();
+        let detour = app.details.detour_rect.unwrap();
+        assert_eq!(app.action_end, app.header_height);
+        assert!(first.top <= app.header_height + 3);
+        assert!(first.bottom <= resume.top);
+        assert_eq!(resume.bottom - resume.top, 27);
+        assert!(resume.bottom <= review.top);
+        assert!(review.bottom <= detour.top);
         assert_eq!(
             app.rows.first().map(|row| row.0),
             app.tracker
@@ -4739,6 +4777,9 @@ mod tests {
             app.header_height,
             app.action_end,
         );
+        app.tracker.tasks_locked = false;
+        app.draw(&surface);
+        assert!(app.details.detour_rect.unwrap().bottom <= app.rows[0].1.top);
         Ok(())
     }
 

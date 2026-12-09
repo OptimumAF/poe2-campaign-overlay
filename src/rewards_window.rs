@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::PathBuf,
@@ -341,6 +342,12 @@ thread_local! {
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone, Default, Eq, PartialEq)]
+struct QuestChoice {
+    reward: usize,
+    reason: String,
+}
+
 struct Dialog {
     window: HWND,
     checklist: Checklist,
@@ -393,6 +400,8 @@ struct Dialog {
     quest_group: usize,
     quest_key: Option<String>,
     quest_status: Option<String>,
+    quest_saved: QuestChoice,
+    quest_drafts: BTreeMap<(String, usize), QuestChoice>,
     export_control: HWND,
     beta_control: HWND,
     log_path: PathBuf,
@@ -1261,7 +1270,7 @@ impl Dialog {
         let save_choice = control(
             window,
             w!("BUTTON"),
-            "Save choice",
+            "Save reminder",
             (222, 447, 144, 34),
             SAVE_CHOICE,
             WS_TABSTOP | BS_OWNERDRAW as u32,
@@ -1632,6 +1641,8 @@ impl Dialog {
             quest_group: 0,
             quest_key: None,
             quest_status: None,
+            quest_saved: QuestChoice::default(),
+            quest_drafts: BTreeMap::new(),
             export_control,
             beta_control,
             log_path,
@@ -2157,7 +2168,7 @@ impl Dialog {
 
     fn reload_quest_choices(&mut self) {
         let quest = &QUESTS[self.quest_group];
-        let [_, options, reason, save] = self.quest_fields;
+        let [_, options, reason, _] = self.quest_fields;
         unsafe { SendMessageW(options, CB_RESETCONTENT, 0, 0) };
         combo_add(options, "No reminder");
         for option in quest.options {
@@ -2200,21 +2211,88 @@ impl Dialog {
                     .position(|option| option.id == selection.choice)
             })
             .map_or(0, |index| index + 1);
-        unsafe {
-            SendMessageW(options, CB_SETCURSEL, index, 0);
-            for control in [options, reason, save] {
-                EnableWindow(control, i32::from(self.quest_key.is_some()));
-            }
-        }
-        label(
-            reason,
-            selection
-                .as_ref()
-                .map_or("", |selection| selection.reason.as_str()),
-        );
+        self.quest_saved = QuestChoice {
+            reward: index,
+            reason: selection.map_or_else(String::new, |selection| selection.reason),
+        };
+        let choice = self
+            .quest_draft_key()
+            .and_then(|key| self.quest_drafts.get(&key))
+            .unwrap_or(&self.quest_saved);
+        unsafe { SendMessageW(options, CB_SETCURSEL, choice.reward, 0) };
+        label(reason, &choice.reason);
+        self.update_quest_controls();
     }
 
-    fn save_quest_choice(&self) -> io::Result<()> {
+    fn quest_draft_key(&self) -> Option<(String, usize)> {
+        self.quest_key.clone().map(|key| (key, self.quest_group))
+    }
+
+    fn quest_choice(&self) -> QuestChoice {
+        let [_, options, reason, _] = self.quest_fields;
+        let reward = usize::try_from(unsafe { SendMessageW(options, CB_GETCURSEL, 0, 0) })
+            .unwrap_or_default();
+        QuestChoice {
+            reward,
+            reason: if reward == 0 {
+                String::new()
+            } else {
+                window_text(reason).trim().to_owned()
+            },
+        }
+    }
+
+    fn update_quest_controls(&self) {
+        let [_, options, reason, save] = self.quest_fields;
+        let choice = self.quest_choice();
+        let linked = self.quest_key.is_some();
+        unsafe {
+            EnableWindow(options, i32::from(linked));
+            EnableWindow(reason, i32::from(linked && choice.reward != 0));
+            EnableWindow(save, i32::from(linked && choice != self.quest_saved));
+        }
+    }
+
+    fn edit_quest_choice(&mut self) {
+        let Some(key) = self.quest_draft_key() else {
+            return;
+        };
+        self.quest_status = None;
+        let choice = self.quest_choice();
+        if choice == self.quest_saved {
+            self.quest_drafts.remove(&key);
+        } else {
+            self.quest_drafts.insert(key, choice);
+        }
+        self.update_quest_controls();
+    }
+
+    fn quest_footer(&self) -> String {
+        self.quest_status.clone().unwrap_or_else(|| {
+            let choice = self.quest_choice();
+            if choice != self.quest_saved {
+                "Unsaved changes. Choose Save reminder to apply them to this build.".into()
+            } else if choice.reward == 0 {
+                "No reminder saved for this quest and build.".into()
+            } else {
+                "Reminder saved for this quest and build.".into()
+            }
+        })
+    }
+
+    fn confirm_quest_close(&self) -> bool {
+        self.quest_drafts.is_empty()
+            || (unsafe {
+                MessageBoxW(
+                    self.window,
+                    w!("Close Settings and discard unsaved quest reminders?"),
+                    w!("Quest Choices"),
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+                )
+            }) == IDYES
+    }
+
+    fn save_quest_choice(&mut self) -> io::Result<&'static str> {
         let Some((profile, key)) = self.progress_path.as_deref().zip(self.quest_key.as_deref())
         else {
             return Err(io::Error::new(
@@ -2222,20 +2300,24 @@ impl Dialog {
                 "Connect a build first.",
             ));
         };
-        let selected = unsafe { SendMessageW(self.quest_fields[1], CB_GETCURSEL, 0, 0) };
-        if selected < 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Choose a reward first.",
-            ));
-        }
+        let choice = self.quest_choice();
         let quest = &QUESTS[self.quest_group];
-        let option = (selected as usize)
+        let option = choice
+            .reward
             .checked_sub(1)
             .and_then(|index| quest.options.get(index));
         let mut plans = QuestPlans::load(profile)?;
-        plans.set(key, quest, option, &window_text(self.quest_fields[2]));
-        plans.save(profile)
+        plans.set(key, quest, option, &choice.reason);
+        plans.save(profile)?;
+        if let Some(key) = self.quest_draft_key() {
+            self.quest_drafts.remove(&key);
+        }
+        self.reload_quest_choices();
+        Ok(if option.is_some() {
+            "Reminder saved for this quest and build."
+        } else {
+            "Reminder cleared for this quest and build."
+        })
     }
 
     fn show_filtered(&mut self, group: usize, character: &str, page: Section) -> io::Result<()> {
@@ -3161,10 +3243,10 @@ impl Dialog {
             draw_text(
                 dc,
                 box_at(222, 148, 817, 176),
-                self.linked
-                    .build
+                self.quest_key
                     .as_ref()
-                    .map_or("No build connected", |build| build.name.as_str()),
+                    .and(self.linked.build.as_ref())
+                    .map_or("Build connection needed", |build| build.name.as_str()),
                 AMBER,
                 17,
                 Font::Label,
@@ -3209,7 +3291,7 @@ impl Dialog {
             );
             draw_text(
                 dc,
-                box_at(222, 266, 817, 292),
+                box_at(222, 266, 623, 292),
                 "Affects the background only. Guide text stays readable.",
                 MUTED,
                 14,
@@ -3428,7 +3510,7 @@ impl Dialog {
             EXPORT_PLANNER => ("Add to Build Planner", false),
             SAVE_PLANNER_COPY => ("Save copy…", false),
             CLEAR_BUILD => ("Disconnect build", false),
-            SAVE_CHOICE => ("Save choice", false),
+            SAVE_CHOICE => ("Save reminder", false),
             QUEST_OPEN_BUILD => ("Open Build Guidance", false),
             PREVIEW_OVERLAY => ("Preview overlay", false),
             TRACKING_RESUME => (
@@ -3757,8 +3839,8 @@ impl Dialog {
             }
             if self.page == Section::Choices && id == SAVE_CHOICE {
                 self.quest_status = Some(match self.save_quest_choice() {
-                    Ok(()) => "Choice saved for this build.".into(),
-                    Err(error) => format!("Could not save the choice. {error}"),
+                    Ok(message) => message.into(),
+                    Err(error) => format!("Could not save the reminder. {error}"),
                 });
                 self.refresh(None);
                 return Some(());
@@ -3800,6 +3882,14 @@ impl Dialog {
             return None;
         }
         if self.page == Section::Choices {
+            if matches!(
+                (id, notification),
+                (REWARD_PICK, CBN_SELCHANGE) | (CHOICE_REASON, EN_CHANGE)
+            ) {
+                self.edit_quest_choice();
+                self.refresh_status(None);
+                return Some(());
+            }
             if id == QUEST_PICK && notification == CBN_SELCHANGE {
                 let index = unsafe { SendMessageW(source, CB_GETCURSEL, 0, 0) } as usize;
                 QUESTS.get(index)?;
@@ -4252,7 +4342,7 @@ impl Dialog {
         }
         set_visible(
             self.quest_open_build,
-            self.page == Section::Choices && self.linked.build.is_none() && !gated,
+            self.page == Section::Choices && self.quest_key.is_none() && !gated,
         );
         unsafe {
             EnableWindow(
@@ -4475,9 +4565,7 @@ impl Dialog {
                 )
             })
         } else if self.page == Section::Choices {
-            self.quest_status
-                .clone()
-                .unwrap_or_else(|| "Choose a reward and save it for this build.".into())
+            self.quest_footer()
         } else if let Some(error) = error {
             if self.page == Section::Overlay {
                 format!("Appearance settings could not be saved. {error}")
@@ -4531,7 +4619,9 @@ unsafe extern "system" fn window_proc(
             let confirmed = DIALOG.with(|slot| {
                 slot.try_borrow().ok().is_none_or(|dialog| {
                     dialog.as_ref().is_none_or(|dialog| {
-                        dialog.trade.confirm_close() && dialog.projects.confirm_close()
+                        dialog.trade.confirm_close()
+                            && dialog.projects.confirm_close()
+                            && dialog.confirm_quest_close()
                     })
                 })
             });
@@ -5517,15 +5607,43 @@ mod tests {
                     planner: serde_json::json!({"nodes": [42]}),
                     tree_version: None,
                 };
-                Link {
+                let build_path = path.with_file_name("build-link.json");
+                let original = Link {
                     build: Some(build),
                     ..Link::default()
-                }
-                .save(Some(&path.with_file_name("build-link.json")))?;
+                };
+                original.save(Some(&build_path))?;
                 window.click(QUEST_NAV);
-                unsafe { SendMessageW(window.item(REWARD_PICK), CB_SETCURSEL, 1, 0) };
+                assert_eq!(unsafe { IsWindowEnabled(window.item(SAVE_CHOICE)) }, 0);
+                window.select(REWARD_PICK, 1);
                 label(window.item(CHOICE_REASON), "Fixture charm uptime");
+                assert_eq!(unsafe { IsWindowEnabled(window.item(SAVE_CHOICE)) }, 1);
+                window.select(QUEST_PICK, 1);
+                assert!(window_text(window.item(CHOICE_REASON)).is_empty());
+                window.select(QUEST_PICK, 0);
+                assert_eq!(
+                    window_text(window.item(CHOICE_REASON)),
+                    "Fixture charm uptime"
+                );
+
+                let mut other = original.clone();
+                let build = other.build.as_mut().unwrap();
+                build.name = "Another fixture route".into();
+                build.planner = serde_json::json!({"nodes": [99]});
+                window.click(SETTINGS_NAV);
+                other.save(Some(&build_path))?;
+                window.click(QUEST_NAV);
+                assert!(window_text(window.item(CHOICE_REASON)).is_empty());
+                assert_eq!(unsafe { IsWindowEnabled(window.item(SAVE_CHOICE)) }, 0);
+                window.click(SETTINGS_NAV);
+                original.save(Some(&build_path))?;
+                window.click(QUEST_NAV);
+                assert_eq!(
+                    window_text(window.item(CHOICE_REASON)),
+                    "Fixture charm uptime"
+                );
                 window.click(SAVE_CHOICE);
+                assert_eq!(unsafe { IsWindowEnabled(window.item(SAVE_CHOICE)) }, 0);
             }
             "restore" => {
                 assert!(!Preferences::load(Some(&prefs))?.pin);
@@ -6211,6 +6329,41 @@ mod tests {
                 assert!(visible(window.item(trade::OPEN_TRADE)));
                 label(window.item(trade::URL), "unfinished URL");
                 label(window.item(trade::BUDGET), "unfinished budget");
+                unsafe {
+                    SendMessageW(stats, LB_SETCURSEL, 0, 0);
+                    SendMessageW(
+                        window.0,
+                        WM_COMMAND,
+                        usize::from(trade::STATS) | ((LBN_SELCHANGE as usize) << 16),
+                        stats as LPARAM,
+                    );
+                }
+                label(window.item(trade::MIN), "invalid roll");
+                window.click(trade::LISTING_VIEW);
+                assert!(visible(window.item(trade::MIN)));
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let dialog = slot.as_ref().unwrap();
+                    assert!(window_text(dialog.status).contains("Selected stat"));
+                });
+                label(window.item(trade::MIN), "24");
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let dialog = slot.as_ref().unwrap();
+                    let (directions, omitted_budget) = dialog.trade.manual_directions().unwrap();
+                    assert!(omitted_budget);
+                    assert!(directions.contains("Fixture League"));
+                    assert!(
+                        directions.contains(">= 24") || directions.contains("≥ 24"),
+                        "{directions}"
+                    );
+                    assert!(!directions.contains("unfinished"));
+                });
+                window.click(trade::SAVE);
+                assert_eq!(
+                    trade_search::Book::load(Some(&trade_path))?.briefs[0].url,
+                    url
+                );
                 window.click(trade::LISTING_VIEW);
                 let comparisons = window.item(trade::REPORT);
                 assert!(window_text(comparisons).contains("Budget needs attention"));
@@ -6222,6 +6375,23 @@ mod tests {
                         .trade
                         .use_comparable(&fixture)
                 })?;
+                label(window.item(trade::OBS_PRICE), "99 Divine Orbs");
+                label(window.item(trade::OBS_LEAGUE), "Wrong fixture league");
+                label(window.item(trade::OBS_SOURCE), "Previous fixture listing");
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .trade
+                        .use_comparable(&fixture)
+                })?;
+                assert!(window_text(window.item(trade::OBS_ITEM)).contains("Fixture"));
+                assert!(window_text(window.item(trade::OBS_PRICE)).is_empty());
+                assert_eq!(
+                    window_text(window.item(trade::OBS_LEAGUE)),
+                    "Fixture League"
+                );
+                assert!(window_text(window.item(trade::OBS_SOURCE)).is_empty());
                 for (id, value) in [
                     (trade::OBS_PRICE, "4 Exalted Orbs"),
                     (trade::OBS_DATE, "2026-12-05"),
@@ -6235,6 +6405,7 @@ mod tests {
                 window.click(trade::ADD_LISTING);
                 assert!(window_text(comparisons).contains("1 comparable out of 1 recorded"));
                 assert!(window_text(comparisons).contains("2026-12-05"));
+                assert!(window_text(comparisons).contains("≥ 24"));
                 window.click(trade::BRIEF_VIEW);
                 label(window.item(trade::URL), url);
                 label(window.item(trade::BUDGET), "3 Exalted Orbs");
@@ -6708,6 +6879,11 @@ mod tests {
                                 if section == Section::Overlay {
                                     let mut visibility = RECT::default();
                                     let mut reset = RECT::default();
+                                    let mut timer = RECT::default();
+                                    let mut compact = RECT::default();
+                                    GetWindowRect(window.item(timer_controls::OPEN), &mut timer);
+                                    GetWindowRect(window.item(COMPACT_HUD), &mut compact);
+                                    assert!(timer.bottom <= compact.top, "Run Timer overlaps the appearance controls at {dpi} DPI");
                                     GetWindowRect(window.item(PIN), &mut visibility);
                                     GetWindowRect(window.item(RESET_HUD_POSITION), &mut reset);
                                     assert!(
