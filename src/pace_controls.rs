@@ -25,6 +25,8 @@ pub(super) struct PaceControls {
     apply: HWND,
     clear: HWND,
     tracked: Option<Report>,
+    editor_character: Option<String>,
+    observed_manual_level: Option<u8>,
     pub(super) status: String,
 }
 
@@ -90,7 +92,10 @@ impl PaceControls {
             "",
             (222, 254, 595, 151),
             REPORT,
-            WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
+            WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
         )?;
         let name = edit(CHARACTER, (222, 483, 405, 28))?;
         let level = edit(LEVEL, (640, 483, 177, 28))?;
@@ -111,6 +116,8 @@ impl PaceControls {
             apply: button(APPLY, "Use manual level", (222, 521, 167, 32))?,
             clear: button(CLEAR, "Clear manual level", (402, 521, 170, 32))?,
             tracked: None,
+            editor_character: None,
+            observed_manual_level: None,
             status: String::new(),
         })
     }
@@ -126,29 +133,50 @@ impl PaceControls {
     }
 
     pub(super) fn sync(&mut self, report: Option<Report>) -> bool {
-        let name = |report: &Option<Report>| {
-            report
+        let fresh = report.as_ref().filter(|report| !report.stale);
+        let had_manual = self.observed_manual_level.is_some();
+        let has_manual = fresh.is_some_and(|report| report.manual);
+        let mut changed_character = false;
+        if let Some(level) = fresh.and_then(|report| report.character.as_ref()) {
+            changed_character = self
+                .editor_character
                 .as_ref()
-                .and_then(|report| report.character.as_ref())
-                .map(|level| level.character.clone())
-        };
-        let prior = name(&self.tracked);
-        let next = name(&report);
-        if prior != next {
-            label(self.name, next.as_deref().unwrap_or(""));
-            if prior.is_some() {
-                label(self.level, "");
+                .is_none_or(|known| !known.eq_ignore_ascii_case(&level.character));
+            if changed_character {
+                if !window_text(self.name)
+                    .trim()
+                    .eq_ignore_ascii_case(&level.character)
+                {
+                    label(self.level, "");
+                }
+                label(self.name, &level.character);
+                self.editor_character = Some(level.character.clone());
             }
+            let manual = has_manual.then_some(level.number);
+            if let Some(number) = manual
+                && (changed_character || manual != self.observed_manual_level)
+            {
+                label(self.level, &number.to_string());
+            }
+            self.observed_manual_level = manual;
         }
-        let had_manual = self.tracked.as_ref().is_some_and(|report| report.manual);
-        let has_manual = report.as_ref().is_some_and(|report| report.manual);
-        let clear_status =
-            !self.status.is_empty() && (prior != next || (had_manual && !has_manual));
+        let clear_status = !self.status.is_empty()
+            && (changed_character || (fresh.is_some() && had_manual && !has_manual));
         if clear_status {
             self.status.clear();
         }
         self.tracked = report;
         clear_status
+    }
+
+    pub(super) fn footer(&self) -> &str {
+        if !self.status.is_empty() {
+            &self.status
+        } else if self.tracked.as_ref().is_none_or(|report| report.stale) {
+            "Start tracking a campaign zone to apply a manual level."
+        } else {
+            "Use a manual level when the game log has yet to report the character’s current level."
+        }
     }
 
     pub(super) fn manual(&self) -> io::Result<Level> {
@@ -195,7 +223,10 @@ impl PaceControls {
             if SendMessageW(self.target, CB_GETCURSEL, 0, 0) != index as isize {
                 SendMessageW(self.target, CB_SETCURSEL, index, 0);
             }
-            EnableWindow(self.apply, i32::from(self.tracked.is_some()));
+            EnableWindow(
+                self.apply,
+                i32::from(self.tracked.as_ref().is_some_and(|report| !report.stale)),
+            );
             EnableWindow(
                 self.clear,
                 i32::from(self.tracked.as_ref().is_some_and(|report| report.manual)),
@@ -205,10 +236,14 @@ impl PaceControls {
             .tracked
             .as_ref()
             .map_or("Waiting for campaign tracking", |report| {
-                report
-                    .character
-                    .as_ref()
-                    .map_or("Character level pending", |level| level.character.as_str())
+                if report.stale {
+                    "Waiting for fresh log evidence"
+                } else {
+                    report
+                        .character
+                        .as_ref()
+                        .map_or("Character level pending", |level| level.character.as_str())
+                }
             });
         label(self.context, context);
         let text = self.tracked.as_ref().map_or_else(

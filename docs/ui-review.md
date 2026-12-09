@@ -1,5 +1,16 @@
 # Windows UI review
 
+## Build tools pass · based on `87bb688`
+
+| Surface | Verified improvement | Evidence still needed |
+| --- | --- | --- |
+| Build Guidance | Shows the active build and its skill group and passive entry counts. An unconnected draft blocks export until it is connected or cleared. A rejected replacement retains the linked build and provides a recovery step. | Open PoB2 build handoff and physical high-DPI keyboard walkthrough. |
+| Build Planner export and file picker | The export uses the linked build and the displayed character defaults. On Windows, canceling **Save copy** wrote no plan, a valid filename exported a plan, and a duplicate kept the first file. The linked build and fallback level survived restart. | Select the exported plan in the running game and confirm the passive tree displays it. |
+| Character Review | A typed character name stays a draft until confirmed. Source actions stay disabled for the draft. An unreadable XML leaves the last readable recommendations visible with a recovery action. | Match an open PoB2 character import, verify cancellation with PoB2 open, and switch live characters. |
+| Campaign Pace | Temporary tracking loss preserves a typed level for the same character. The footer explains when a fresh zone is needed. A confirmed character switch clears the previous draft. | Check a real zone change and level-up while the manual level is visible. |
+
+This pass used Windows controls, a standalone Windows release executable, and synthetic builds, logs and character names. The screenshots and native launch evidence are under `.build/ui-qa/build-tools-polish-20261209-reviewed/`. The full 9.0 gate remains open.
+
 ## Item-tool handoff pass · based on `ef4a359`
 
 | Surface | Verified improvement | Evidence still needed |

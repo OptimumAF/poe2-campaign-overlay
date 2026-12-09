@@ -1321,27 +1321,11 @@ impl Dialog {
             OPEN_POB,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
-        let character = control(
-            window,
-            w!("EDIT"),
-            "",
-            (222, 262, 385, 30),
-            BUILD_CHARACTER,
-            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-        )?;
-        let level = control(
-            window,
-            w!("EDIT"),
-            "",
-            (640, 262, 177, 30),
-            BUILD_LEVEL,
-            WS_TABSTOP | WS_BORDER | ES_NUMBER as u32,
-        )?;
         let connect = control(
             window,
             w!("BUTTON"),
             "Connect build",
-            (222, 363, 136, 36),
+            (414, 193, 169, 28),
             LINK_BUILD,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
@@ -1349,15 +1333,31 @@ impl Dialog {
             window,
             w!("BUTTON"),
             "Disconnect build",
-            (366, 363, 136, 36),
+            (593, 193, 149, 28),
             CLEAR_BUILD,
             WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let character = control(
+            window,
+            w!("EDIT"),
+            "",
+            (222, 332, 385, 30),
+            BUILD_CHARACTER,
+            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+        )?;
+        let level = control(
+            window,
+            w!("EDIT"),
+            "",
+            (640, 332, 177, 30),
+            BUILD_LEVEL,
+            WS_TABSTOP | WS_BORDER | ES_NUMBER as u32,
         )?;
         let export_control = control(
             window,
             w!("BUTTON"),
             "Add to Build Planner",
-            (510, 363, 175, 36),
+            (222, 374, 177, 34),
             EXPORT_PLANNER,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
@@ -1365,7 +1365,7 @@ impl Dialog {
             window,
             w!("BUTTON"),
             "Save copy…",
-            (693, 363, 124, 36),
+            (408, 374, 133, 34),
             SAVE_PLANNER_COPY,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
@@ -1381,6 +1381,13 @@ impl Dialog {
             SendMessageW(source, EM_SETLIMITTEXT, 8 * 1024 * 1024, 0);
             SendMessageW(character, EM_SETLIMITTEXT, 64, 0);
             SendMessageW(level, EM_SETLIMITTEXT, 3, 0);
+            SendMessageW(
+                character,
+                EM_SETCUEBANNER,
+                1,
+                w!("Selected checklist character") as LPARAM,
+            );
+            SendMessageW(level, EM_SETCUEBANNER, 1, w!("Use logged level") as LPARAM);
         }
         let build_path = progress_path
             .as_deref()
@@ -2611,7 +2618,9 @@ impl Dialog {
         let mut next = self.linked.clone();
         next.character = window_text(self.build_fields[3]).trim().to_owned();
         if !next.character.is_empty() {
-            Link::validate_character(&next.character)?;
+            Link::validate_character(&next.character).inspect_err(|_| {
+                unsafe { SetFocus(self.build_fields[3]) };
+            })?;
         }
         let fallback = window_text(self.build_fields[4]);
         next.fallback_level = if fallback.is_empty() {
@@ -2622,6 +2631,7 @@ impl Dialog {
                 .ok()
                 .filter(|level| (1..=100).contains(level))
                 .ok_or_else(|| {
+                    unsafe { SetFocus(self.build_fields[4]) };
                     io::Error::new(io::ErrorKind::InvalidInput, "Enter a level from 1 to 100.")
                 })?;
             Some(level)
@@ -2629,16 +2639,57 @@ impl Dialog {
         Ok(next)
     }
 
+    fn pending_build_source(&self) -> bool {
+        (unsafe { GetWindowTextLengthW(self.build_fields[0]) }) != 0
+    }
+
+    fn connect_build_title(&self) -> &'static str {
+        if self.linked.build.is_some() && !self.pending_build_source() {
+            "Save planner defaults"
+        } else {
+            "Connect build"
+        }
+    }
+
+    fn refresh_build_controls(&self) {
+        let connected = self.linked.build.is_some();
+        let pending = self.pending_build_source();
+        let connect = self.build_fields[5];
+        let title = self.connect_build_title();
+        if window_text(connect) != title {
+            label(connect, title);
+        }
+        unsafe {
+            EnableWindow(connect, i32::from(connected || pending));
+            EnableWindow(self.build_fields[6], i32::from(connected));
+            for handle in [self.export_control, self.build_fields[9]] {
+                EnableWindow(handle, i32::from(!self.preview && connected && !pending));
+            }
+            InvalidateRect(connect, null(), 0);
+        }
+    }
+
+    fn planner_export(&self) -> io::Result<(&Build, String)> {
+        if self.pending_build_source() {
+            return Err(io::Error::other(
+                "Connect the entered build or clear the source before exporting the linked build.",
+            ));
+        }
+        let build =
+            self.linked.build.as_ref().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Connect a build first.")
+            })?;
+        let details = self.build_with_character_details()?;
+        let title = details.planner_title(self.checklist.active_name(), &self.log_path)?;
+        Ok((build, title))
+    }
+
     fn export_build(&mut self, copy: bool) {
         if self.preview {
             return;
         }
         let result = (|| {
-            let link = self.build_with_character_details()?;
-            let build = link.build.as_ref().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "Connect a build first.")
-            })?;
-            let title = link.planner_title(self.checklist.active_name(), &self.log_path)?;
+            let (build, title) = self.planner_export()?;
             let filename = format!("{title}.build");
             let file = if copy {
                 let Some(path) = save_planner_file(self.window, &filename)? else {
@@ -2725,6 +2776,8 @@ impl Dialog {
         if ![LINK_BUILD, CLEAR_BUILD, OPEN_POB].contains(&id) {
             return None;
         }
+        let saving_defaults =
+            id == LINK_BUILD && self.linked.build.is_some() && !self.pending_build_source();
         let result = (|| {
             let mut next = if id == CLEAR_BUILD {
                 self.linked.clone()
@@ -2737,7 +2790,7 @@ impl Dialog {
                 let input = window_text(source);
                 if id == OPEN_POB {
                     next.build = Some(open_pob::selected_build()?);
-                } else if next.build.is_none() || !input.trim().is_empty() {
+                } else if !saving_defaults {
                     next.build = Some(Build::import(&input, build::pob_root().as_deref())?);
                 }
             }
@@ -2752,10 +2805,12 @@ impl Dialog {
         })();
         self.build_status = Some(match result {
             Ok(()) if id == CLEAR_BUILD => "Build disconnected.".into(),
-            Ok(()) if self.preferences.screen_guidance_beta => {
-                "Build connected. Open a supported game panel and select the info button on the HUD.".into()
+            Ok(()) if saving_defaults => "Planner defaults saved for the linked build.".into(),
+            Ok(()) => "Build connected. Review the planner details before exporting.".into(),
+            Err(error) if id == CLEAR_BUILD || saving_defaults => error.to_string(),
+            Err(error) if self.linked.build.is_some() => {
+                format!("Could not connect the new build. {error} The linked build was kept.")
             }
-            Ok(()) => "Build connected. Use Add to Build Planner to export it. Screen guidance is off.".into(),
             Err(error) => error.to_string(),
         });
         self.refresh(None);
@@ -3112,8 +3167,8 @@ impl Dialog {
         } else if self.page == Section::Build {
             for (text, x, top) in [
                 ("Build file or PoB2 export code", 222, 123),
-                ("In-game character name", 222, 230),
-                ("Level if absent in log", 640, 230),
+                ("In-game character name", 222, 308),
+                ("Level if absent in log", 640, 308),
             ] {
                 draw_text(
                     dc,
@@ -3125,15 +3180,29 @@ impl Dialog {
                     DT_SINGLELINE,
                 );
             }
-            let name = self
-                .linked
-                .build
-                .as_ref()
-                .map_or("No build connected", |build| build.name.as_str());
+            fill(dc, box_at(222, 234, 817, 292), FIELD);
+            let (name, details) = self.linked.build.as_ref().map_or_else(
+                || {
+                    (
+                        "No build connected".into(),
+                        "Choose a file, paste a PoB2 code, or use the open PoB2 build.".into(),
+                    )
+                },
+                |build| {
+                    (
+                        format!("Linked build · {}", build.name),
+                        format!(
+                            "Skill groups · {}    Passive entries · {}",
+                            build.skills.len(),
+                            build.planner["passives"].as_array().map_or(0, Vec::len)
+                        ),
+                    )
+                },
+            );
             draw_text(
                 dc,
-                box_at(222, 321, 817, 348),
-                name,
+                box_at(235, 242, 805, 264),
+                &name,
                 AMBER,
                 16,
                 Font::Label,
@@ -3141,8 +3210,17 @@ impl Dialog {
             );
             draw_text(
                 dc,
-                box_at(222, 411, 817, 445),
-                "Add the plan to PoE 2, or save a .build copy to a folder you choose.",
+                box_at(235, 266, 805, 289),
+                &details,
+                MUTED,
+                13,
+                Font::Body,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            draw_text(
+                dc,
+                box_at(222, 415, 817, 452),
+                "Leave the name blank to use the checklist character. The logged level takes priority.",
                 MUTED,
                 14,
                 Font::Body,
@@ -3538,7 +3616,7 @@ impl Dialog {
             USE_CHARACTER => ("Use character", false),
             RECORD_BENEFIT => ("Record choice", false),
             BROWSE_BUILD => ("Browse…", false),
-            LINK_BUILD => ("Connect build", false),
+            LINK_BUILD => (self.connect_build_title(), false),
             OPEN_POB => ("Use open PoB2 build", false),
             EXPORT_PLANNER => ("Add to Build Planner", false),
             SAVE_PLANNER_COPY => ("Save copy…", false),
@@ -3912,6 +3990,14 @@ impl Dialog {
             return Some(());
         }
         if self.page == Section::Build {
+            if notification == EN_CHANGE
+                && matches!(id, BUILD_SOURCE | BUILD_CHARACTER | BUILD_LEVEL)
+            {
+                self.build_status = None;
+                self.refresh_build_controls();
+                self.refresh_status(None);
+                return Some(());
+            }
             return None;
         }
         if self.page == Section::Choices {
@@ -4377,19 +4463,10 @@ impl Dialog {
             self.quest_open_build,
             self.page == Section::Choices && self.quest_key.is_none() && !gated,
         );
+        if self.page == Section::Build {
+            self.refresh_build_controls();
+        }
         unsafe {
-            EnableWindow(
-                GetDlgItem(self.window, i32::from(CLEAR_BUILD)),
-                i32::from(self.linked.build.is_some()),
-            );
-            EnableWindow(
-                self.export_control,
-                i32::from(!self.preview && self.linked.build.is_some()),
-            );
-            EnableWindow(
-                GetDlgItem(self.window, i32::from(SAVE_PLANNER_COPY)),
-                i32::from(!self.preview && self.linked.build.is_some()),
-            );
             SendMessageW(
                 self.beta_control,
                 BM_SETCHECK,
@@ -4513,10 +4590,8 @@ impl Dialog {
         } else if self.page == Section::Pace {
             if let Some(error) = error {
                 format!("Could not save campaign pace settings. {error}")
-            } else if self.pace.status.is_empty() {
-                "The signed gap is character level minus area level.".into()
             } else {
-                self.pace.status.clone()
+                self.pace.footer().into()
             }
         } else if self.page == Section::CraftProject {
             self.projects.footer()
@@ -4592,10 +4667,19 @@ impl Dialog {
             self.review.status().into()
         } else if self.page == Section::Build {
             self.build_status.clone().unwrap_or_else(|| {
-                self.linked.build.as_ref().map_or_else(
-                    || "Choose a .xml or .build file, or paste an export code.".into(),
-                    |build| format!("Linked build · {} · {}", build.name, self.linked.character),
-                )
+                if self.pending_build_source() {
+                    if self.linked.build.is_some() {
+                        "Connect the new build, or clear the source to export the linked build.".into()
+                    } else {
+                        "Choose Connect build to use this source.".into()
+                    }
+                } else if self.linked.build.is_some() && self.preview {
+                    "Planner export is available from the installed overlay’s Settings.".into()
+                } else if self.linked.build.is_some() {
+                    "Add to Build Planner or save a copy. Save planner defaults to reuse these character details.".into()
+                } else {
+                    "Connect a build to enable planner export. Screen guidance is optional.".into()
+                }
             })
         } else if self.page == Section::Choices {
             self.quest_footer()
@@ -5218,6 +5302,7 @@ mod tests {
             "craft-eligibility",
             "craft-project",
             "craft-project-restart",
+            "build-planner",
         ] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
@@ -5338,6 +5423,130 @@ mod tests {
         let prefs = path.with_file_name("overlay-settings.json");
         let window = TestWindow(open_window()?);
         match phase {
+            "build-planner" => {
+                let enable = |id| unsafe { IsWindowEnabled(window.item(id)) != 0 };
+                let source = window.item(BUILD_SOURCE);
+                let link = path.with_file_name("build-link.json");
+                let output = path.with_file_name("fixture-export.build");
+                let first =
+                    r#"{"name":"Fixture First Build","passives":[{"id":"fixture-passive-one"}]}"#;
+                let second =
+                    r#"{"name":"Fixture Second Build","passives":[{"id":"fixture-passive-two"}]}"#;
+                window.click(BUILD_NAV);
+                label(source, first);
+                label(window.item(BUILD_CHARACTER), "Planner_Example");
+                label(window.item(BUILD_LEVEL), "23");
+                assert!(enable(LINK_BUILD));
+                assert!(!enable(EXPORT_PLANNER));
+                window.click(LINK_BUILD);
+                assert!(enable(EXPORT_PLANNER) && enable(SAVE_PLANNER_COPY));
+                assert_eq!(
+                    window_text(window.item(LINK_BUILD)),
+                    "Save planner defaults"
+                );
+                assert!(window_text(source).is_empty());
+                label(source, "missing-fixture.build");
+                assert!(!enable(EXPORT_PLANNER) && !enable(SAVE_PLANNER_COPY));
+                window.click(LINK_BUILD);
+                assert!(!enable(EXPORT_PLANNER) && !enable(SAVE_PLANNER_COPY));
+                assert_eq!(
+                    Link::load(Some(&link))?.build.unwrap().name,
+                    "Fixture First Build"
+                );
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let dialog = slot.as_ref().unwrap();
+                    assert!(window_text(dialog.status).contains("linked build was kept"));
+                    assert!(dialog.planner_export().is_err());
+                });
+                label(source, "");
+                assert!(enable(EXPORT_PLANNER));
+                label(source, second);
+                assert!(!enable(EXPORT_PLANNER));
+                window.click(LINK_BUILD);
+                assert_eq!(
+                    Link::load(Some(&link))?.build.unwrap().name,
+                    "Fixture Second Build"
+                );
+                assert!(enable(EXPORT_PLANNER));
+                label(window.item(BUILD_LEVEL), "0");
+                DIALOG.with(|slot| {
+                    assert!(slot.borrow().as_ref().unwrap().planner_export().is_err());
+                });
+                label(window.item(BUILD_LEVEL), "24");
+                window.click(LINK_BUILD);
+                assert_eq!(Link::load(Some(&link))?.fallback_level, Some(24));
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let (build, title) = slot.as_ref().unwrap().planner_export()?;
+                    assert!(title.starts_with("Planner_Example - Lv 24 - "));
+                    build.export_to(&output, &title)?;
+                    let before = fs::read(&output)?;
+                    let error = build.export_to(&output, "Should not replace").unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+                    assert_eq!(fs::read(&output)?, before);
+                    let imported = Build::import(&output.to_string_lossy(), None)?;
+                    assert_eq!(imported.name, title);
+                    assert_eq!(imported.planner["passives"][0]["id"], "fixture-passive-two");
+                    Ok::<(), io::Error>(())
+                })?;
+                fs::remove_file(output)?;
+
+                use crate::campaign_pace::{Level, Report};
+                use pace_controls::{
+                    APPLY, CHARACTER as PACE_CHARACTER, CLEAR, LEVEL as PACE_LEVEL,
+                };
+                window.click(SETTINGS_NAV);
+                window.click(pace_controls::OPEN);
+                let sync = |report| {
+                    DIALOG.with(|slot| {
+                        let mut slot = slot.borrow_mut();
+                        let dialog = slot.as_mut().unwrap();
+                        dialog.pace.sync(Some(report));
+                        dialog.refresh(None);
+                    });
+                };
+                let fresh = Report {
+                    character: Some(Level {
+                        character: "Planner_Example".into(),
+                        number: 24,
+                    }),
+                    area: Some(28),
+                    ..Report::default()
+                };
+                sync(fresh.clone());
+                label(window.item(PACE_LEVEL), "0");
+                assert!(DIALOG.with(|slot| slot.borrow().as_ref().unwrap().pace.manual().is_err()));
+                label(window.item(PACE_LEVEL), "26");
+                sync(Report {
+                    stale: true,
+                    ..Report::default()
+                });
+                assert_eq!(window_text(window.item(PACE_LEVEL)), "26");
+                assert!(!enable(APPLY));
+                sync(fresh.clone());
+                assert_eq!(window_text(window.item(PACE_LEVEL)), "26");
+                assert!(enable(APPLY));
+                sync(Report {
+                    character: Some(Level {
+                        character: "Other_Example".into(),
+                        number: 21,
+                    }),
+                    ..fresh.clone()
+                });
+                assert_eq!(window_text(window.item(PACE_CHARACTER)), "Other_Example");
+                assert!(window_text(window.item(PACE_LEVEL)).is_empty());
+                sync(Report {
+                    character: Some(Level {
+                        character: "Other_Example".into(),
+                        number: 25,
+                    }),
+                    manual: true,
+                    ..fresh
+                });
+                assert_eq!(window_text(window.item(PACE_LEVEL)), "25");
+                assert!(enable(CLEAR));
+            }
             "craft-project" | "craft-project-restart" => {
                 use crate::craft_project::tests::{AFTER, BASE, RECIPE, manual};
 
@@ -6646,7 +6855,17 @@ mod tests {
                     0
                 );
                 label(reopened.item(review::NAME), "Test_Ranger");
+                assert_eq!(unsafe { IsWindowEnabled(reopened.item(review::BROWSE)) }, 0);
+                assert_eq!(
+                    unsafe { IsWindowEnabled(reopened.item(review::CONNECT)) },
+                    0
+                );
                 reopened.click(review::USE_NAME);
+                assert_ne!(unsafe { IsWindowEnabled(reopened.item(review::BROWSE)) }, 0);
+                assert_ne!(
+                    unsafe { IsWindowEnabled(reopened.item(review::CONNECT)) },
+                    0
+                );
                 DIALOG.with(|slot| {
                     slot.borrow_mut()
                         .as_mut()
@@ -6654,6 +6873,27 @@ mod tests {
                         .review
                         .link(ranger.clone())
                 })?;
+                label(reopened.item(review::NAME), "Test_Monk");
+                assert_eq!(unsafe { IsWindowEnabled(reopened.item(review::BROWSE)) }, 0);
+                assert_eq!(
+                    unsafe { IsWindowEnabled(reopened.item(review::REFRESH)) },
+                    0
+                );
+                assert!(
+                    window_text(reopened.item(review::AREA_LABEL))
+                        .contains("Reviewing Test_Ranger")
+                );
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    assert!(window_text(dialog.status).contains("Choose Use character"));
+                    assert!(dialog.review.link(monk.clone()).is_err());
+                });
+                label(reopened.item(review::NAME), "Test_Ranger");
+                assert_ne!(
+                    unsafe { IsWindowEnabled(reopened.item(review::REFRESH)) },
+                    0
+                );
                 let active = |name: &str, level| TrackingStatus {
                     state: Status::Attached,
                     log: None,
@@ -7102,6 +7342,29 @@ mod tests {
                                         bounds.right - bounds.left >= measured.cx + checkbox_space
                                             && bounds.bottom - bounds.top >= measured.cy,
                                         "Lock HUD text clipped at {dpi} DPI"
+                                    );
+                                }
+                                if section == Section::Build {
+                                    for (from, to) in [
+                                        (BUILD_SOURCE, BROWSE_BUILD),
+                                        (BROWSE_BUILD, OPEN_POB),
+                                        (BUILD_CHARACTER, BUILD_LEVEL),
+                                    ] {
+                                        assert_eq!(
+                                            GetNextDlgTabItem(window.0, window.item(from), 0),
+                                            window.item(to),
+                                            "unexpected Build Guidance tab order at {dpi} DPI"
+                                        );
+                                    }
+                                    let mut connect = RECT::default();
+                                    let mut details = RECT::default();
+                                    let mut export = RECT::default();
+                                    GetWindowRect(window.item(LINK_BUILD), &mut connect);
+                                    GetWindowRect(window.item(BUILD_CHARACTER), &mut details);
+                                    GetWindowRect(window.item(EXPORT_PLANNER), &mut export);
+                                    assert!(
+                                        connect.bottom < details.top && details.bottom < export.top,
+                                        "Build Guidance source and planner controls overlap at {dpi} DPI"
                                     );
                                 }
                                 if section == Section::Waystone {

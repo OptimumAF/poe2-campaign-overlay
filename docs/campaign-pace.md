@@ -2,7 +2,7 @@
 
 Open **Settings → Overlay & Tracking → Campaign Pace**. **Show the level comparison on the HUD** adds one text line in both HUD modes. It works with Spoiler light. For example, **Char 29 (log) · Area 35 · −6 under** means your character is six levels below the area. The raw gap is character level minus area level. The target, XP estimate, and HUD line can each be turned off.
 
-Character and area observations come from the current client log. Use **Use manual level** if the log has no level for your current character or if you need to correct it. The HUD marks that input as **manual**. The value lasts until you clear it, the next level-up arrives, or the login or watched log changes. If the evidence is missing or stale, the comparison shows that state. Towns still show observed levels.
+Character and area observations come from the current client log. Use **Use manual level** if the log has no level for your current character or if you need to correct it. The HUD marks that input as **manual**. The value lasts until you clear it, the next level-up arrives, or the login or watched log changes. If the evidence is missing or stale, the comparison shows that state and pauses **Use manual level**. An unapplied value stays in the form through a tracking gap and is cleared when tracking reports a different character. Towns still show observed levels.
 
 ## Personal target
 

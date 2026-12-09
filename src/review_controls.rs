@@ -9,7 +9,7 @@ use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 
 pub(super) const NAME: u16 = 320;
 pub(super) const USE_NAME: u16 = 321;
-const BROWSE: u16 = 322;
+pub(super) const BROWSE: u16 = 322;
 pub(super) const CONNECT: u16 = 323;
 pub(super) const REFRESH: u16 = 324;
 const OVERVIEW: u16 = 325;
@@ -164,10 +164,52 @@ impl ReviewControls {
     }
 
     pub(super) fn status(&self) -> &str {
-        if self.notice.is_empty() {
-            "Re-import your character in PoB2 and save the XML to update gear and skills."
-        } else {
+        if !self.notice.is_empty() {
             &self.notice
+        } else if self.name_pending() {
+            "Choose Use character to switch this review before linking or refreshing a save."
+        } else if self.connecting {
+            "Looking for the open PoB2 import for this character."
+        } else if self.name().is_empty() {
+            "Choose a character to start a review."
+        } else if self.watch.error.is_some() {
+            "The XML could not be read. Save it again and select Refresh now, or choose another XML."
+        } else if self.watch.snapshot().is_none() {
+            "Use Connect to PoB2 for an imported character or Browse for XML to choose a saved build."
+        } else {
+            "Recommendations use the last readable XML. Import and save again in PoB2 to update gear and skills."
+        }
+    }
+
+    fn name(&self) -> &str {
+        self.live
+            .as_deref()
+            .unwrap_or(&self.settings.offline_character)
+    }
+
+    fn name_pending(&self) -> bool {
+        self.live.is_none()
+            && !window_text(self.field(NAME))
+                .trim()
+                .eq_ignore_ascii_case(self.name())
+    }
+
+    fn update_source_controls(&self) {
+        let active = !self.name().is_empty() && !self.name_pending();
+        let linked = self.settings.source(self.name()).is_some();
+        let connection = self.field(CONNECT);
+        let title = if self.connecting {
+            "Cancel connection"
+        } else {
+            "Connect to PoB2"
+        };
+        set_text(connection, title);
+        unsafe {
+            EnableWindow(connection, i32::from(active || self.connecting));
+            EnableWindow(self.field(BROWSE), i32::from(active));
+            EnableWindow(self.field(REFRESH), i32::from(active && linked));
+            EnableWindow(self.field(DISCONNECT), i32::from(active && linked));
+            InvalidateRect(connection, null(), 0);
         }
     }
 
@@ -175,6 +217,7 @@ impl ReviewControls {
         Some(match id {
             USE_NAME => ("Use character", false),
             BROWSE => ("Browse for XML…", false),
+            CONNECT if self.connecting => ("Cancel connection", false),
             CONNECT => ("Connect to PoB2", false),
             DISCONNECT => ("Disconnect", false),
             REFRESH => ("Refresh now", false),
@@ -186,11 +229,25 @@ impl ReviewControls {
     }
 
     pub(super) fn command(&mut self, id: u16, notification: u32) -> Option<()> {
+        if (id, notification) == (NAME, EN_CHANGE) {
+            self.notice.clear();
+            self.update_source_controls();
+            return Some(());
+        }
         if notification != BN_CLICKED || self.button(id).is_none() {
             return None;
         }
         if id == CONNECT {
-            self.notice = self.connect().unwrap_or_else(|error| error.to_string());
+            self.notice = if self.connecting {
+                self.connecting = false;
+                "Stopped looking for the open PoB2 save.".into()
+            } else {
+                self.connect().unwrap_or_else(|error| error.to_string())
+            };
+            self.update_source_controls();
+            return Some(());
+        }
+        if matches!(id, BROWSE | REFRESH | DISCONNECT) && self.name_pending() {
             return Some(());
         }
         let result = match id {
@@ -265,7 +322,7 @@ impl ReviewControls {
         }
         if self.next_read.is_none_or(|next| now >= next) {
             self.next_read = Some(now + REFRESH_INTERVAL);
-            if self.connecting && self.try_connect().is_ok() {
+            if self.connecting && !self.name_pending() && self.try_connect().is_ok() {
                 self.notice = "Connected to the verified PoB2 save for this character.".into();
             }
             if self.watch.poll(false) {
@@ -299,9 +356,7 @@ impl ReviewControls {
             |file| format!("PoB2 save · {}", file.to_string_lossy()),
         );
         set_text(self.source_heading, &heading);
-        for id in [REFRESH, DISCONNECT] {
-            unsafe { EnableWindow(self.field(id), i32::from(path.is_some())) };
-        }
+        self.update_source_controls();
         self.set(
             SOURCE,
             &path.map_or_else(
@@ -336,15 +391,17 @@ impl ReviewControls {
     }
 
     fn connect(&mut self) -> io::Result<String> {
-        if self.live.is_none() {
-            self.change_name()?;
+        if self.name().is_empty() || self.name_pending() {
+            return Err(io::Error::other(
+                "Choose Use character before connecting a save.",
+            ));
         }
         if self.try_connect().is_ok() {
             return Ok("Connected to the verified PoB2 save for this character.".into());
         }
         open_pob::show_pob()?;
         self.connecting = true;
-        Ok("Import this character into a separate PoB2 build and save it. Character Review connects when that save is open.".into())
+        Ok("Looking for the open PoB2 import for this character. Import it, save the XML, and leave it open.".into())
     }
 
     fn try_connect(&mut self) -> io::Result<()> {
@@ -353,16 +410,10 @@ impl ReviewControls {
     }
 
     fn link_file(&mut self, path: PathBuf, require_import: bool) -> io::Result<()> {
-        let name = self.live.clone().unwrap_or_else(|| {
-            if require_import {
-                self.settings.offline_character.clone()
-            } else {
-                window_text(self.field(NAME)).trim().to_owned()
-            }
-        });
-        if !character_name(&name) {
+        let name = self.name().to_owned();
+        if !character_name(&name) || self.name_pending() {
             return Err(io::Error::other(
-                "Enter the character this PoB save represents first.",
+                "Choose Use character before linking an XML save.",
             ));
         }
         let mut watch = WatchedSave::default();
