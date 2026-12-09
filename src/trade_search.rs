@@ -121,6 +121,13 @@ impl Fact {
     pub fn values(&self) -> Vec<Option<f64>> {
         self.signature().1
     }
+
+    /// The stat line without advanced-copy tier annotations, so `10(8-12)` reads `10`.
+    /// Source tags such as `(augmented)` stay. The full line, tier ranges included,
+    /// remains in the stored fact, the Wanted stats row, Copy brief and the reports.
+    pub fn without_tier_ranges(&self) -> String {
+        ADVANCED_RANGE.replace_all(&self.text, "$1").into_owned()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -252,16 +259,48 @@ impl Criterion {
         format!("{}{}", self.fact.display(), self.bounds())
     }
 
-    fn bounds(&self) -> String {
-        if self.ranges.iter().all(|range| *range == Range::default()) {
-            return String::new();
+    /// Sets the requirement and, for one roll, its bounds. `Brief::update_stat`
+    /// records undo around this; the trade editor also uses it to preview a row.
+    pub fn apply(&mut self, required: bool, roll: Option<(usize, Range)>) {
+        self.required = required;
+        if let Some((axis, range)) = roll
+            && let Some(old) = self.ranges.get_mut(axis)
+        {
+            *old = range;
         }
-        let ranges = self
-            .ranges
-            .iter()
-            .map(|range| range.describe())
-            .collect::<Vec<_>>();
-        format!(" [bounds: {}]", ranges.join(" / "))
+    }
+
+    /// The Wanted stats row. Requirement and bounds come first, so a narrow list
+    /// clips the end of a long stat line instead of the thresholds the player set.
+    pub fn list_label(&self) -> String {
+        let requirement = if self.required {
+            "Required"
+        } else {
+            "Optional"
+        };
+        match self.bound_summary() {
+            Some(bounds) => format!("{requirement} {bounds} · {}", self.fact.display()),
+            None => format!("{requirement} · {}", self.fact.display()),
+        }
+    }
+
+    /// One entry per roll in order, such as `≥ 13 / any`, or `None` when unbounded.
+    fn bound_summary(&self) -> Option<String> {
+        if self.ranges.iter().all(|range| *range == Range::default()) {
+            return None;
+        }
+        Some(
+            self.ranges
+                .iter()
+                .map(|range| range.describe())
+                .collect::<Vec<_>>()
+                .join(" / "),
+        )
+    }
+
+    fn bounds(&self) -> String {
+        self.bound_summary()
+            .map_or_else(String::new, |ranges| format!(" [bounds: {ranges}]"))
     }
 
     fn evaluate(&self, item: &ItemFacts) -> (bool, String) {
@@ -422,12 +461,7 @@ impl Brief {
             required: stat.required,
             ranges: stat.ranges.clone(),
         };
-        stat.required = required;
-        if let Some((axis, range)) = roll
-            && let Some(old) = stat.ranges.get_mut(axis)
-        {
-            *old = range;
-        }
+        stat.apply(required, roll);
         if stat.required != before.required || stat.ranges != before.ranges {
             if self.undo.len() >= MAX_UNDO {
                 self.undo.remove(0);
@@ -846,6 +880,55 @@ pub(crate) mod tests {
         ));
         assert!(!brief.stats[5].evaluate(&candidate).0);
         assert!(brief.stats[3].evaluate(&candidate).0);
+    }
+
+    #[test]
+    fn wanted_stat_rows_lead_with_requirement_and_every_drafted_bound() {
+        let mut brief = brief();
+        // Unbounded rows keep their original reading.
+        let unbounded = brief.stats[5].list_label();
+        assert_eq!(
+            unbounded,
+            format!("Required · {}", brief.stats[5].fact.display())
+        );
+        assert!(unbounded.contains("Lightning Damage"));
+        brief.update_stat(5, true, Some((0, Range::parse("13", "").unwrap())));
+        brief.update_stat(5, true, Some((1, Range::parse("", "27").unwrap())));
+        brief.update_stat(6, false, Some((0, Range::parse("10", "15").unwrap())));
+        // Bounds precede the stat text, so a narrow list clips the stat name, not them.
+        let lightning = brief.stats[5].list_label();
+        assert!(
+            lightning.starts_with("Required ≥ 13 / ≤ 27 · Explicit · Adds"),
+            "{lightning}"
+        );
+        let dexterity = brief.stats[6].list_label();
+        assert!(
+            dexterity.starts_with("Optional 10–15 · Explicit · ")
+                && dexterity.ends_with("Dexterity"),
+            "{dexterity}"
+        );
+        // The detailed form used for Copy brief and reports is unchanged.
+        assert!(brief.stats[6].details().ends_with(" [bounds: 10–15]"));
+        // Selected stat drops only advanced-copy tier ranges; values and tags stay.
+        let fact = &brief.stats[5].fact;
+        assert_eq!(fact.text, "Adds 10(8-12) to 21(18-22) Lightning Damage");
+        assert_eq!(fact.without_tier_ranges(), "Adds 10 to 21 Lightning Damage");
+        assert_eq!(fact.values(), [Some(10.0), Some(21.0)]);
+        assert!(brief.stats[5].details().contains("10(8-12) to 21(18-22)"));
+        assert_eq!(
+            brief.stats[0].fact.without_tier_ranges(),
+            brief.stats[0].fact.text,
+            "lines without tier ranges, including source tags, are unchanged"
+        );
+        assert_eq!(
+            brief.stats[6].fact.without_tier_ranges(),
+            "+12 to Dexterity"
+        );
+        // Undo restores the unbounded row.
+        brief.undo();
+        brief.undo();
+        brief.undo();
+        assert_eq!(brief.stats[5].list_label(), unbounded);
     }
 
     #[test]

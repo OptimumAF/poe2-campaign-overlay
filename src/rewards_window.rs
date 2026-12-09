@@ -226,6 +226,22 @@ const RULE: u32 = rgb(49, 54, 63);
 const COMPACT_HUD: u16 = 217;
 const RESET_HUD_POSITION: u16 = 218;
 const LOWER_HUD_POSITION: u16 = 242;
+const TOP_LEFT_HUD_POSITION: u16 = 243;
+
+/// Settings placement buttons: the anchor and offset each one saves. Reset and Lower keep
+/// the historical top-center anchor; Top-left measures later drags from the left corner.
+fn hud_placement(id: u16) -> Option<(crate::preferences::HudAnchor, (i32, i32))> {
+    use crate::preferences::HudAnchor;
+    match id {
+        RESET_HUD_POSITION => Some((HudAnchor::TopCenter, (0, 0))),
+        LOWER_HUD_POSITION => Some((
+            HudAnchor::TopCenter,
+            (0, crate::windows::HUD_HEADER_CLEARANCE),
+        )),
+        TOP_LEFT_HUD_POSITION => Some((HudAnchor::TopLeft, (0, 0))),
+        _ => None,
+    }
+}
 const SETTINGS_CANVAS: (i32, i32) = (850, 650);
 const ROUTE_NAV: u16 = 741;
 const ASCENDANCY_NAV: u16 = 746;
@@ -363,7 +379,7 @@ struct Dialog {
     reward_fields: [HWND; 3],
     reward_choice_fields: [HWND; 3],
     reward_choice_context: RefCell<Option<(usize, Option<String>)>>,
-    settings_fields: [HWND; 7],
+    settings_fields: [HWND; 8],
     tracking_fields: [HWND; 7],
     reward_history: Option<HistoryStatus>,
     build_fields: [HWND; 10],
@@ -1535,6 +1551,15 @@ impl Dialog {
             RESET_HUD_POSITION,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
+        // Created between Reset and Lower so Tab follows the row from left to right.
+        let top_left_position = control(
+            window,
+            w!("BUTTON"),
+            "Top-left HUD position",
+            (430, 368, 199, 30),
+            TOP_LEFT_HUD_POSITION,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         let lower_position = control(
             window,
             w!("BUTTON"),
@@ -1622,6 +1647,7 @@ impl Dialog {
                 compact,
                 reset_position,
                 lower_position,
+                top_left_position,
             ],
             tracking_fields: [
                 tracking_state,
@@ -2853,13 +2879,11 @@ impl Dialog {
             }
             (PIN, BN_CLICKED) => |next| next.pin = !next.pin,
             (COMPACT_HUD, BN_CLICKED) => |next| next.compact = !next.compact,
-            (RESET_HUD_POSITION | LOWER_HUD_POSITION, BN_CLICKED) if self.preview => {
-                let offset = if id == LOWER_HUD_POSITION {
-                    crate::windows::HUD_HEADER_CLEARANCE
-                } else {
-                    0
-                };
-                let message = if crate::windows::place_preview(offset) {
+            (RESET_HUD_POSITION | LOWER_HUD_POSITION | TOP_LEFT_HUD_POSITION, BN_CLICKED)
+                if self.preview =>
+            {
+                let (anchor, offset) = hud_placement(id)?;
+                let message = if crate::windows::place_preview(anchor, offset.1) {
                     "Preview position updated on its monitor."
                 } else {
                     "Open Preview overlay to see the position change."
@@ -2867,9 +2891,13 @@ impl Dialog {
                 label(self.status, message);
                 return Some(());
             }
-            (RESET_HUD_POSITION, BN_CLICKED) => |next| next.position_offset = (0, 0),
-            (LOWER_HUD_POSITION, BN_CLICKED) => {
-                |next| next.position_offset = (0, crate::windows::HUD_HEADER_CLEARANCE)
+            (RESET_HUD_POSITION | LOWER_HUD_POSITION | TOP_LEFT_HUD_POSITION, BN_CLICKED) => {
+                let (anchor, offset) = hud_placement(id)?;
+                self.apply_appearance(|next| {
+                    next.position_anchor = anchor;
+                    next.position_offset = offset;
+                });
+                return Some(());
             }
             _ => return None,
         };
@@ -3474,8 +3502,8 @@ impl Dialog {
             );
             draw_text(
                 dc,
-                box_at(222, 373, 626, 393),
-                "Lower the HUD if it covers a game heading.",
+                box_at(222, 373, 422, 393),
+                "Covering game UI? Move it:",
                 MUTED,
                 14,
                 Font::Body,
@@ -3666,6 +3694,7 @@ impl Dialog {
             ),
             RESET_HUD_POSITION => ("Reset HUD position", false),
             LOWER_HUD_POSITION => ("Lower HUD position", false),
+            TOP_LEFT_HUD_POSITION => ("Top-left HUD position", false),
             id => match self
                 .review
                 .button(id)
@@ -3725,6 +3754,7 @@ impl Dialog {
             TRACKING_RESUME,
             RESET_HUD_POSITION,
             LOWER_HUD_POSITION,
+            TOP_LEFT_HUD_POSITION,
         ]
         .contains(&(item.CtlID as u16))
             || currency_controls::button_title(item.CtlID as u16).is_some()
@@ -5289,6 +5319,7 @@ fn wide(value: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::UI::Controls::EM_GETLINECOUNT;
 
     #[test]
     fn settings_windows_distinguish_same_profile_in_separate_installs() {
@@ -5806,15 +5837,34 @@ mod tests {
                 window.click(SETTINGS_NAV);
                 window.click(PIN);
                 window.click(COMPACT_HUD);
+                use crate::preferences::HudAnchor;
                 Preferences::update(Some(&prefs), |settings| settings.position_offset = (91, 17))?;
+                window.click(TOP_LEFT_HUD_POSITION);
+                let placed = Preferences::load(Some(&prefs))?;
+                assert_eq!(placed.position_anchor, HudAnchor::TopLeft);
+                assert_eq!(placed.position_offset, (0, 0));
+                assert!(!placed.pin, "placement keeps the other appearance choices");
+                assert!(placed.compact);
+                // A later drag is saved relative to the top-left anchor and survives reload.
+                Preferences::update(Some(&prefs), |settings| settings.position_offset = (12, 40))?;
+                let dragged = Preferences::load(Some(&prefs))?;
+                assert_eq!(dragged.position_anchor, HudAnchor::TopLeft);
+                assert_eq!(dragged.position_offset, (12, 40));
                 window.click(LOWER_HUD_POSITION);
+                let lowered = Preferences::load(Some(&prefs))?;
+                assert_eq!(lowered.position_anchor, HudAnchor::TopCenter);
                 assert_eq!(
-                    Preferences::load(Some(&prefs))?.position_offset,
+                    lowered.position_offset,
                     (0, crate::windows::HUD_HEADER_CLEARANCE)
                 );
+                window.click(TOP_LEFT_HUD_POSITION);
                 window.click(RESET_HUD_POSITION);
                 assert!(!Preferences::load(Some(&prefs))?.pin);
                 assert_eq!(Preferences::load(Some(&prefs))?.position_offset, (0, 0));
+                assert_eq!(
+                    Preferences::load(Some(&prefs))?.position_anchor,
+                    HudAnchor::TopCenter
+                );
                 unsafe {
                     let dropdown = window.item(BACKDROP);
                     SendMessageW(dropdown, CB_SETCURSEL, 1, 0);
@@ -6781,7 +6831,16 @@ mod tests {
                         stats as LPARAM,
                     );
                 };
+                let row = |index| trade::list_text(stats, index).unwrap_or_default();
+                // The Wanted stats row leads with requirement and bounds, so a narrow list
+                // clips the long stat text rather than the thresholds.
+                assert!(row(0).contains(" · Item property · "), "{}", row(0));
+                assert!(!row(0).contains('≥'));
                 label(window.item(trade::MIN), "invalid roll");
+                assert!(
+                    !row(0).contains('≥'),
+                    "an invalid bound leaves the last valid row"
+                );
                 select_stat(6);
                 assert_eq!(unsafe { SendMessageW(stats, LB_GETCURSEL, 0, 0) }, 0);
                 assert_eq!(window_text(window.item(trade::MIN)), "invalid roll");
@@ -6793,8 +6852,28 @@ mod tests {
                     assert!(window_text(dialog.status).contains("Selected stat"));
                 });
                 label(window.item(trade::MIN), "24");
+                // Typing a valid bound shows it in the selected row at once, before any
+                // Apply, and keeps the selection and the typed text.
+                assert!(
+                    row(0).contains(" ≥ 24 / any · Item property · "),
+                    "{}",
+                    row(0)
+                );
+                assert_eq!(unsafe { SendMessageW(stats, LB_GETCURSEL, 0, 0) }, 0);
+                assert_eq!(window_text(window.item(trade::MIN)), "24");
+                assert!(
+                    trade_search::Book::load(Some(&trade_path))?.briefs[0].stats[0]
+                        .ranges
+                        .iter()
+                        .all(|range| *range == trade_search::Range::default()),
+                    "the row preview does not save the brief"
+                );
                 select_stat(6);
                 assert_eq!(unsafe { SendMessageW(stats, LB_GETCURSEL, 0, 0) }, 6);
+                assert!(
+                    row(0).contains(" ≥ 24 / any · "),
+                    "the staged bound stays listed"
+                );
                 select_stat(0);
                 assert_eq!(window_text(window.item(trade::MIN)), "24");
                 let roll = window.item(trade::ROLL);
@@ -6809,7 +6888,14 @@ mod tests {
                 };
                 select_roll(1);
                 label(window.item(trade::MIN), "60");
+                // Both drafted rolls are readable in one row without switching rolls.
+                assert!(
+                    row(0).contains(" ≥ 24 / ≥ 60 · Item property · "),
+                    "{}",
+                    row(0)
+                );
                 select_roll(0);
+                assert!(row(0).contains(" ≥ 24 / ≥ 60 · "), "{}", row(0));
                 assert_eq!(window_text(window.item(trade::MIN)), "24");
                 select_roll(1);
                 assert_eq!(window_text(window.item(trade::MIN)), "60");
@@ -6827,10 +6913,11 @@ mod tests {
                     assert!(!directions.contains("unfinished"));
                 });
                 window.click(trade::SAVE);
-                assert_eq!(
-                    trade_search::Book::load(Some(&trade_path))?.briefs[0].url,
-                    url
-                );
+                let saved = trade_search::Book::load(Some(&trade_path))?;
+                assert_eq!(saved.briefs[0].url, url);
+                // The unfinished URL blocks this save, and the drafted bounds stay listed.
+                assert_eq!(saved.briefs[0].stats[0].ranges[0].min, None);
+                assert!(row(0).contains(" ≥ 24 / ≥ 60 · "), "{}", row(0));
                 window.click(trade::LISTING_VIEW);
                 let comparisons = window.item(trade::REPORT);
                 assert!(window_text(comparisons).contains("Budget needs attention"));
@@ -6902,6 +6989,57 @@ mod tests {
                 reopened.click(trade::OPEN);
                 assert_eq!(window_text(reopened.item(trade::RETIRE)), "Restore brief");
                 assert_eq!(window_text(reopened.item(trade::URL)), url);
+                // The saved bounds are readable in the reopened Wanted stats row.
+                let reopened_row =
+                    trade::list_text(reopened.item(trade::STATS), 0).unwrap_or_default();
+                assert!(
+                    reopened_row.contains(" ≥ 24 / ≥ 60 · Item property · "),
+                    "{reopened_row}"
+                );
+                // Selected stat names the whole stat on its one visible line; the row
+                // beside it carries requirement, bounds and source.
+                let reopened_stats = reopened.item(trade::STATS);
+                let stat_text = reopened.item(trade::STAT_TEXT);
+                unsafe {
+                    SendMessageW(reopened_stats, LB_SETCURSEL, 5, 0);
+                    SendMessageW(
+                        reopened.0,
+                        WM_COMMAND,
+                        usize::from(trade::STATS) | ((LBN_SELCHANGE as usize) << 16),
+                        reopened_stats as LPARAM,
+                    );
+                }
+                assert_eq!(
+                    unsafe { SendMessageW(reopened_stats, LB_GETCURSEL, 0, 0) },
+                    5
+                );
+                let selected_stat = window_text(stat_text);
+                // The fixture's advanced copy reads "Adds 10(8-12) to 21(18-22) Lightning
+                // Damage". The field shows the whole identity without the tier ranges.
+                assert_eq!(selected_stat, "Adds 10 to 21 Lightning Damage");
+                assert_eq!(
+                    unsafe { SendMessageW(stat_text, EM_GETLINECOUNT, 0, 0) },
+                    1,
+                    "Selected stat wraps “{selected_stat}” at this DPI"
+                );
+                assert!(
+                    trade::list_text(reopened_stats, 5)
+                        .unwrap_or_default()
+                        .starts_with("Required · Explicit · "),
+                    "the row keeps the source the field no longer repeats"
+                );
+                // The rolled values stay in the Roll list, and the tier ranges stay in the
+                // copied brief.
+                let reopened_roll = reopened.item(trade::ROLL);
+                assert_eq!(unsafe { SendMessageW(reopened_roll, CB_GETCOUNT, 0, 0) }, 2);
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let (directions, _) = slot.as_ref().unwrap().trade.manual_directions().unwrap();
+                    assert!(
+                        directions.contains("Adds 10(8-12) to 21(18-22) Lightning Damage"),
+                        "{directions}"
+                    );
+                });
                 assert!(!visible(reopened.item(trade::OPEN_TRADE)));
                 reopened.click(trade::RETIRE);
                 assert_eq!(window_text(reopened.item(trade::RETIRE)), "Retire brief");
@@ -7396,8 +7534,19 @@ mod tests {
                                     let mut tracking = RECT::default();
                                     GetWindowRect(lower, &mut lower_bounds);
                                     GetWindowRect(window.item(TRACKING_LOG), &mut tracking);
-                                    assert_eq!(GetNextDlgTabItem(window.0, window.item(RESET_HUD_POSITION), 0), lower);
+                                    let top_left = window.item(TOP_LEFT_HUD_POSITION);
+                                    let mut top_left_bounds = RECT::default();
+                                    GetWindowRect(top_left, &mut top_left_bounds);
+                                    // Reading order: Reset, then the placement row from left to right.
+                                    assert_eq!(GetNextDlgTabItem(window.0, window.item(RESET_HUD_POSITION), 0), top_left);
+                                    assert_eq!(GetNextDlgTabItem(window.0, top_left, 0), lower);
                                     assert!(reset.bottom <= lower_bounds.top && lower_bounds.bottom <= tracking.top);
+                                    assert!(
+                                        reset.bottom <= top_left_bounds.top
+                                            && top_left_bounds.right <= lower_bounds.left
+                                            && top_left_bounds.bottom <= tracking.top,
+                                        "Top-left HUD position overlaps its neighbours at {dpi} DPI"
+                                    );
                                     assert!(
                                         visibility.right <= reset.left,
                                         "Reset HUD position overlaps the focus checkbox at {dpi} DPI"

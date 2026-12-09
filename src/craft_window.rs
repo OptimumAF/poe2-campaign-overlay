@@ -71,7 +71,88 @@ thread_local! {
 enum Notice {
     Checking,
     Failed(&'static str),
-    Result(ResultText, bool),
+    Result(ResultText, Roll),
+}
+
+/// Whether the shown result still describes the item and can arm one Roll.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Roll {
+    /// A fresh verified check: one Ctrl+Shift+K roll is available.
+    Ready,
+    /// The one roll was sent. The result describes the item before that roll.
+    Used,
+    /// Settings preview. Nothing was checked, and Roll is never available.
+    Preview,
+}
+
+/// The text a banner shows for one notice. Kept separate from painting so each
+/// lifecycle state can be checked without a window or game input.
+struct BannerCopy {
+    heading: &'static str,
+    detail: String,
+    hint: &'static str,
+    /// A current match: amber heading and highlighted evidence.
+    matched: bool,
+}
+
+fn banner_copy(notice: &Notice) -> BannerCopy {
+    let (heading, detail, hint, matched) = match notice {
+        Notice::Checking => (
+            "Checking item…",
+            "Waiting for the game's clipboard update.".to_owned(),
+            "Roll unavailable while checking · Release to dismiss",
+            false,
+        ),
+        Notice::Failed(detail) => (
+            FAILED,
+            (*detail).to_owned(),
+            "Roll unavailable · Release to dismiss",
+            false,
+        ),
+        Notice::Result(result, Roll::Used) => (
+            "Rolled · not checked yet",
+            match result {
+                ResultText::Match(text) => format!("Before this roll: {text}"),
+                ResultText::Miss => "The item before this roll didn’t match.".to_owned(),
+            },
+            "Roll used · Ctrl+Shift+L checks the new item · Release to dismiss",
+            false,
+        ),
+        Notice::Result(ResultText::Match(text), roll) => (
+            "Target matched",
+            text.clone(),
+            if *roll == Roll::Ready {
+                "Roll ready · Ctrl+Shift+K rerolls this match · Release to keep"
+            } else {
+                "Preview only · Roll unavailable · closes automatically"
+            },
+            true,
+        ),
+        Notice::Result(ResultText::Miss, roll) => (
+            "No match",
+            "The checked item didn’t match this target.".to_owned(),
+            if *roll == Roll::Ready {
+                "Roll ready · Ctrl+Shift+K rolls once · Release to dismiss"
+            } else {
+                "Preview only · Roll unavailable · closes automatically"
+            },
+            false,
+        ),
+    };
+    BannerCopy {
+        heading,
+        detail,
+        hint,
+        matched,
+    }
+}
+
+/// After the one Roll click is sent, the shown result no longer describes the item.
+fn after_roll(notice: Option<Notice>) -> Option<Notice> {
+    match notice {
+        Some(Notice::Result(result, _)) => Some(Notice::Result(result, Roll::Used)),
+        other => other,
+    }
 }
 
 struct BannerPreview {
@@ -257,7 +338,7 @@ pub fn preview(owner: HWND, target: String, result: ResultText, confetti: bool) 
         PREVIEW.with(|slot| {
             slot.replace(Some(BannerPreview {
                 window,
-                notice: Notice::Result(result, false),
+                notice: Notice::Result(result, Roll::Preview),
                 target,
                 burst,
             }))
@@ -315,7 +396,7 @@ unsafe extern "system" fn preview_proc(
                         .as_ref()
                         .filter(|preview| preview.window == window)
                     {
-                        paint_banner(dc, &preview.notice, &preview.target, preview.burst, true);
+                        paint_banner(dc, &preview.notice, &preview.target, preview.burst);
                     }
                 });
                 EndPaint(window, &paint);
@@ -531,8 +612,8 @@ impl Tool {
                         Notice::Failed("Windows did not send one complete click."),
                         false,
                     );
-                } else if let Some(Notice::Result(result, _)) = self.notice.take() {
-                    self.show(game, Notice::Result(result, false), false);
+                } else if let Some(notice) = after_roll(self.notice.take()) {
+                    self.show(game, notice, false);
                 }
             }
             _ => {}
@@ -607,7 +688,7 @@ impl Tool {
                     && self.gate.completed(request, game, request.hold, sequence)
                 {
                     let celebration = matches!(result, ResultText::Match(_));
-                    self.show(game, Notice::Result(result, true), celebration);
+                    self.show(game, Notice::Result(result, Roll::Ready), celebration);
                 } else {
                     self.show(
                         game,
@@ -669,53 +750,27 @@ impl Tool {
             .target
             .as_ref()
             .map_or("", |target| target.name.as_str());
-        paint_banner(dc, notice, target, self.burst, false);
+        paint_banner(dc, notice, target, self.burst);
     }
 }
 
-fn paint_banner(dc: HDC, notice: &Notice, target: &str, burst: Option<Instant>, preview: bool) {
+fn paint_banner(dc: HDC, notice: &Notice, target: &str, burst: Option<Instant>) {
     let amber = rgb(249, 193, 109);
+    let text = rgb(233, 232, 229);
     fill(dc, box_at(0, 0, WIDTH, HEIGHT), rgb(23, 24, 30));
     fill(dc, box_at(0, 0, WIDTH, 3), amber);
     if let Some(burst) = burst {
         draw_confetti(dc, burst.elapsed());
     }
-    let roll_hint = |ready| {
-        if ready {
-            "Roll ready · Ctrl+Shift+K once · Release to dismiss"
-        } else {
-            "Release to dismiss · Check again with Ctrl+Shift+L"
-        }
-    };
-    let (heading, detail, hint, matched) = match notice {
-        Notice::Checking => (
-            "Checking item…",
-            "Waiting for the game's clipboard update.",
-            "Roll unavailable while checking · Release to dismiss",
-            false,
-        ),
-        Notice::Failed(detail) => (
-            FAILED,
-            *detail,
-            "Roll unavailable · Release to dismiss",
-            false,
-        ),
-        Notice::Result(ResultText::Miss, ready) => (
-            "No match",
-            "The checked item didn’t match this target.",
-            roll_hint(*ready),
-            false,
-        ),
-        Notice::Result(ResultText::Match(text), ready) => {
-            ("Target matched", text.as_str(), roll_hint(*ready), true)
-        }
-    };
-    let detail = bounded_excerpt(detail);
-    let hint = if preview {
-        "Preview only · Roll unavailable · closes automatically"
-    } else {
-        hint
-    };
+    let BannerCopy {
+        heading,
+        detail,
+        hint,
+        matched,
+    } = banner_copy(notice);
+    let detail = bounded_excerpt(&detail);
+    // Amber marks a current match only; a miss, a used roll and failures read in plain text.
+    let heading_color = if matched { amber } else { text };
     if matched {
         fill(dc, box_at(24, 66, WIDTH - 24, 127), rgb(63, 47, 31));
     }
@@ -723,7 +778,7 @@ fn paint_banner(dc: HDC, notice: &Notice, target: &str, burst: Option<Instant>, 
         dc,
         box_at(24, 12, WIDTH - 24, 44),
         heading,
-        amber,
+        heading_color,
         25,
         Font::Label,
         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
@@ -741,7 +796,7 @@ fn paint_banner(dc: HDC, notice: &Notice, target: &str, burst: Option<Instant>, 
         dc,
         box_at(33, 72, WIDTH - 32, 123),
         &detail,
-        if matched { amber } else { rgb(233, 232, 229) },
+        if matched { amber } else { text },
         15,
         Font::Body,
         DT_WORDBREAK | DT_END_ELLIPSIS,
@@ -1117,6 +1172,172 @@ mod tests {
     }
 
     #[test]
+    fn banner_states_say_whether_the_result_is_current_and_roll_is_available() {
+        let matched = || ResultText::Match("+12% increased Attack Speed".into());
+        let copy = |notice: Notice| banner_copy(&notice);
+
+        // Fresh verified results: both result types arm exactly one roll and say so.
+        let fresh_match = copy(Notice::Result(matched(), Roll::Ready));
+        assert_eq!(fresh_match.heading, "Target matched");
+        assert!(fresh_match.matched);
+        assert_eq!(fresh_match.detail, "+12% increased Attack Speed");
+        assert!(fresh_match.hint.starts_with("Roll ready"));
+        assert!(
+            fresh_match.hint.contains("rerolls this match") && fresh_match.hint.contains("keep"),
+            "a ready match warns that rolling replaces it"
+        );
+        let fresh_miss = copy(Notice::Result(ResultText::Miss, Roll::Ready));
+        assert_eq!(fresh_miss.heading, "No match");
+        assert!(!fresh_miss.matched);
+        assert!(fresh_miss.hint.starts_with("Roll ready"));
+        assert!(fresh_miss.hint.contains("Ctrl+Shift+K"));
+
+        // After the roll the old result is history: no match heading, highlight or Roll.
+        for (result, before) in [
+            (matched(), "Before this roll: +12% increased Attack Speed"),
+            (ResultText::Miss, "The item before this roll didn’t match."),
+        ] {
+            let used = copy(Notice::Result(result, Roll::Used));
+            assert_eq!(used.heading, "Rolled · not checked yet");
+            assert!(!used.matched);
+            assert_eq!(used.detail, before);
+            assert!(used.hint.starts_with("Roll used"));
+            assert!(used.hint.contains("Ctrl+Shift+L"));
+            assert!(!used.hint.contains("Ctrl+Shift+K"));
+        }
+
+        // Preview, checking and failures never offer a roll.
+        for notice in [
+            Notice::Result(matched(), Roll::Preview),
+            Notice::Result(ResultText::Miss, Roll::Preview),
+            Notice::Checking,
+            Notice::Failed("The clipboard changed. Press L for a new check."),
+        ] {
+            let copy = banner_copy(&notice);
+            assert!(copy.hint.contains("Roll unavailable"), "{}", copy.heading);
+            assert!(!copy.hint.contains("Ctrl+Shift+K"));
+        }
+        assert!(copy(Notice::Result(matched(), Roll::Preview)).matched);
+        assert!(!copy(Notice::Failed("x")).matched);
+
+        // Every hint fits the banner's single footer line without an ellipsis at 13 px
+        // (482 px wide). 7 px per character is a conservative Segoe UI Semibold estimate.
+        for notice in [
+            Notice::Result(matched(), Roll::Ready),
+            Notice::Result(ResultText::Miss, Roll::Ready),
+            Notice::Result(matched(), Roll::Used),
+            Notice::Result(matched(), Roll::Preview),
+            Notice::Checking,
+            Notice::Failed("x"),
+        ] {
+            let hint = banner_copy(&notice).hint;
+            assert!(hint.chars().count() * 7 <= (WIDTH - 48) as usize, "{hint}");
+        }
+    }
+
+    #[test]
+    fn lifecycle_allows_one_roll_per_verified_check_and_marks_the_result_used() {
+        // A disposable gate and banner state only. Nothing here sends input, reads the
+        // clipboard or touches a game window, so no currency can be spent.
+        const GAME: Game = Game {
+            window: 7,
+            process: 70,
+        };
+        let request = |hold, sequence| CopyRequest {
+            game: GAME,
+            hold,
+            sequence,
+            requested_at: 100,
+        };
+        let ready = |result| Some(Notice::Result(result, Roll::Ready));
+        let roll_state = |notice: &Option<Notice>| match notice {
+            Some(Notice::Result(_, roll)) => Some(*roll),
+            _ => None,
+        };
+
+        for matched in [true, false] {
+            let result = || {
+                if matched {
+                    ResultText::Match("Attack Speed".into())
+                } else {
+                    ResultText::Miss
+                }
+            };
+            let mut gate = Gate::default();
+            // A verified check: L, the game's own copy, then a completed read.
+            let check = request(1, 10);
+            assert_eq!(gate.check(check), Check::Copy);
+            assert!(!gate.roll(GAME, 1, 11), "no roll while checking");
+            assert_eq!(
+                gate.clipboard(11, Some(GAME.process), 101),
+                Clipboard::Read(check)
+            );
+            assert!(gate.completed(check, GAME, 1, 11));
+            let mut notice = ready(result());
+            assert_eq!(roll_state(&notice), Some(Roll::Ready));
+            assert!(
+                banner_copy(notice.as_ref().unwrap())
+                    .hint
+                    .starts_with("Roll ready")
+            );
+
+            // The first K rolls once and the banner stops presenting the old result.
+            assert!(gate.roll(GAME, 1, 11));
+            notice = after_roll(notice);
+            assert_eq!(roll_state(&notice), Some(Roll::Used));
+            // A second K before a new check is refused, and the banner stays "used".
+            assert!(!gate.roll(GAME, 1, 11));
+            assert!(!gate.ready());
+            notice = after_roll(notice);
+            assert_eq!(roll_state(&notice), Some(Roll::Used));
+            assert!(
+                banner_copy(notice.as_ref().unwrap())
+                    .hint
+                    .starts_with("Roll used")
+            );
+
+            // A new verified check re-arms exactly one roll.
+            let again = request(1, 11);
+            assert_eq!(gate.check(again), Check::Copy);
+            assert_eq!(
+                gate.clipboard(12, Some(GAME.process), 102),
+                Clipboard::Read(again)
+            );
+            assert!(gate.completed(again, GAME, 1, 12));
+            assert!(gate.ready());
+
+            // Releasing the modifiers or losing focus (a new hold) cancels it.
+            gate.cancel();
+            assert!(!gate.roll(GAME, 1, 12));
+
+            // A clipboard change after a verified check also cancels it.
+            let third = request(2, 12);
+            assert_eq!(gate.check(third), Check::Copy);
+            assert_eq!(
+                gate.clipboard(13, Some(GAME.process), 103),
+                Clipboard::Read(third)
+            );
+            assert!(gate.completed(third, GAME, 2, 13));
+            assert_eq!(
+                gate.clipboard(14, Some(GAME.process), 104),
+                Clipboard::Ignore
+            );
+            assert!(!gate.ready());
+            assert!(!gate.roll(GAME, 2, 14));
+            assert!(!gate.roll(GAME, 2, 13));
+        }
+
+        // Rolling never turns a non-result notice into a result, and a preview stays
+        // unable to roll because no gate was ever armed for it.
+        assert!(matches!(
+            after_roll(Some(Notice::Checking)),
+            Some(Notice::Checking)
+        ));
+        assert!(after_roll(None).is_none());
+        assert!(!Gate::default().roll(GAME, 0, 0));
+    }
+
+    #[test]
     fn reduced_motion_keeps_matches_static() {
         assert!(!shows_celebration(true, true, false));
         assert!(!shows_celebration(true, false, true));
@@ -1138,8 +1359,13 @@ mod tests {
             let preview = state.as_ref().unwrap();
             assert!(matches!(
                 preview.notice,
-                Notice::Result(ResultText::Miss, false)
+                Notice::Result(ResultText::Miss, Roll::Preview)
             ));
+            assert!(
+                banner_copy(&preview.notice)
+                    .hint
+                    .contains("Roll unavailable")
+            );
             assert!(preview.burst.is_none());
             preview.window
         });

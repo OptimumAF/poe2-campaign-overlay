@@ -21,6 +21,17 @@ impl Backdrop {
     ];
 }
 
+/// The game-window point that `position_offset` is measured from. Settings files
+/// written before this field existed load as `TopCenter`, so saved offsets keep
+/// their original meaning.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudAnchor {
+    #[default]
+    TopCenter,
+    TopLeft,
+}
+
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -29,6 +40,7 @@ pub struct Preferences {
     pub transparency: u8,
     pub screen_guidance_beta: bool,
     pub compact: bool,
+    pub position_anchor: HudAnchor,
     pub position_offset: (i32, i32),
     pub pace: crate::campaign_pace::Settings,
     pub timer_hud: bool,
@@ -42,6 +54,7 @@ impl Default for Preferences {
             transparency: 38,
             screen_guidance_beta: false,
             compact: false,
+            position_anchor: HudAnchor::TopCenter,
             position_offset: (0, 0),
             pace: Default::default(),
             timer_hud: false,
@@ -169,12 +182,18 @@ mod tests {
         assert!(!default.screen_guidance_beta && !default.timer_hud);
         fs::write(&path, br#"{"backdrop":"dim","pin":true}"#)?;
         assert!(!Preferences::load(Some(&path))?.screen_guidance_beta);
+        // A personal offset saved before anchors existed stays relative to top center.
+        fs::write(&path, br#"{"position_offset":[-37,90]}"#)?;
+        let legacy = Preferences::load(Some(&path))?;
+        assert_eq!(legacy.position_anchor, HudAnchor::TopCenter);
+        assert_eq!(legacy.position_offset, (-37, 90));
         let selected = Preferences {
             backdrop: Backdrop::Dim,
             pin: false,
             transparency: 76,
             screen_guidance_beta: true,
             compact: true,
+            position_anchor: HudAnchor::TopLeft,
             position_offset: (48, 19),
             timer_hud: true,
             pace: crate::campaign_pace::Settings {

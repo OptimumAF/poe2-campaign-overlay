@@ -46,6 +46,16 @@ pub(super) const REPORT: u16 = 316;
 const SSF_REPORT: u16 = 317;
 const REPORT_CONTEXT: u16 = 318;
 
+/// Text of one list box row, or `None` for an index outside the list.
+pub(super) fn list_text(list: HWND, index: usize) -> Option<String> {
+    let length = unsafe { SendMessageW(list, LB_GETTEXTLEN, index, 0) };
+    let length = usize::try_from(length).ok()?;
+    let mut buffer = vec![0u16; length + 1];
+    let copied = unsafe { SendMessageW(list, LB_GETTEXT, index, buffer.as_mut_ptr() as LPARAM) };
+    let copied = usize::try_from(copied).ok()?;
+    Some(String::from_utf16_lossy(&buffer[..copied.min(length)]))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Common,
@@ -501,8 +511,12 @@ impl TradeControls {
                     "Open search launches this saved search in your browser.".into()
                 };
             }
-            (NAME | CLASS | BASE | BUDGET | MIN | MAX, EN_CHANGE) | (REQUIRED, BN_CLICKED) => {
+            (NAME | CLASS | BASE | BUDGET, EN_CHANGE) => {
                 self.dirty = true;
+            }
+            (MIN | MAX, EN_CHANGE) | (REQUIRED, BN_CLICKED) => {
+                self.dirty = true;
+                self.preview_stat_label();
             }
             (LEAGUE, EN_CHANGE) | (SSF, BN_CLICKED) => {
                 self.dirty = true;
@@ -880,6 +894,46 @@ impl TradeControls {
         self.status = "Save brief to keep changes to these stats.".into();
     }
 
+    /// Shows the selected stat's drafted requirement and bounds in its Wanted stats row
+    /// while the player types. The draft and its undo history are unchanged until the
+    /// usual Apply, Save, Copy or selection change stages it. An unparsable bound
+    /// leaves the last valid row text and never moves focus.
+    fn preview_stat_label(&self) {
+        let Some((index, axis)) = self.stat_editor else {
+            return;
+        };
+        if self.selected(STATS) != Some(index) {
+            return;
+        }
+        let roll = match axis {
+            Some(axis) => match Range::parse(&self.text(MIN), &self.text(MAX)) {
+                Ok(range) => Some((axis, range)),
+                Err(_) => return,
+            },
+            None => None,
+        };
+        // Copy only the edited criterion; the draft and its undo history stay untouched.
+        let Some(mut stat) = self.draft.stats.get(index).cloned() else {
+            return;
+        };
+        stat.apply(self.checked(REQUIRED), roll);
+        let label = stat.list_label();
+        let list = self.field(STATS);
+        if list_text(list, index).as_deref() == Some(label.as_str()) {
+            return;
+        }
+        unsafe {
+            SendMessageW(list, LB_DELETESTRING, index, 0);
+            SendMessageW(
+                list,
+                LB_INSERTSTRING,
+                index,
+                wide(&label).as_ptr() as LPARAM,
+            );
+            SendMessageW(list, LB_SETCURSEL, index, 0);
+        }
+    }
+
     fn stat_settings_for(&self, axis: Option<usize>) -> io::Result<(bool, Option<(usize, Range)>)> {
         let roll = axis
             .map(|axis| Range::parse(&self.text(MIN), &self.text(MAX)).map(|range| (axis, range)))
@@ -970,15 +1024,7 @@ impl TradeControls {
         let list = self.field(STATS);
         unsafe { SendMessageW(list, LB_RESETCONTENT, 0, 0) };
         for stat in &self.draft.stats {
-            let label = format!(
-                "{} · {}",
-                if stat.required {
-                    "Required"
-                } else {
-                    "Optional"
-                },
-                stat.details()
-            );
+            let label = stat.list_label();
             unsafe { SendMessageW(list, LB_ADDSTRING, 0, wide(&label).as_ptr() as LPARAM) };
         }
         if let Some(index) = index {
@@ -994,7 +1040,11 @@ impl TradeControls {
         let combo = self.field(ROLL);
         unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
         if let Some(stat) = selected {
-            self.set_text(STAT_TEXT, &stat.details());
+            // The list row already leads with requirement, bounds and source, so this
+            // field names just the stat. Tier ranges are left out here because the Roll
+            // list shows each rolled value, and Copy brief and the reports keep the full
+            // line. Longer text still wraps and scrolls here.
+            self.set_text(STAT_TEXT, &stat.fact.without_tier_ranges());
             self.check(REQUIRED, stat.required);
             for (index, amount) in stat.fact.values().into_iter().enumerate() {
                 let value = amount.map_or_else(|| "Not set".into(), |amount| amount.to_string());

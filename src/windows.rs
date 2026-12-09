@@ -60,7 +60,7 @@ use crate::{
     guide::{Resume, Tracker},
     log_setup::{self, EventKind, GameDisplay, Status, StatusWindow, TrackingStatus},
     passive::PassivePath,
-    preferences::{BracketKeys, Preferences},
+    preferences::{BracketKeys, HudAnchor, Preferences},
     quest_choices::{self, QuestPlans, Reminder},
     rewards, rewards_window, show_rewards_error, storage,
     tool_hub::{self, Pin},
@@ -171,6 +171,28 @@ fn guide_row_text<'a>(
     } else {
         objective.text
     }
+}
+
+/// Whether an objective already names its destination zone, so a separate
+/// "Destination ·" row would only repeat it. A leading "The" is optional in the
+/// objective text, and the name must stand as whole words.
+fn objective_names_zone(objective: &str, zone: &str) -> bool {
+    let zone = zone.trim_start();
+    let core = zone
+        .get(..4)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("the "))
+        .map_or(zone, |_| &zone[4..])
+        .trim();
+    if core.is_empty() {
+        return false;
+    }
+    let text = objective.to_lowercase();
+    let core = core.to_lowercase();
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.match_indices(&core).any(|(start, found)| {
+        !word(text[..start].chars().next_back())
+            && !word(text[start + found.len()..].chars().next())
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -386,11 +408,61 @@ const PLACE_PREVIEW: u32 = WM_APP + 7;
 const SHOW_TRACKING_HELP: u32 = WM_APP + 8;
 
 pub const HUD_HEADER_CLEARANCE: i32 = 90;
+/// Gap between a top-left HUD and the game window's edges.
+const HUD_EDGE_MARGIN: i32 = 24;
+/// PoE 2 centers its boss bar (with frame ornaments) across about 0.37 × game height on
+/// each side of center, and the bar, boss status icons and the targeted monster bar end
+/// about 0.17 × game height below the top. Measured on 2560 × 1440 Beira and Clearfell
+/// captures; PoE 2 scales this UI with game height.
+const COMBAT_BAND_HALF_WIDTH_PER_MILLE: i32 = 370;
+const COMBAT_BAND_DEPTH_PER_MILLE: i32 = 170;
 
-pub fn place_preview(offset_y: i32) -> bool {
+/// The game-window point the saved `position_offset` is measured from.
+///
+/// `TopCenter` is the historical default. `TopLeft` sits in the corner when the HUD fits
+/// left of the centered boss and monster bars. In a game window too narrow for that, it
+/// starts below those bars instead, still at the left edge. The result depends only on the
+/// game window size, so the HUD never moves on its own during a fight.
+fn hud_anchor(anchor: HudAnchor, game: RECT) -> (i32, i32) {
+    let width = game.right - game.left;
+    let height = game.bottom - game.top;
+    match anchor {
+        HudAnchor::TopCenter => (game.left + ((width - WIDTH) / 2).max(0), game.top),
+        HudAnchor::TopLeft => {
+            let left = game.left + HUD_EDGE_MARGIN;
+            let band_left =
+                game.left + width / 2 - height * COMBAT_BAND_HALF_WIDTH_PER_MILLE / 1000;
+            let top = if left + WIDTH <= band_left {
+                game.top + HUD_EDGE_MARGIN
+            } else {
+                game.top + height * COMBAT_BAND_DEPTH_PER_MILLE / 1000
+            };
+            (left, top)
+        }
+    }
+}
+
+/// Final HUD origin: the anchor plus the player's saved offset, kept inside the game.
+fn hud_origin(anchor: HudAnchor, offset: (i32, i32), game: RECT, height: i32) -> (i32, i32) {
+    let (left, top) = hud_anchor(anchor, game);
+    (
+        left.saturating_add(offset.0)
+            .clamp(game.left, (game.right - WIDTH).max(game.left)),
+        top.saturating_add(offset.1)
+            .clamp(game.top, (game.bottom - height).max(game.top)),
+    )
+}
+
+pub fn place_preview(anchor: HudAnchor, offset_y: i32) -> bool {
     unsafe {
         let window = FindWindowW(w!("CampaignOverlayPreview"), null());
-        !window.is_null() && PostMessageW(window, PLACE_PREVIEW, 0, offset_y as isize) != 0
+        !window.is_null()
+            && PostMessageW(
+                window,
+                PLACE_PREVIEW,
+                usize::from(anchor == HudAnchor::TopLeft),
+                offset_y as isize,
+            ) != 0
     }
 }
 
@@ -650,6 +722,17 @@ pub fn run(
     Ok(())
 }
 
+fn preview_work_left(reference: HWND) -> Option<i32> {
+    unsafe {
+        let monitor = MonitorFromWindow(reference, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        (!monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork.left)
+    }
+}
+
 fn preview_position(reference: HWND) -> (i32, i32) {
     unsafe {
         let monitor = MonitorFromWindow(reference, MONITOR_DEFAULTTOPRIMARY);
@@ -715,6 +798,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
             match msg {
                 PLACE_PREVIEW if app.preview => {
                     let (x, y) = preview_position(window);
+                    // Top left: the left edge of the same work area the centered preview uses.
+                    let x = if wp == 1 {
+                        preview_work_left(window).map_or(x, |left| left + HUD_EDGE_MARGIN)
+                    } else {
+                        x
+                    };
                     SetWindowPos(
                         window,
                         null_mut(),
@@ -2171,16 +2260,11 @@ impl Overlay {
             }
             return;
         };
-        let left = game.left + ((game.right - game.left - WIDTH) / 2).max(0);
-        let top = game.top;
-        self.anchor = Some((left, top));
-        let offset = self.prefs.position_offset;
-        let x = left
-            .saturating_add(offset.0)
-            .clamp(game.left, (game.right - WIDTH).max(game.left));
-        let y = top
-            .saturating_add(offset.1)
-            .clamp(game.top, (game.bottom - self.height).max(game.top));
+        // A drag saves its offset from this anchor, so personal offsets stay relative to the
+        // placement the player chose in Settings.
+        let anchor = self.prefs.position_anchor;
+        self.anchor = Some(hud_anchor(anchor, game));
+        let (x, y) = hud_origin(anchor, self.prefs.position_offset, game, self.height);
         let mut current = RECT::default();
         if unsafe { IsWindowVisible(window) != 0 && GetWindowRect(window, &mut current) != 0 }
             && (current.left, current.top) == (x, y)
@@ -2545,6 +2629,22 @@ impl Overlay {
                 .push((objective.index, box_at(10, y, WIDTH - 10, y + height)));
             y += height;
         }
+        // The compact destination row only adds a zone that no drawn objective row already
+        // names. Match the text as displayed, so a spoiler hint or a row cut by the height
+        // limit never hides the destination.
+        let next_line = next_line.filter(|(text, is_travel)| {
+            *is_travel
+                || !destination.is_some_and(|zone| {
+                    *text == format!("Destination · {zone}")
+                        && objectives.iter().any(|objective| {
+                            self.rows.iter().any(|(index, _)| *index == objective.index)
+                                && objective_names_zone(
+                                    guide_row_text(&self.tracker, objective, masked, reveal),
+                                    zone,
+                                )
+                        })
+                })
+        });
         let next_bounds = next_line
             .as_ref()
             .filter(|(_, is_travel)| !*is_travel)
@@ -4794,6 +4894,185 @@ mod tests {
         app.tracker.tasks_locked = false;
         app.draw(&surface);
         assert!(app.details.detour_rect.unwrap().bottom <= app.rows[0].1.top);
+        Ok(())
+    }
+
+    #[test]
+    fn destination_row_only_adds_a_zone_the_objective_does_not_name() {
+        for (objective, zone) in [
+            (
+                "Find the Grelwood exit along the edge of Clearfell.",
+                "The Grelwood",
+            ),
+            (
+                "Claim Renly's skill gem when you first arrive, then take the exit to Clearfell.",
+                "Clearfell",
+            ),
+            (
+                "Return to the Cemetery of the Eternals.",
+                "Cemetery of the Eternals",
+            ),
+            ("enter clearfell encampment.", "Clearfell Encampment"),
+            ("Follow the road into Ogham Village.", "  Ogham Village "),
+        ] {
+            assert!(
+                objective_names_zone(objective, zone),
+                "{objective} / {zone}"
+            );
+        }
+        for (objective, zone) in [
+            // The bundled Hunting Grounds errand names neither the zone nor its core word.
+            (
+                "After Lachlann, give his ring to Una to free the Hooded One.",
+                "The Hunting Grounds",
+            ),
+            // A partial name is not the destination; the row keeps the full zone.
+            (
+                "Return to Clearfell to speak to Una.",
+                "Clearfell Encampment",
+            ),
+            // A longer word that merely starts with the zone name does not count.
+            ("Search the Grelwoodlands for a shrine.", "The Grelwood"),
+            ("Defeat the boss.", "The "),
+            ("Defeat the boss.", ""),
+            (
+                "Erreiche das Tiefenlabyrinth.",
+                "Tiefenlabyrinth der überfluteten Zitadelle am Ende der verlorenen Kaiserstraße",
+            ),
+        ] {
+            assert!(
+                !objective_names_zone(objective, zone),
+                "{objective} / {zone}"
+            );
+        }
+    }
+
+    #[test]
+    fn top_left_placement_clears_the_centered_combat_bars_at_each_game_size() {
+        let game = |left, top, width, height| RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        };
+        // Top center is unchanged: the historical anchor and saved offsets keep their meaning.
+        let full = game(0, 0, 2560, 1440);
+        assert_eq!(hud_anchor(HudAnchor::TopCenter, full), (1016, 0));
+        assert_eq!(
+            hud_origin(HudAnchor::TopCenter, (0, HUD_HEADER_CLEARANCE), full, 145),
+            (1016, 90)
+        );
+        assert_eq!(
+            hud_origin(HudAnchor::TopCenter, (91, 17), full, 145),
+            (1107, 17)
+        );
+
+        // (game, expected top-left origin). The assertion below uses the measured boss bar.
+        for (bounds, origin) in [
+            // 2560 × 1440, as in the Beira capture: the corner sits clear of the bar at x≈748.
+            (full, (24, 24)),
+            // 3440 × 1440 ultrawide.
+            (game(0, 0, 3440, 1440), (24, 24)),
+            // 1920 × 1080: the bar starts at about x 561, right of the 24 + 528 px HUD.
+            (game(0, 0, 1920, 1080), (24, 24)),
+            // 1600 × 900 and 1280 × 720 windows are too narrow, so start below the bars.
+            (game(0, 0, 1600, 900), (24, 153)),
+            (game(0, 0, 1280, 720), (24, 122)),
+            // A windowed game on a second monitor keeps its own origin.
+            (game(-1920, 200, 1280, 720), (-1896, 322)),
+        ] {
+            let (left, top) = hud_origin(HudAnchor::TopLeft, (0, 0), bounds, 145);
+            let width = bounds.right - bounds.left;
+            let height = bounds.bottom - bounds.top;
+            let size = format!("{width} × {height} at {}, {}", bounds.left, bounds.top);
+            assert_eq!((left, top), origin, "game {size}");
+            let bar_left = bounds.left + width / 2 - height * 368 / 1000;
+            let bars_bottom = bounds.top + height * 165 / 1000;
+            assert!(
+                left + WIDTH <= bar_left || top >= bars_bottom,
+                "top-left HUD crosses the combat bars in {size}"
+            );
+            assert!(left >= bounds.left && left + WIDTH <= bounds.right);
+            assert!(top + 145 <= bounds.bottom);
+        }
+
+        // A drag saved against the top-left anchor stays relative to that corner.
+        assert_eq!(
+            hud_origin(HudAnchor::TopLeft, (12, 40), full, 145),
+            (36, 64)
+        );
+        // Offsets and tiny windows stay inside the game.
+        assert_eq!(
+            hud_origin(HudAnchor::TopLeft, (-500, -500), full, 145),
+            (0, 0)
+        );
+        let tiny = game(0, 0, 500, 300);
+        assert_eq!(hud_origin(HudAnchor::TopLeft, (0, 0), tiny, 145), (0, 51));
+        assert_eq!(
+            hud_origin(HudAnchor::TopLeft, (0, 0), tiny, 400),
+            (0, 0),
+            "a HUD taller than the game pins to the top edge"
+        );
+    }
+
+    #[test]
+    fn locked_compact_clearfell_drops_the_repeated_destination_row() -> io::Result<()> {
+        // The live Riverbank capture state: Clearfell, locked, timer shown and a pinned tool result.
+        let mut app = test_overlay();
+        let surface = Surface::new()?;
+        app.tracker.on_zone(Some("G1_2".into()));
+        app.tracker.tasks_locked = true;
+        app.prefs.timer_hud = true;
+        app.timer_line = Some("Act 1  |  Active 04:36  |  Wall 04:36".into());
+        app.pin = Pin::new(
+            tool_hub::Tool::Compare,
+            "Fixture comparison · Bow attack speed +12%",
+        );
+        assert!(app.pin.is_some());
+        let next = app.tracker.next_objective().unwrap();
+        assert!(next.text.contains("Grelwood exit"));
+        assert_eq!(
+            app.tracker.objective_destination(next.index),
+            Some("The Grelwood")
+        );
+        let index = next.index;
+
+        app.prefs.compact = true;
+        app.draw(&surface);
+        assert_eq!(app.header_height, HEADER_HEIGHT);
+        assert_eq!(app.rows.len(), 1);
+        assert_eq!(app.rows[0].0, index);
+        // Objective, then timer, then pin: no "Destination · The Grelwood" row between them.
+        assert_eq!(app.body_end, app.rows[0].1.bottom + 22 + 6);
+        assert_eq!(app.height, app.body_end + PIN_HEIGHT);
+        let compact = app.height;
+
+        // Player-selected rows still appear and still cost their own height.
+        app.prefs.timer_hud = false;
+        app.draw(&surface);
+        assert_eq!(app.height, compact - 22);
+        app.prefs.timer_hud = true;
+        app.pin = None;
+        app.draw(&surface);
+        assert_eq!(app.height, compact - PIN_HEIGHT);
+        app.pin = Pin::new(
+            tool_hub::Tool::Compare,
+            "Fixture comparison · Bow attack speed +12%",
+        );
+
+        // Unlocking keeps the same rows; the dedupe is about content, not the lock state.
+        app.tracker.tasks_locked = false;
+        app.draw(&surface);
+        assert_eq!(app.height, compact);
+        app.tracker.tasks_locked = true;
+
+        // Expanded lists the optional Beira row and never used the compact destination row.
+        app.prefs.compact = false;
+        app.draw(&surface);
+        assert_eq!(app.rows.len(), 2);
+        assert_eq!(app.rows[0].0, index);
+        assert_eq!(app.body_end, app.rows[1].1.bottom + 22 + 6);
+        assert!(app.height > compact);
         Ok(())
     }
 
