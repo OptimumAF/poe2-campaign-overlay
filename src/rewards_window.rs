@@ -73,6 +73,9 @@ use currency_controls::CurrencyControls;
 #[path = "craft_eligibility_controls.rs"]
 mod craft_eligibility_controls;
 use craft_eligibility_controls as eligibility;
+#[path = "craft_project_controls.rs"]
+mod craft_project_controls;
+use craft_project_controls as projects;
 #[path = "filter_controls.rs"]
 mod filter_controls;
 use filter_controls::FilterControls;
@@ -270,6 +273,7 @@ enum Section {
     Currency,
     FilterProtection,
     CraftEligibility = 27,
+    CraftProject = 28,
 }
 
 impl Section {
@@ -283,6 +287,7 @@ impl Section {
             Self::Trade => Some(Tool::Trade),
             Self::Currency => Some(Tool::Currency),
             Self::CraftEligibility => Some(Tool::Eligibility),
+            Self::CraftProject => Some(Tool::CraftProject),
             _ => None,
         }
     }
@@ -295,7 +300,10 @@ impl Section {
         self.item_tool()
             && !matches!(
                 self,
-                Self::Currency | Self::FilterProtection | Self::CraftEligibility
+                Self::Currency
+                    | Self::FilterProtection
+                    | Self::CraftEligibility
+                    | Self::CraftProject
             )
     }
 
@@ -324,6 +332,7 @@ impl From<Tool> for Section {
             Tool::Trade => Self::Trade,
             Tool::Currency => Self::Currency,
             Tool::Eligibility => Self::CraftEligibility,
+            Tool::CraftProject => Self::CraftProject,
         }
     }
 }
@@ -374,6 +383,7 @@ struct Dialog {
     currency: CurrencyControls,
     protection: protection::ProtectionControls,
     eligibility: eligibility::EligibilityControls,
+    projects: projects::ProjectControls,
     pace: PaceControls,
     timer: TimerControls,
     details_revealed: bool,
@@ -1537,6 +1547,7 @@ impl Dialog {
         let guide_updates = UpdateControls::new(window, progress_path.clone())?;
         let profiles = ProfileControls::new(window, progress_path.clone())?;
         let currency = CurrencyControls::new(window, progress_path.clone())?;
+        let projects = projects::ProjectControls::new(window, progress_path.clone())?;
         let eligibility = eligibility::EligibilityControls::new(
             window,
             progress_path.as_deref().is_some_and(is_full_release),
@@ -1609,6 +1620,7 @@ impl Dialog {
             guide_updates,
             profiles,
             currency,
+            projects,
             protection,
             eligibility,
             pace,
@@ -1834,6 +1846,8 @@ impl Dialog {
         } else if dialog.page == Section::Tools {
             dialog.hub.reload();
             dialog.update_tool_context();
+        } else if dialog.page == Section::CraftProject {
+            dialog.projects.enter();
         } else if dialog.page == Section::Trade {
             dialog.trade.enter();
         } else if dialog.page == Section::Town {
@@ -1863,6 +1877,9 @@ impl Dialog {
         self.tool_notice = None;
         if page == Section::Tools {
             self.hub.reload();
+        }
+        if page == Section::CraftProject {
+            self.projects.enter();
         }
         if page == Section::Trade {
             self.trade.enter();
@@ -2271,6 +2288,7 @@ impl Dialog {
             Section::Currency => self.currency.first(),
             Section::FilterProtection => self.protection.first(),
             Section::CraftEligibility => self.eligibility.first(),
+            Section::CraftProject => self.projects.first(),
         }
     }
 
@@ -2831,6 +2849,10 @@ impl Dialog {
                 "Campaign Pace",
                 "Compare character and area levels, with optional XP and pace guidance.",
             ),
+            Section::CraftProject => (
+                "Craft Projects",
+                "Plan a recipe, log the actual result and decide what to spend next.",
+            ),
             Section::CraftEligibility => (
                 "Craft Eligibility",
                 "Preview a bow craft with the Early Access 0.5.5 rules.",
@@ -3290,6 +3312,9 @@ impl Dialog {
         if self.page == Section::FilterProtection {
             self.protection.paint(dc);
         }
+        if self.page == Section::CraftProject {
+            self.projects.paint(dc);
+        }
         if self.page == Section::CraftEligibility {
             self.eligibility.paint(dc);
         }
@@ -3337,6 +3362,10 @@ impl Dialog {
                     false,
                 )
             }
+            id if projects::button_title(id).is_some() => (
+                projects::button_title(id).unwrap_or_default(),
+                self.projects.tab_selected(id),
+            ),
             id if eligibility::button_title(id).is_some() => {
                 (eligibility::button_title(id).unwrap_or_default(), false)
             }
@@ -3478,6 +3507,7 @@ impl Dialog {
             || filter_controls::button_title(item.CtlID as u16).is_some()
             || protection::button_title(item.CtlID as u16).is_some()
             || eligibility::button_title(item.CtlID as u16).is_some()
+            || projects::button_title(item.CtlID as u16).is_some()
             || self.spirit.button_title(item.CtlID as u16).is_some()
             || self.hub.button_title(item.CtlID as u16).is_some()
             || self.trade.button(item.CtlID as u16).is_some()
@@ -3908,6 +3938,16 @@ impl Dialog {
             }
             return Some(());
         }
+        if self.page == Section::CraftProject {
+            if id == projects::CONVERTER && notification == BN_CLICKED {
+                self.navigate(Section::Currency);
+            } else {
+                self.projects
+                    .command(id, notification, self.inspect.item.current())?;
+                self.refresh(None);
+            }
+            return Some(());
+        }
         if self.page == Section::CraftEligibility {
             self.eligibility
                 .command(id, notification, self.inspect.item.current())?;
@@ -4039,7 +4079,7 @@ impl Dialog {
             Tool::Filter => self.filter.pin_summary()?,
             Tool::Spirit => self.spirit.pin_summary()?,
             Tool::Trade => self.trade.pin_summary()?,
-            Tool::Currency | Tool::Eligibility => return None,
+            Tool::Currency | Tool::Eligibility | Tool::CraftProject => return None,
         };
         Pin::new(tool, &summary)
     }
@@ -4187,6 +4227,10 @@ impl Dialog {
             self.inspect.item.current().is_some(),
         );
         self.currency.show(self.page == Section::Currency);
+        self.projects.show(
+            self.page == Section::CraftProject,
+            self.inspect.item.current().is_some(),
+        );
         self.eligibility.show(
             self.page == Section::CraftEligibility,
             self.page == Section::Inspect,
@@ -4198,7 +4242,8 @@ impl Dialog {
         );
         self.hub.show(
             self.page == Section::Tools,
-            self.page.tool().is_some() && self.page != Section::Currency,
+            self.page.tool().is_some()
+                && !matches!(self.page, Section::Currency | Section::CraftProject),
             self.pin_for_page().is_some(),
             self.tool_source().is_some(),
         );
@@ -4350,6 +4395,8 @@ impl Dialog {
             } else {
                 self.pace.status.clone()
             }
+        } else if self.page == Section::CraftProject {
+            self.projects.footer()
         } else if self.page == Section::CraftEligibility {
             if self.eligibility.status.is_empty() {
                 "Preview the copied item before spending currency in PoE 2.".into()
@@ -4483,9 +4530,9 @@ unsafe extern "system" fn window_proc(
         WM_CLOSE => {
             let confirmed = DIALOG.with(|slot| {
                 slot.try_borrow().ok().is_none_or(|dialog| {
-                    dialog
-                        .as_ref()
-                        .is_none_or(|dialog| dialog.trade.confirm_close())
+                    dialog.as_ref().is_none_or(|dialog| {
+                        dialog.trade.confirm_close() && dialog.projects.confirm_close()
+                    })
                 })
             });
             if !confirmed {
@@ -4635,6 +4682,10 @@ unsafe extern "system" fn window_proc(
                         i32::from(filter_controls::REPORT),
                         i32::from(protection::REPORT),
                         i32::from(eligibility::REPORT),
+                        i32::from(projects::REPORT),
+                        i32::from(projects::RECIPE),
+                        i32::from(projects::LEAGUE),
+                        i32::from(projects::UNIT),
                         i32::from(spirit_controls::BREAKDOWN),
                         i32::from(trade_controls::STAT_TEXT),
                         i32::from(trade_controls::REPORT),
@@ -4817,6 +4868,7 @@ unsafe extern "system" fn window_proc(
                         24 => Section::Currency,
                         25 => Section::FilterProtection,
                         27 => Section::CraftEligibility,
+                        28 => Section::CraftProject,
                         _ => Section::Overlay,
                     });
                 }
@@ -5041,6 +5093,8 @@ mod tests {
             "restore-ascendancy",
             "campaign-browser",
             "craft-eligibility",
+            "craft-project",
+            "craft-project-restart",
         ] {
             let result = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "rewards_window::tests::checklist_controls_restore_each_characters_checks_after_reopening"])
@@ -5078,6 +5132,14 @@ mod tests {
         fs::remove_file(path.with_file_name(tool_hub::FILE))?;
         fs::remove_file(path.with_file_name("item-decisions.json"))?;
         fs::remove_file(path.with_file_name("item-decisions.lock"))?;
+        for file in [
+            "craft-projects.json",
+            "craft-projects.lock",
+            "currency-quotes.json",
+            "currency-quotes.lock",
+        ] {
+            fs::remove_file(path.with_file_name(file))?;
+        }
         let trade_path = path.with_file_name(crate::trade_search::FILE);
         fs::remove_file(trade_path.with_extension("lock"))?;
         fs::remove_file(trade_path)?;
@@ -5153,6 +5215,106 @@ mod tests {
         let prefs = path.with_file_name("overlay-settings.json");
         let window = TestWindow(open_window()?);
         match phase {
+            "craft-project" | "craft-project-restart" => {
+                use crate::craft_project::tests::{AFTER, BASE, RECIPE, manual};
+
+                let root = path.parent().unwrap();
+                if phase == "craft-project" {
+                    manual(root, "2", "Native fixture quote")?;
+                    window.click(INSPECT_NAV);
+                    window.click(TOOL_INSPECT_TAB);
+                    DIALOG.with(|slot| {
+                        let mut slot = slot.borrow_mut();
+                        let dialog = slot.as_mut().unwrap();
+                        dialog.inspect.paste(|| Some(BASE.into()));
+                        dialog.refresh(None);
+                    });
+                }
+                window.click(INSPECT_NAV);
+                label(window.item(hub_controls::FIND_TOOL), "craft projects");
+                window.click(OPEN_TOOL);
+
+                let report = || window_text(window.item(projects::REPORT));
+                let paste_result = || -> io::Result<()> {
+                    DIALOG.with(|slot| {
+                        slot.borrow_mut()
+                            .as_mut()
+                            .unwrap()
+                            .projects
+                            .paste_item(true, || Some(AFTER.into()))
+                    })?;
+                    window.click(projects::REVIEW);
+                    Ok(())
+                };
+                if phase == "craft-project" {
+                    window.click(projects::USE_INSPECTED);
+                    window.select(projects::MODE, 1);
+                    for (id, text) in [
+                        (projects::TARGET, "Fixture trade bow"),
+                        (projects::RECIPE, RECIPE),
+                        (projects::OWNED, "1 Chaos Orb"),
+                        (projects::LEAGUE, "Fixture League"),
+                        (projects::UNIT, "Exalted Orb"),
+                        (projects::CAP, "invalid"),
+                        (projects::BASE_PAID, "3"),
+                        (projects::OFFER, "Fixture listed bow"),
+                        (projects::PRICE, "6"),
+                    ] {
+                        label(window.item(id), &text.replace('\n', "\r\n"));
+                    }
+                    window.click(projects::SAVE);
+                    DIALOG.with(|slot| {
+                        let slot = slot.borrow();
+                        assert!(window_text(slot.as_ref().unwrap().status).contains("Spend cap"));
+                    });
+                    label(window.item(projects::CAP), "10");
+                    window.click(projects::SAVE);
+                    assert!(report().contains("Step 1"));
+                    assert!(report().contains("buying what’s still needed: 2 Exalted Orb"));
+                    assert_eq!(unsafe { IsWindowEnabled(window.item(projects::RECORD)) }, 0);
+                    paste_result()?;
+                    assert_eq!(unsafe { IsWindowEnabled(window.item(projects::RECORD)) }, 1);
+                    window.select(projects::OUTCOME, 1);
+                    label(window.item(projects::PAID), "2");
+                    window.click(projects::RECORD);
+                    assert!(report().contains("Last recorded · Step 1 · Retry"));
+                    assert!(report().contains("Current item · Fixture Storm"));
+                    assert_eq!(unsafe { IsWindowEnabled(window.item(projects::RECORD)) }, 0);
+                    window.click(projects::RECORD);
+                    assert!(!report().contains("#2 ·"));
+                } else {
+                    assert!(report().contains("Fixture trade bow"));
+                    assert!(report().contains("Step 2: Finish"));
+                    assert!(report().contains("Remaining budget · 5 Exalted Orb"));
+                    assert!(report().contains("Buy alternative · Exceeds remaining budget"));
+                    assert!(report().contains("Native fixture quote"));
+                    assert!(report().contains("Adds 1 to 4 Cold Damage"));
+                    window.click(projects::NEW);
+                    DIALOG.with(|slot| {
+                        slot.borrow_mut()
+                            .as_mut()
+                            .unwrap()
+                            .projects
+                            .paste_item(false, || Some(BASE.into()))
+                    })?;
+                    label(window.item(projects::TARGET), "Fixture SSF bow");
+                    label(
+                        window.item(projects::RECIPE),
+                        "Roll Cold | 1 Chaos Orb | Done | 1",
+                    );
+                    window.click(projects::SAVE);
+                    assert!(report().contains("SSF · Planning"));
+                    assert!(report().contains("Still needed for next attempt · 1 Chaos Orb"));
+                    paste_result()?;
+                    window.click(projects::RECORD);
+                    assert!(report().contains("RECIPE COMPLETE"));
+                    assert!(report().contains("Recorded materials consumed · 1 Chaos Orb"));
+                    assert!(!report().contains("BUDGET"));
+                    window.select(projects::PROJECTS, 1);
+                    assert!(report().contains("Fixture trade bow"));
+                    assert!(report().contains("Step 2: Finish"));
+                }
+            }
             "craft-eligibility" => {
                 use crate::craft_eligibility::tests::HYBRID_BOW;
 
@@ -6526,6 +6688,7 @@ mod tests {
                         Section::Currency,
                         Section::FilterProtection,
                         Section::CraftEligibility,
+                        Section::CraftProject,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {

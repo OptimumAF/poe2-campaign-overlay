@@ -18,6 +18,8 @@ mod craft_check;
 #[cfg(windows)]
 mod craft_eligibility;
 #[cfg(windows)]
+mod craft_project;
+#[cfg(windows)]
 mod craft_window;
 #[cfg(windows)]
 mod currency_exchange;

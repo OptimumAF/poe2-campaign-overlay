@@ -68,7 +68,7 @@ fn name_of(id: &str) -> &str {
         .unwrap_or(id)
 }
 
-fn market_eq(a: &str, b: &str) -> bool {
+pub(crate) fn market_eq(a: &str, b: &str) -> bool {
     match (base_id(a), base_id(b)) {
         (Some(left), Some(right)) => left == right,
         (None, None) => a.eq_ignore_ascii_case(b),
@@ -187,7 +187,22 @@ impl Units {
     }
 
     pub fn text(self) -> String {
-        format_ratio(self.0.into(), SCALE.into())
+        Self::total_text(self.scaled())
+    }
+
+    pub fn scaled(self) -> u128 {
+        self.0.into()
+    }
+
+    pub fn total_text(scaled: u128) -> String {
+        format_ratio(scaled, SCALE.into())
+    }
+
+    pub fn normalize(count: u32, given: u128, received: u128) -> u128 {
+        let numerator = u128::from(count) * received * u128::from(SCALE);
+        // Round once per recorded line. Keep a positive value distinguishable
+        // from zero even below the precision used for budgets.
+        ((numerator + given / 2) / given).max(1)
     }
 }
 
@@ -555,6 +570,15 @@ impl Hour {
             Err(
                 "This hour has no market data for the selected league. Check its name or load another completed hour.",
             )
+        }
+    }
+
+    pub fn supported_volumes(&self, pair: &Pair) -> Option<(u64, u64)> {
+        match self.volumes(pair).ok()? {
+            (Some(given), Some(received)) if given.min(received) >= MIN_VOLUME => {
+                Some((given, received))
+            }
+            _ => None,
         }
     }
 

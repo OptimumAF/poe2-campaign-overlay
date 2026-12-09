@@ -33,6 +33,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | Trade Search | Create search briefs, record comparable asks with their source and date, and keep SSF wanted-item checklists. |
 | Protect Wanted Bases | Save exact bases per campaign profile, compare filter strictness, and export a reversible copy with a visible drop style. [Filter protection](docs/filter-protection.md) |
 | Craft Eligibility | Check a copied bow for open affix slots, selected tier breakpoints, and compatible Exalted Orb variants. [Craft Eligibility](docs/craft-eligibility.md) |
+| Craft Projects | Plan a branching recipe, track the actual item and spend after each attempt, and compare the next attempt with a purchase. SSF projects use materials. [Craft Projects](docs/craft-projects.md) |
 | Currency Converter | Convert currency stacks in both directions from saved manual quotes or a selected PoE 2 league’s completed exchange hour. [Currency Converter](docs/currency-converter.md) |
 | Item Tools | Find and favorite tools, return to recent tools, and pin one tool result to the campaign HUD. [Item Tools](docs/item-tools.md) |
 

@@ -20,10 +20,11 @@ pub enum Tool {
     Trade,
     Currency,
     Eligibility,
+    CraftProject,
 }
 
 impl Tool {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Inspect,
         Self::Compare,
         Self::Waystone,
@@ -32,6 +33,7 @@ impl Tool {
         Self::Trade,
         Self::Currency,
         Self::Eligibility,
+        Self::CraftProject,
     ];
 
     pub fn title(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Tool {
             Self::Trade => "Trade Search",
             Self::Currency => "Currency Converter",
             Self::Eligibility => "Craft Eligibility",
+            Self::CraftProject => "Craft Projects",
         }
     }
 
@@ -63,6 +66,9 @@ impl Tool {
             }
             Self::Spirit => {
                 "Find Spirit costs and skill requirements by weapon set.\r\n\r\nNeeds manually entered values for the selected set."
+            }
+            Self::CraftProject => {
+                "Plan a recipe, record attempts and keep the actual result. Compare your remaining budget with a purchase or plan an SSF craft in materials."
             }
             Self::Eligibility => {
                 "Check whether an Exalted Orb can roll a selected modifier on a copied bow. Shows open affix slots and item-level breakpoints."
@@ -86,6 +92,7 @@ impl Tool {
             Self::Trade => "rare market listings comparable prices budget buy ssf",
             Self::Currency => "exchange orbs rates stacks conversion",
             Self::Eligibility => "craft crafting exalted orb prefix suffix simulator",
+            Self::CraftProject => "craft crafting recipe ledger attempts materials budget ssf",
         }
     }
 }
@@ -201,6 +208,7 @@ mod tests {
                 Tool::Trade,
                 Tool::Currency,
                 Tool::Eligibility,
+                Tool::CraftProject,
             ],
         );
         assert_eq!(prefs.search("DPS swap"), [Tool::Compare]);
