@@ -20,6 +20,8 @@ mod craft_window;
 #[cfg(windows)]
 mod currency_exchange;
 #[cfg(windows)]
+mod filter_protection;
+#[cfg(windows)]
 mod gear_compare;
 mod guide;
 mod guide_progress;

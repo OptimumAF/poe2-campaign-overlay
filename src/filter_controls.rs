@@ -81,7 +81,7 @@ impl FilterControls {
         let heading =
             |title, x, y, width| control(window, w!("STATIC"), title, (x, y, width, 20), 0, 0);
         let headings = [
-            heading("Local filter file", 222, 194, 595)?,
+            heading("Local filter file", 222, 194, 411)?,
             heading("Drop facts · ? if unknown", 222, 247, 222)?,
             heading("Visibility, style and rule evidence", 457, 247, 360)?,
         ];
@@ -128,6 +128,10 @@ impl FilterControls {
             EnableWindow(self.buttons[2], i32::from(inspected));
             EnableWindow(self.buttons[3], i32::from(self.selection.is_some()));
         }
+    }
+
+    pub(super) fn selected(&self) -> Option<&std::path::Path> {
+        self.selection.as_deref()
     }
 
     pub(super) fn select_file(&mut self, path: PathBuf) {

@@ -31,6 +31,7 @@ A Windows companion that follows your PoE 2 campaign, tracks permanent rewards p
 | Inspect Item and Compare Gear | Inspect a copied item, check if it matches a wanted base, review salvage or disenchant options, or compare it with equipped gear. [Item decision](docs/item-decision.md) |
 | Waystone Check, Spirit Check, and Loot Filter Trace | Check Waystones and Tablets against saved thresholds, calculate Spirit headroom per weapon set, and trace which rules match in a local filter. |
 | Trade Search | Create search briefs, record comparable asks with their source and date, and keep SSF wanted-item checklists. |
+| Protect Wanted Bases | Save exact bases per campaign profile, compare filter strictness, and export a reversible copy with a visible drop style. [Filter protection](docs/filter-protection.md) |
 | Currency Converter | Convert currency stacks in both directions from saved manual quotes or a selected PoE 2 league’s completed exchange hour. [Currency Converter](docs/currency-converter.md) |
 | Item Tools | Find and favorite tools, return to recent tools, and pin one tool result to the campaign HUD. [Item Tools](docs/item-tools.md) |
 

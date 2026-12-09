@@ -1,5 +1,7 @@
 # Trace a loot filter
 
+To keep wanted drops visible in a separate filter, choose [Protect wanted bases](filter-protection.md).
+
 1. Open **Item Tools → Loot Filter Trace** from Settings or the waiting screen.
 2. Choose **Open filter** and select a local PoE 2 `.filter` file.
 3. Use **Paste item**, **Use inspected item**, or enter the drop facts by hand. Leave uncertain values as `?`. Set **AreaLevel** to the level of the area where the item dropped, and **ItemLevel** to the item's own level.

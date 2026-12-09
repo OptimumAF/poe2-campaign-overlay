@@ -46,7 +46,8 @@ fn field_kind(key: &str) -> Option<Kind> {
         | "BaseDefencePercentile"
         | "UnidentifiedItemTier" => Kind::Count,
         "Rarity" => Kind::Rarity,
-        "Identified" | "Corrupted" | "Mirrored" | "AlwaysShow" | "HasImplicitMod" => Kind::Flag,
+        "Identified" | "Corrupted" | "Mirrored" | "AlwaysShow" | "HasImplicitMod"
+        | "AnyEnchantment" | "HasVaalUniqueMod" | "IsVaalUnique" | "TwiceCorrupted" => Kind::Flag,
         _ => return None,
     })
 }
@@ -190,6 +191,7 @@ enum Check {
         values: Vec<String>,
     },
     Unknown(&'static str),
+    GameOnly,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,8 +210,12 @@ impl Condition {
             values,
         } = &self.check
         else {
-            let Check::Unknown(reason) = self.check else {
-                unreachable!()
+            let reason = match self.check {
+                Check::Unknown(reason) => reason,
+                Check::GameOnly => {
+                    "Requires modifier names known in the ground state. Copied affixes cannot establish this."
+                }
+                Check::Field { .. } => unreachable!(),
             };
             return (Truth::Unknown, reason.into());
         };
@@ -233,7 +239,9 @@ impl Condition {
                     .unwrap()
                     .cmp(&values[0].parse().unwrap()),
             ),
-            Kind::Rarity => op.test(rarity(value).cmp(&rarity(&values[0]))),
+            Kind::Rarity => values
+                .iter()
+                .any(|wanted| op.test(rarity(value).cmp(&rarity(wanted)))),
             Kind::Flag => op.test(flag(value).cmp(&flag(&values[0]))),
         };
         (
@@ -275,6 +283,7 @@ struct Action {
     field: usize,
     value: Option<String>,
     at: At,
+    malformed: bool,
 }
 struct Block {
     at: At,
@@ -346,8 +355,51 @@ fn join<'a>(left: &mut Option<State<'a>>, right: State<'a>) {
 
 pub struct Filter(Vec<Entry>);
 
+struct LoadedFilter {
+    filter: Filter,
+    expanded: Option<Expanded>,
+    folder: PathBuf,
+    imports: usize,
+}
+
+#[cfg(windows)]
+pub struct FilterSnapshot {
+    pub filter: Filter,
+    pub text: String,
+    pub revision: String,
+    pub source_dir: PathBuf,
+    pub imports: usize,
+    pub custom_sound: bool,
+}
+
+#[derive(Default)]
+struct Expanded {
+    text: String,
+    versions: Vec<String>,
+    custom_sound: bool,
+}
+
 impl Filter {
     pub fn load(selected: &Path) -> io::Result<Self> {
+        Self::load_source(selected, false).map(|loaded| loaded.filter)
+    }
+
+    #[cfg(windows)]
+    pub fn snapshot(selected: &Path) -> io::Result<FilterSnapshot> {
+        let loaded = Self::load_source(selected, true)?;
+        let expanded = loaded.expanded.expect("snapshot collecting enabled");
+        let revision = crate::storage::fingerprint(expanded.versions.join("\n").as_bytes())?;
+        Ok(FilterSnapshot {
+            filter: loaded.filter,
+            text: expanded.text,
+            revision,
+            source_dir: loaded.folder,
+            imports: loaded.imports,
+            custom_sound: expanded.custom_sound,
+        })
+    }
+
+    fn load_source(selected: &Path, expand: bool) -> io::Result<LoadedFilter> {
         if !filter_extension(selected) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -372,23 +424,98 @@ impl Filter {
             entries: Vec::new(),
             bytes: FILTER_LIMIT,
             imports: 0,
+            expanded: expand.then(Expanded::default),
         };
         loader.read(primary.clone())?;
-        Ok(Self(loader.entries))
+        Ok(LoadedFilter {
+            filter: Self(loader.entries),
+            expanded: loader.expanded,
+            folder: root.to_owned(),
+            imports: loader.imports,
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn generated_rules(text: &str) -> Self {
+        let root = Path::new("");
+        let mut loader = Loader {
+            root,
+            parents: Vec::new(),
+            entries: Vec::new(),
+            bytes: FILTER_LIMIT,
+            imports: 0,
+            expanded: None,
+        };
+        loader.parse_text(&Arc::new(PathBuf::from("Wanted base rules")), text);
+        Self(loader.entries)
+    }
+
+    #[cfg(windows)]
+    pub fn issues(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Gap(at, reason) => Some(format!("{at} · {reason}")),
+                Entry::Block(block) => {
+                    if let Some(condition) = block.conditions.iter().find_map(|condition| {
+                        if let Check::Unknown(reason) = condition.check {
+                            Some(format!("{} · {} · {reason}", condition.at, condition.text))
+                        } else {
+                            None
+                        }
+                    }) {
+                        Some(condition)
+                    } else {
+                        block
+                            .actions
+                            .iter()
+                            .find(|action| action.malformed)
+                            .map(|action| {
+                                format!("{} · Unsupported {}", action.at, LABELS[action.field])
+                            })
+                    }
+                }
+                _ => None,
+            })
+            .take(8)
+            .collect()
+    }
+
+    #[cfg(windows)]
+    pub fn summary(&self, prefix: Option<&Self>, facts: &Facts) -> String {
+        let entries = prefix
+            .into_iter()
+            .flat_map(|prefix| &prefix.0)
+            .chain(&self.0);
+        Self::trace_entries(entries, facts, false)
     }
 
     pub fn trace(&self, facts: &Facts) -> String {
+        Self::trace_entries(self.0.iter(), facts, true)
+    }
+
+    fn trace_entries<'a>(
+        entries: impl Iterator<Item = &'a Entry>,
+        facts: &Facts,
+        include_log: bool,
+    ) -> String {
         let mut running = Some(DEFAULTS.map(|text| Value::known(text, None)));
         let mut stopped = None;
         let mut log = TraceLog::default();
         let mut first_gap = None;
-        for entry in &self.0 {
+        for entry in entries {
             let Some(state) = running else { break };
             match entry {
-                Entry::Note(at, note) => log.record(true, format!("{at} · {note}")),
+                Entry::Note(at, note) => {
+                    if include_log {
+                        log.record(true, format!("{at} · {note}"));
+                    }
+                }
                 Entry::Gap(at, reason) => {
                     first_gap.get_or_insert((at, reason));
-                    log.record(true, format!("{at} · Unresolved · {reason}"));
+                    if include_log {
+                        log.record(true, format!("{at} · Unresolved · {reason}"));
+                    }
                     let unknown = [Value::Unknown; FIELDS];
                     running = Some(unknown);
                     join(&mut stopped, unknown);
@@ -401,12 +528,14 @@ impl Filter {
                         Truth::Unknown => "Possible match",
                     };
                     let flow = if block.continues { " · Continue" } else { "" };
-                    log.record(
-                        truth != Truth::No,
-                        format!("{} · {verb} {}{flow}", block.at, block.visibility),
-                    );
-                    for reason in reasons.lines().filter(|line| !line.is_empty()) {
-                        log.record(truth != Truth::No, reason.into());
+                    if include_log {
+                        log.record(
+                            truth != Truth::No,
+                            format!("{} · {verb} {}{flow}", block.at, block.visibility),
+                        );
+                        for reason in reasons.lines().filter(|line| !line.is_empty()) {
+                            log.record(truth != Truth::No, reason.into());
+                        }
                     }
                     if truth == Truth::No {
                         continue;
@@ -424,15 +553,17 @@ impl Filter {
                                     Value::known(value, Some(&action.at))
                                 });
                         }
-                        log.record(
-                            true,
-                            format!(
-                                "  {} · {} · {}",
-                                action.at,
-                                LABELS[action.field],
-                                action.value.as_deref().unwrap_or("Unknown")
-                            ),
-                        );
+                        if include_log {
+                            log.record(
+                                true,
+                                format!(
+                                    "  {} · {} · {}",
+                                    action.at,
+                                    LABELS[action.field],
+                                    action.value.as_deref().unwrap_or("Unknown")
+                                ),
+                            );
+                        }
                     }
                     if truth == Truth::Yes {
                         running = None;
@@ -478,8 +609,10 @@ impl Filter {
                 result.push_str("Fix the reported rule or import, or choose another filter. Then trace again.\n\n");
             }
         }
-        result.push_str("\nRule order · evaluated using the given drop facts\n");
-        log.write(&mut result);
+        if include_log {
+            result.push_str("\nRule order · evaluated using the given drop facts\n");
+            log.write(&mut result);
+        }
         result
     }
 }
@@ -544,6 +677,7 @@ struct Loader<'a> {
     entries: Vec<Entry>,
     bytes: u64,
     imports: usize,
+    expanded: Option<Expanded>,
 }
 
 impl Loader<'_> {
@@ -578,11 +712,23 @@ impl Loader<'_> {
         }
         self.bytes -= text.len() as u64;
         let name = Arc::new(path.strip_prefix(self.root).unwrap_or(&path).to_owned());
+        #[cfg(windows)]
+        if let Some(expanded) = &mut self.expanded {
+            expanded
+                .versions
+                .push(crate::storage::fingerprint(text.as_bytes())?);
+        }
         self.parents.push(path);
+        self.parse_text(&name, &text);
+        self.parents.pop();
+        Ok(())
+    }
+
+    fn parse_text(&mut self, name: &Arc<PathBuf>, text: &str) {
         let mut block = None;
         for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             let at = At {
-                file: Arc::clone(&name),
+                file: Arc::clone(name),
                 line: index + 1,
             };
             if self.entries.len() >= BLOCK_LIMIT {
@@ -599,7 +745,30 @@ impl Loader<'_> {
                     .push(Entry::Gap(at, "Filter line exceeds 64 KiB.".into()));
                 continue;
             }
-            let tokens = match tokens(line) {
+            let parsed = tokens(line);
+            if let Some(expanded) = &mut self.expanded {
+                match parsed
+                    .as_deref()
+                    .ok()
+                    .and_then(|tokens| tokens.first())
+                    .map(String::as_str)
+                {
+                    Some("Import") => expanded.text.push_str("# Import expanded below\n"),
+                    command => {
+                        expanded.custom_sound |= matches!(
+                            command,
+                            Some("CustomAlertSound" | "CustomAlertSoundOptional")
+                        ) && parsed
+                            .as_deref()
+                            .ok()
+                            .and_then(|tokens| tokens.get(1))
+                            .is_none_or(|arg| arg != "None");
+                        expanded.text.push_str(line);
+                        expanded.text.push('\n');
+                    }
+                }
+            }
+            let tokens = match parsed {
                 Ok(tokens) if tokens.is_empty() => continue,
                 Ok(tokens) => tokens,
                 Err(reason) => {
@@ -641,8 +810,6 @@ impl Loader<'_> {
             }
         }
         self.flush(&mut block);
-        self.parents.pop();
-        Ok(())
     }
 
     fn flush(&mut self, block: &mut Option<Block>) {
@@ -718,13 +885,13 @@ impl Loader<'_> {
     }
 }
 
-fn filter_extension(path: &Path) -> bool {
+pub fn filter_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("filter"))
 }
 
-fn local_path(path: &Path) -> bool {
+pub fn local_path(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::Prefix;
@@ -744,13 +911,27 @@ fn parse_line(block: &mut Block, at: At, tokens: &[String]) {
         return;
     }
     if let Some((field, value)) = style(key, args) {
-        block.actions.push(Action { field, value, at });
+        let custom_sound = field == 8
+            && matches!(args.len(), 1 | 2)
+            && !args[0].trim().is_empty()
+            && args
+                .get(1)
+                .is_none_or(|volume| volume.parse::<u16>().is_ok_and(|value| value <= 300));
+        let malformed = value.is_none() && !custom_sound;
+        block.actions.push(Action {
+            field,
+            value,
+            at,
+            malformed,
+        });
         return;
     }
     let mut check = if matches!(key, "HasExplicitMod" | "HasEnchantment") {
-        Check::Unknown(
-            "Requires modifier names known in the ground state. Copied affixes cannot establish this.",
-        )
+        if named_condition(args) {
+            Check::GameOnly
+        } else {
+            Check::Unknown("Unsupported modifier condition operands.")
+        }
     } else if let Some(kind) = field_kind(key) {
         condition(key, kind, args).unwrap_or(Check::Unknown("Unsupported condition operands."))
     } else {
@@ -778,6 +959,35 @@ fn parse_line(block: &mut Block, at: At, tokens: &[String]) {
     });
 }
 
+fn named_condition(args: &[String]) -> bool {
+    let Some(first) = args.first() else {
+        return false;
+    };
+    let names = if let Some(op) = [">=", "<=", "==", "=", ">", "<", "!="]
+        .into_iter()
+        .find(|op| first.starts_with(op))
+    {
+        let count = &first[op.len()..];
+        if count.is_empty() {
+            if args
+                .get(1)
+                .is_none_or(|value| value.parse::<u32>().is_err())
+            {
+                return false;
+            }
+            &args[2..]
+        } else {
+            if count.parse::<u32>().is_err() {
+                return false;
+            }
+            &args[1..]
+        }
+    } else {
+        args
+    };
+    !names.is_empty() && names.iter().all(|name| !name.trim().is_empty())
+}
+
 fn condition(key: &str, kind: Kind, args: &[String]) -> Option<Check> {
     let mut values: Vec<_> = args.iter().map(String::as_str).collect();
     let first = *values.first()?;
@@ -794,8 +1004,11 @@ fn condition(key: &str, kind: Kind, args: &[String]) -> Option<Check> {
             values[0] = suffix;
         }
     }
+    let list = kind == Kind::Text
+        || kind == Kind::Rarity
+            && matches!(op, Operator::Default | Operator::Equal | Operator::Exact);
     if values.is_empty()
-        || kind != Kind::Text && values.len() != 1
+        || !list && values.len() != 1
         || !values.iter().all(|v| valid_value(kind, v))
     {
         return None;
@@ -927,7 +1140,10 @@ fn style(key: &str, args: &[String]) -> Option<(usize, Option<String>)> {
                 None
             },
         ),
-        "DisableDropSound" => (9, args.is_empty().then(|| "Disabled".into())),
+        "DisableDropSound" => (
+            9,
+            (args.is_empty() || none("True")).then(|| "Disabled".into()),
+        ),
         "EnableDropSound" => (9, args.is_empty().then(|| "Enabled".into())),
         "DisableDropSoundIfAlertSound" => (
             10,

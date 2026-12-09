@@ -1,0 +1,14 @@
+# Protect wanted bases
+
+Open **Item Tools → Filter Trace → Protect wanted bases**. The list belongs to the active campaign profile, so a league-start or Solo Self-Found profile can keep its own targets.
+
+1. Choose the local **Base filter** to protect. To see how another strictness handles the same drops, choose **Compare strictness** and select a second file. Only the base filter is exported.
+2. Enter the exact English base name, choose a rarity if it matters, and optionally enter a minimum item level. **Save wanted base** adds the rule or updates the matching base. You can keep up to eight bases. Select a row to remove it.
+3. Choose **Preview / rebase**. The report compares the original and proposed results at several area and item levels. It includes below-level, off-rarity, and unrelated-drop checks where applicable. Scroll to **Added rules (+)** for the exact changes. Unsupported rules and required imports the overlay cannot read block export. An **Unknown** result for the original can also mean the sample lacks a ground fact needed by a valid rule.
+4. Choose **Export filter** and give it a new `.filter` filename. Use the folder button next to **Options → Game → Item Filter** in PoE 2 to find the game’s filter folder. Move the export there if needed, select it in the dropdown, and press reload. Check that the game accepts the file. The preview checks rule behavior with the supplied facts. Confirm that the base exists in your game patch. [PoE 2 item filter guide](https://www.poe2wiki.net/wiki/Item_filter)
+
+The exported filter adds exact-match **Show** rules at the top. Matching drops get an amber label, a yellow diamond, and built-in alert sound #2 at volume 150. Other drops continue through the original rules. The overlay expands local imports in order into the new copy, preserving their rules and styles. Optional imports that are absent are skipped. If the source uses custom sounds, save beside that source and keep its sound files with the filter. [GGG filter syntax](https://www.pathofexile.com/item-filter/about)
+
+Choose **Preview / rebase** again after updating the base or comparison filter. An export checks that both reviewed files and their imports still match the preview. **Rollback** becomes available after two different exports. It checks the previous export and saves its contents under a fresh filename. Select that copy in the game and reload. The original filter and prior copies stay on disk.
+
+For console or cloud clients, choose **Account filters**, sign in to the linked account, and choose **Path of Exile 2** in the official editor. Paste the exported filter text and validate it before saving, then select the account filter in game. Local custom sound files may need to be replaced with built-in sounds for use on other devices. [Official account filter editor](https://www.pathofexile.com/item-filter/create/) · [FilterBlade for PoE 2](https://www.filterblade.xyz/?game=Poe2)

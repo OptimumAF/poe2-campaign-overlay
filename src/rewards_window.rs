@@ -73,6 +73,9 @@ use currency_controls::CurrencyControls;
 #[path = "filter_controls.rs"]
 mod filter_controls;
 use filter_controls::FilterControls;
+#[path = "filter_protection_controls.rs"]
+mod filter_protection_controls;
+use filter_protection_controls as protection;
 #[path = "gear_controls.rs"]
 mod gear_controls;
 use gear_controls::CompareControls;
@@ -262,6 +265,7 @@ enum Section {
     GuideUpdates,
     Profiles,
     Currency,
+    FilterProtection,
 }
 
 impl Section {
@@ -279,11 +283,11 @@ impl Section {
     }
 
     fn item_tool(self) -> bool {
-        self == Self::Tools || self.tool().is_some()
+        matches!(self, Self::Tools | Self::FilterProtection) || self.tool().is_some()
     }
 
     fn has_tool_context(self) -> bool {
-        self.item_tool() && self != Self::Currency
+        self.item_tool() && !matches!(self, Self::Currency | Self::FilterProtection)
     }
 
     fn has_campaign_details(self) -> bool {
@@ -358,6 +362,7 @@ struct Dialog {
     guide_updates: UpdateControls,
     profiles: ProfileControls,
     currency: CurrencyControls,
+    protection: protection::ProtectionControls,
     pace: PaceControls,
     timer: TimerControls,
     details_revealed: bool,
@@ -1521,6 +1526,12 @@ impl Dialog {
         let guide_updates = UpdateControls::new(window, progress_path.clone())?;
         let profiles = ProfileControls::new(window, progress_path.clone())?;
         let currency = CurrencyControls::new(window, progress_path.clone())?;
+        let protection = protection::ProtectionControls::new(
+            window,
+            progress_path
+                .as_deref()
+                .map(|path| paired_file(path, "filter-protection")),
+        )?;
         let pace = PaceControls::new(window)?;
         let timer = TimerControls::new(window, progress_path.clone())?;
         let mut dialog = Self {
@@ -1583,6 +1594,7 @@ impl Dialog {
             guide_updates,
             profiles,
             currency,
+            protection,
             pace,
             timer,
             details_revealed: false,
@@ -1728,6 +1740,14 @@ impl Dialog {
                     ),
                     (waystone_controls::SEARCH_PREVIEW, "Stash search preview"),
                     (filter_controls::PATH, "Loaded loot filter path"),
+                    (protection::LIST, "Wanted bases in this campaign profile"),
+                    (protection::BASE, "Exact English base name"),
+                    (protection::RARITY, "Wanted rarity"),
+                    (protection::LEVEL, "Minimum wanted item level"),
+                    (
+                        protection::REPORT,
+                        "Filter rule changes and sample outcomes",
+                    ),
                     (filter_controls::FACTS, "Copied item facts"),
                     (filter_controls::REPORT, "Loot filter trace report"),
                     (spirit_controls::WEAPON_SET, "Weapon set to calculate"),
@@ -1875,6 +1895,9 @@ impl Dialog {
         }
         if page == Section::Currency {
             self.currency.enter();
+        }
+        if page == Section::FilterProtection {
+            self.protection.enter(self.filter.selected());
         }
         if page == Section::Profiles {
             self.profiles.enter();
@@ -2227,6 +2250,7 @@ impl Dialog {
             Section::GuideUpdates => self.guide_updates.first(),
             Section::Profiles => self.profiles.first(),
             Section::Currency => self.currency.first(),
+            Section::FilterProtection => self.protection.first(),
         }
     }
 
@@ -2783,6 +2807,10 @@ impl Dialog {
                 "Campaign Pace",
                 "Compare character and area levels, with optional XP and pace guidance.",
             ),
+            Section::FilterProtection => (
+                "Protect Wanted Bases",
+                "Keep chosen drops visible in a separate copy of your loot filter.",
+            ),
             Section::Currency => (
                 "Currency Converter",
                 "Convert a stack using your own quote or a completed PoE 2 exchange hour.",
@@ -3231,6 +3259,9 @@ impl Dialog {
         if self.page == Section::Currency {
             self.currency.paint(dc);
         }
+        if self.page == Section::FilterProtection {
+            self.protection.paint(dc);
+        }
     }
 
     fn draw_button(&self, item: &DRAWITEMSTRUCT) -> bool {
@@ -3274,6 +3305,9 @@ impl Dialog {
                         .map_or("", |&(_, label)| label),
                     false,
                 )
+            }
+            id if protection::button_title(id).is_some() => {
+                (protection::button_title(id).unwrap_or_default(), false)
             }
             id if currency_controls::button_title(id).is_some() => (
                 currency_controls::button_title(id).unwrap_or_default(),
@@ -3408,6 +3442,7 @@ impl Dialog {
             || gear_controls::button_title(item.CtlID as u16).is_some()
             || waystone_controls::button_title(item.CtlID as u16).is_some()
             || filter_controls::button_title(item.CtlID as u16).is_some()
+            || protection::button_title(item.CtlID as u16).is_some()
             || self.spirit.button_title(item.CtlID as u16).is_some()
             || self.hub.button_title(item.CtlID as u16).is_some()
             || self.trade.button(item.CtlID as u16).is_some()
@@ -3571,6 +3606,8 @@ impl Dialog {
                 ASCENDANCY_NAV => Some(Section::Ascendancy),
                 CAMPAIGN_NAV | guide_update_controls::BACK => Some(Section::Campaign),
                 guide_update_controls::OPEN => Some(Section::GuideUpdates),
+                protection::OPEN => Some(Section::FilterProtection),
+                protection::BACK => Some(Section::Filter),
                 timer_controls::OPEN => Some(Section::Timer),
                 timer_controls::BACK => Some(Section::Overlay),
                 pace_controls::OPEN => Some(Section::Pace),
@@ -3834,6 +3871,11 @@ impl Dialog {
                 }
                 _ => return None,
             }
+            return Some(());
+        }
+        if self.page == Section::FilterProtection {
+            self.protection.command(id, notification)?;
+            self.refresh_status(None);
             return Some(());
         }
         if self.page == Section::Currency {
@@ -4103,6 +4145,10 @@ impl Dialog {
             self.inspect.item.current().is_some(),
         );
         self.currency.show(self.page == Section::Currency);
+        self.protection.show(
+            self.page == Section::FilterProtection,
+            self.page == Section::Filter,
+        );
         self.hub.show(
             self.page == Section::Tools,
             self.page.tool().is_some() && self.page != Section::Currency,
@@ -4256,6 +4302,12 @@ impl Dialog {
                 "The signed gap is character level minus area level.".into()
             } else {
                 self.pace.status.clone()
+            }
+        } else if self.page == Section::FilterProtection {
+            if self.protection.status.is_empty() {
+                "The original filter stays intact. Choose a new filename when you export.".into()
+            } else {
+                self.protection.status.clone()
             }
         } else if self.page == Section::Currency {
             if self.currency.status.is_empty() {
@@ -4444,6 +4496,11 @@ unsafe extern "system" fn window_proc(
                         }
                         Section::Town => dialog.request_tracking(),
                         Section::Campaign => dialog.request_campaign(),
+                        Section::FilterProtection => {
+                            if dialog.protection.pulse() {
+                                dialog.refresh_status(None);
+                            }
+                        }
                         Section::Currency => {
                             if dialog.currency.pulse() {
                                 dialog.refresh_status(None);
@@ -4523,6 +4580,7 @@ unsafe extern "system" fn window_proc(
                         i32::from(waystone_controls::SEARCH_PREVIEW),
                         i32::from(filter_controls::PATH),
                         i32::from(filter_controls::REPORT),
+                        i32::from(protection::REPORT),
                         i32::from(spirit_controls::BREAKDOWN),
                         i32::from(trade_controls::STAT_TEXT),
                         i32::from(trade_controls::REPORT),
@@ -4703,6 +4761,7 @@ unsafe extern "system" fn window_proc(
                         22 => Section::GuideUpdates,
                         23 => Section::Profiles,
                         24 => Section::Currency,
+                        25 => Section::FilterProtection,
                         _ => Section::Overlay,
                     });
                 }
@@ -6365,6 +6424,7 @@ mod tests {
                         Section::GuideUpdates,
                         Section::Profiles,
                         Section::Currency,
+                        Section::FilterProtection,
                     ] {
                         unsafe { SendMessageW(window.0, REVEAL_PAGE, section as usize, 0) };
                         DIALOG.with(|slot| {
