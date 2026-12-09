@@ -1,5 +1,21 @@
 # Windows UI review
 
+## Locked HUD pass · `13049f34fe8df33808549a70299e0e2295f2d25b`
+
+A source review of the locked HUD found two automatic failures. Locking made only the objective rows click-through. The header window was still interactive: it holds the title, the hover toolbar, and the resume, review, detour, spoiler, landmark, town, boss-prep and ascendancy rows. Its default `WM_NCHITTEST` returned `HTCAPTION`, so a click or drag over the top of a locked HUD moved the HUD instead of reaching PoE 2. Hover is polled with `GetCursorPos`, and the locked HUD still showed the toolbar, shifted the title and displayed the Pin explanation. One test asserted the Pin explanation while locked.
+
+The patch makes the live header `WS_EX_TRANSPARENT` while locked, both at startup and on every lock change, with `HTTRANSPARENT` as a backstop. It routes every hover consumer through `hover_position`, ignores locked header clicks, and draws a static lock glyph in place of the toolbar. Locking shows a 10-second notice naming the unlock path. Settings now labels the control **Lock HUD · clicks reach PoE 2** and explains it above the tracking panel. The [locked HUD contract](ui-guide.md#locked-hud-contract) and [gate](ui-acceptance.md#locked-hud-gate) record the rules.
+
+### Independent Windows verification
+
+Claude's headless session could not run Cargo. A local Windows build passed formatting, Clippy with warnings denied, and 171 tests, with one existing test ignored. The native Settings layout test measured the lock checkbox text at simulated 96, 144, and 192 DPI. The final patch also lets the locked desktop preview drag through places previously occupied by hidden toolbar buttons.
+
+The baseline and candidate release binaries ran with separate synthetic profiles on an isolated Windows desktop. With the baseline locked, Windows selected the HUD at the center of its header and reached the fixture game through the objectives. With the candidate locked, Windows selected the fixture game across the header, edges, objectives, and pinned result. The preview unlocked through its glyph. The Settings lock survived a process restart and the checkbox unlocked the HUD again. The fixture also recovered from missing, unreadable, and rotated logs.
+
+All four HUD modes remain unscored. Live PoE 2 focus, physical clicks, wheel input and drags, readability in bright terrain and combat, and overlap with active game UI still require a player-controlled session. The full-application inventory records additional surfaces that still need individual evaluation. Earlier scores remain historical. The original report and verification evidence are under `.build/ui-qa/claude-opus55-20261209/` in the checkout that ran this pass.
+
+## Earlier review
+
 Reviewed the application against main at `aba256272dbb18ca201699f7277e437d34de3e00`. Open issue context included #11, #18, #19, #38, #61, #64, #70 and #85. The installed beta was kept separate. Fixture builds, inputs and captures belong under `.build/ui-qa` and are ignored by Git.
 
 Scores are provisional. They use task clarity, readability, interaction, display and accessibility, and finish in that order, with the weights in [UI acceptance](ui-acceptance.md). A dash means the surface lacks sufficient native evidence for a score. Scored surfaces still need their listed checks before clearing the release gate.

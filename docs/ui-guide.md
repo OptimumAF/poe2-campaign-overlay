@@ -1,6 +1,25 @@
 # Native UI guide
 
-The campaign HUD is for quick reading during play. Put the destination and next action before details, use explicit labels for optional rewards and notices, and keep longer evidence in Settings. Keep passive feedback nonactivating. HUD controls belong in the header and the locked objective body passes clicks through. Use text as well as color for a match, warning, completion, or selection.
+The campaign HUD is for quick reading during play. Put the destination and next action before details, use explicit labels for optional rewards and notices, and keep longer evidence in Settings. Keep passive feedback nonactivating. HUD controls belong in the header and appear on hover only while unlocked. Use text as well as color for a match, warning, completion, or selection.
+
+## Locked HUD contract
+
+A locked HUD belongs to the game. [windows.rs](../src/windows.rs) enforces this in three places. Keep all three when you add a HUD feature.
+
+| Concern | Rule | Code |
+| --- | --- | --- |
+| Input | Every HUD window is `WS_EX_LAYERED \| WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE` while locked. That covers the header and notices, the objectives, and the pinned result. Clicks, wheel and drags reach PoE 2. | `header_style`, `task_style`, `set_objectives_locked`; header `WM_NCHITTEST` returns `HTTRANSPARENT` when `passes_input()` |
+| Hover | Hover is polled with `GetCursorPos`, so transparency alone does not silence it. Locked hover yields no toolbar, explanation, highlight or layout change. | `hover_position` filters every hover consumer: `poll_window` and `update_hover` |
+| Clicks | `click_header`, `click_task` and `defer_task` return early while locked. Only the desktop preview can reach a locked header, and there only its lock glyph responds. | `click_header` |
+
+A locked HUD shows a static lock glyph in place of the hover toolbar. Locking from the header shows a 10-second notice with the unlock path (`LOCK_NOTICE`). Paging with `[` and `]` uses raw input and keeps working while PoE 2 has focus. The player unlocks from **Overlay Settings → Lock HUD**, reached from the Start shortcut or by reopening Campaign Overlay and choosing **Settings**. The lock persists in campaign progress.
+
+**Adding a HUD feature.** Choose its rank, lifetime and retrieval before drawing it.
+
+1. *Rank.* `Overlay::draw` lays the HUD out top to bottom, and that order is the priority. Header (act, page, title) → resume, reward review, detour or return, spoiler, landmark, town, boss prep and ascendancy rows → travel line → objectives (compact: the next objective only) → next or destination line → cleanup, landmark and boss detail → timer → quest reminders → beta screen hint → unlocked hover explanation → pace → one muted notice line (lock notice, preview help or coverage) → pinned tool result. Every row above the objectives pushes the next action down. Give a new row a place there only if it changes the player's next decision. Otherwise put it below the objectives or in Settings.
+2. *Lifetime.* Passive rows must not change unless the underlying state changes. Give transient rows a timer in `poll_window`, as `RESUME_TIME` and `LOCK_NOTICE_TIME` do, and clear them when the page or character changes. A locked player cannot click to dismiss, so a timer is the dismissal path.
+3. *Retrieval.* A locked row cannot be clicked, so every detail it hides must be reachable from Settings or the owning tool. Name that place in the row or in its Settings page.
+4. *Tests.* Extend `overlay_renders_every_page_with_compact_rows_and_hover_only_controls` with the row's height in full and compact modes. Assert that a locked `click_header` on it changes nothing.
 
 Settings and tools share the dark canvas, grouped navigation, owner-drawn buttons, and bottom status area in [rewards_window.rs](../src/rewards_window.rs). Build controls with its `control` helper. Leave room for a distinct keyboard focus outline and keep the logical tab order aligned with reading order. Use [native_layout.rs](../src/native_layout.rs) for DPI, work-area fitting, and accessible names for fields whose labels are drawn by the parent. Keep context and recovery instructions visible even when a control is disabled.
 
@@ -9,7 +28,7 @@ Settings and tools share the dark canvas, grouped navigation, owner-drawn button
 - **Entry and task** · Choose Overlay & Tracking in Settings or launch Overlay Settings from Start. The page separates appearance from the current log and checklist.
 - **Immediate changes** · Changing the background, opacity or compact mode updates the sample on the page and applies to the HUD. The status explains that these changes save automatically. Disable the opacity slider unless Dimmed is selected.
 - **Recovery** · Reset HUD position restores top-center placement. Preview overlay opens a safe preview. Missing-log setup offers the Client.txt picker. A save error appears beside the settings.
-- **While tracking** · Resume following returns manual browsing to the last detected zone. Pass clicks through objectives controls the read-only HUD body. Both reflect the running HUD's state.
+- **While tracking** · Resume following returns manual browsing to the last detected zone. **Lock HUD · clicks reach PoE 2** makes the whole HUD ignore the mouse, and the line above the tracking panel explains that it unlocks here. Both controls reflect the running HUD's state and stay disabled while no HUD is running.
 - **Implementation** · `Dialog::apply_appearance`, `Dialog::update_tracking` and `Preferences::update` own these interactions. Change one persisted preference at a time so a HUD action and a Settings action can retain one another’s values.
 
 ## Setup example · Tracking readiness

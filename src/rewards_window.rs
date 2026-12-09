@@ -1526,7 +1526,7 @@ impl Dialog {
         let click_through = control(
             window,
             w!("BUTTON"),
-            "Pass clicks through objectives",
+            "Lock HUD · clicks reach PoE 2",
             (419, 540, 226, 27),
             TRACKING_LOCK,
             WS_TABSTOP | WS_DISABLED | BS_AUTOCHECKBOX as u32,
@@ -3250,7 +3250,7 @@ impl Dialog {
             draw_text(
                 dc,
                 box_at(222, 372, 817, 396),
-                "The guide hides when you minimize or close PoE 2.",
+                "The HUD hides when PoE 2 is minimized or closed. Use Lock HUD to play through it.",
                 MUTED,
                 14,
                 Font::Body,
@@ -6713,6 +6713,33 @@ mod tests {
                                     assert!(
                                         visibility.right <= reset.left,
                                         "Reset HUD position overlaps the focus checkbox at {dpi} DPI"
+                                    );
+                                    use windows_sys::Win32::Graphics::Gdi::{
+                                        GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject,
+                                    };
+                                    let lock = window.item(TRACKING_LOCK);
+                                    let mut bounds = RECT::default();
+                                    assert_ne!(GetClientRect(lock, &mut bounds), 0);
+                                    let dc = GetDC(lock);
+                                    assert!(!dc.is_null());
+                                    let font = SendMessageW(lock, WM_GETFONT, 0, 0);
+                                    let previous = SelectObject(dc, font as _);
+                                    let text = wide(&window_text(lock));
+                                    let mut measured = windows_sys::Win32::Foundation::SIZE::default();
+                                    let result = GetTextExtentPoint32W(
+                                        dc,
+                                        text.as_ptr(),
+                                        (text.len() - 1) as i32,
+                                        &mut measured,
+                                    );
+                                    SelectObject(dc, previous);
+                                    ReleaseDC(lock, dc);
+                                    assert_ne!(result, 0);
+                                    let checkbox_space = 20 * dpi as i32 / 96;
+                                    assert!(
+                                        bounds.right - bounds.left >= measured.cx + checkbox_space
+                                            && bounds.bottom - bounds.top >= measured.cy,
+                                        "Lock HUD text clipped at {dpi} DPI"
                                     );
                                 }
                                 if section == Section::Compare {

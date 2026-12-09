@@ -9,6 +9,7 @@ For a UI change, link the [UI acceptance checklist](../docs/ui-acceptance.md) an
 - [ ] Show the normal entry point, primary task, and applicable empty, invalid, stale, and recovery states.
 - [ ] Include Windows evidence at normal and high scaling, with keyboard focus or game focus where applicable.
 - [ ] Report the per-screen score, automatic failures, and any native behavior that still needs verification.
+- [ ] For a HUD change, complete the [locked HUD gate](../docs/ui-acceptance.md#locked-hud-gate). State its rank, lifetime and locked retrieval path.
 
 ## Sources
 

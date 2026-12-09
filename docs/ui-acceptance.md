@@ -19,4 +19,16 @@ Score each dimension from 0 to 10 and multiply by its weight. A screen clears th
 - For a passive HUD action, verify game focus, click-through and placement with PoE 2 open. Cover bright and dark terrain and crowded scenes. For Craft Check, verify the match, miss, expired and reduced-motion states without spending currency.
 - Identify native game observations, native fixture observations, and automated checks separately. Use synthetic input for screenshots and report any unverified condition.
 
+## Locked HUD gate
+
+Any change to [windows.rs](../src/windows.rs), the pinned result, or a HUD notice must keep the [locked HUD contract](ui-guide.md#locked-hud-contract). Each item below is an automatic failure if it breaks.
+
+- [ ] **Input.** With the HUD locked over PoE 2, a harmless left click, right click and wheel step on the header, title, a notice row, an objective, the transparent padding and the pinned result each reach the game. A drag that starts inside the HUD and ends outside reaches the game, and so does the reverse. PoE 2 keeps focus throughout.
+- [ ] **Hover.** Moving the pointer across the locked HUD shows no toolbar, explanation, highlight or text shift.
+- [ ] **Recovery.** **Overlay Settings → Lock HUD** unlocks a running HUD. After a restart the HUD comes back locked and can be unlocked the same way. **Reset HUD position** recovers an off-screen HUD.
+- [ ] **Priority.** With a resume notice, detour, reward review, timer, quest reminder and pinned result shown together in compact mode, the next objective stays visible and readable.
+- [ ] **Updates.** Repeated identical log lines do not redraw or move the HUD. Transient rows expire on their own timer.
+
+`locking_makes_the_whole_live_hud_ignore_the_pointer` and `overlay_renders_every_page_with_compact_rows_and_hover_only_controls` cover the window styles, hover suppression, locked click no-ops and stacked compact height. They cannot prove that Windows routes input to PoE 2. Record the first checklist item from a live session, or mark it **unverified**.
+
 On Windows, run `cargo test --locked`. The existing settings window test opens the real controls with synthetic data, reopens persisted settings, and sends DPI-change messages to exercise native control bounds and tab reachability. The HUD test paints the bundled route in both modes and checks real layered-window styles. Use the application’s **Preview overlay** for repeatable human inspection, and still check live focus and foreground clicks separately.

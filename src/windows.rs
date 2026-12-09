@@ -73,6 +73,9 @@ const MAX_HEIGHT: i32 = 660 + PIN_HEIGHT;
 const HEADER_HEIGHT: i32 = 37;
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 const RESUME_TIME: Duration = Duration::from_secs(12);
+const LOCK_NOTICE_TIME: Duration = Duration::from_secs(10);
+const LOCK_NOTICE: &str = "HUD locked · Unlock in Settings › Overlay & Tracking";
+const PREVIEW_LOCK_NOTICE: &str = "Locked preview · Hover stays quiet · Click the lock to unlock";
 const PREVIOUS: RECT = box_at(108, 6, 132, 31);
 const NEXT: RECT = box_at(133, 6, 157, 31);
 const SETTINGS: RECT = box_at(378, 6, 404, 31);
@@ -195,12 +198,16 @@ struct OverlayDetails {
     boss_prep_rect: Option<RECT>,
     ascendancy_rect: Option<RECT>,
     open_boss_prep: Option<String>,
+    /// Shown once after the player locks the HUD, so the unlock path is known before the
+    /// HUD stops answering the pointer.
+    lock_notice: Option<Instant>,
 }
 
 struct Overlay {
     tracker: Tracker,
     guide_updates: Option<crate::guide_update::Watch>,
     guidance: Guidance,
+    header_window: HWND,
     task_window: HWND,
     pin_window: HWND,
     pin: Option<Pin>,
@@ -457,6 +464,7 @@ pub fn run(
                 reward_profile: profile,
                 ..Guidance::default()
             },
+            header_window: null_mut(),
             task_window: null_mut(),
             pin_window: null_mut(),
             pin: None,
@@ -510,11 +518,13 @@ pub fn run(
         if RegisterClassW(&wndclass) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let ex_style = if preview {
-            WS_EX_APPWINDOW | WS_EX_LAYERED
-        } else {
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED
-        };
+        let locked = OVERLAY.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .is_some_and(|app| app.tracker.tasks_locked)
+        });
+        let ex_style = header_style(preview, locked);
         let title = if preview {
             w!("Campaign Overlay Preview")
         } else {
@@ -551,12 +561,6 @@ pub fn run(
         if RegisterClassW(&tasks_wndclass) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let locked = OVERLAY.with(|state| {
-            state
-                .borrow()
-                .as_ref()
-                .is_some_and(|app| app.tracker.tasks_locked)
-        });
         let tasks = CreateWindowExW(
             task_style(preview, locked),
             tasks_class,
@@ -576,6 +580,7 @@ pub fn run(
         }
         OVERLAY.with(|state| {
             if let Some(app) = state.borrow_mut().as_mut() {
+                app.header_window = window;
                 app.task_window = tasks;
                 if !preview {
                     app.raw_brackets = register_overlay_input(window, 6, true);
@@ -919,6 +924,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     None
                 }
                 WM_MOUSEACTIVATE if !app.preview => Some(MA_NOACTIVATE as LRESULT),
+                // A locked live HUD carries WS_EX_TRANSPARENT, so Windows normally skips it.
+                // Keep the hit test consistent in case the style is briefly out of step.
+                WM_NCHITTEST if app.passes_input() => Some(HTTRANSPARENT as LRESULT),
                 WM_NCHITTEST => {
                     let mut point = coord(lp);
                     ScreenToClient(window, &mut point);
@@ -1015,6 +1023,20 @@ unsafe extern "system" fn task_window_proc(
         _ => {}
     }
     unsafe { DefWindowProcW(window, msg, wp, lp) }
+}
+
+/// The live header and notices pass input through with the objectives when locked. The
+/// desktop preview keeps a clickable header so its lock can be released without Settings.
+fn header_style(preview: bool, locked: bool) -> u32 {
+    if preview {
+        WS_EX_APPWINDOW | WS_EX_LAYERED
+    } else {
+        WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE
+            | WS_EX_TOPMOST
+            | WS_EX_LAYERED
+            | if locked { WS_EX_TRANSPARENT } else { 0 }
+    }
 }
 
 fn task_style(preview: bool, locked: bool) -> u32 {
@@ -1137,6 +1159,9 @@ impl Overlay {
     }
 
     fn header_control(&self, point: POINT) -> bool {
+        if self.tracker.tasks_locked {
+            return self.preview && contains(&LOCK, point);
+        }
         [
             PREVIOUS,
             NEXT,
@@ -1205,6 +1230,13 @@ impl Overlay {
     }
 
     fn click_header(&mut self, point: POINT) {
+        if self.tracker.tasks_locked {
+            // Only the desktop preview can reach this. Its lock glyph stays clickable.
+            if self.preview && contains(&LOCK, point) {
+                self.set_objectives_locked(false);
+            }
+            return;
+        }
         if self
             .details
             .ascendancy_rect
@@ -1421,13 +1453,34 @@ impl Overlay {
     }
 
     fn set_objectives_locked(&mut self, locked: bool) {
-        if locked != self.tracker.tasks_locked && set_task_lock(self.task_window, locked) {
-            self.tracker.tasks_locked = locked;
-            self.cursor = None;
-            self.clear_hover();
-            self.persist();
-            self.dirty = true;
+        if locked == self.tracker.tasks_locked || !set_task_lock(self.task_window, locked) {
+            return;
         }
+        // The live header and its notices share the lock, so the whole HUD passes input.
+        if !self.preview
+            && !self.header_window.is_null()
+            && !set_task_lock(self.header_window, locked)
+        {
+            set_task_lock(self.task_window, !locked);
+            return;
+        }
+        self.tracker.tasks_locked = locked;
+        self.hover = false;
+        self.cursor = None;
+        self.details.lock_notice = locked.then(|| Instant::now() + LOCK_NOTICE_TIME);
+        self.clear_hover();
+        self.persist();
+        self.dirty = true;
+    }
+
+    /// True while the HUD must ignore the pointer: no hover, no clicks and no drags.
+    fn passes_input(&self) -> bool {
+        self.tracker.tasks_locked && !self.preview
+    }
+
+    /// Pointer position used for hover. A locked HUD, live or preview, never reacts to hover.
+    fn hover_position(&self, position: Option<POINT>) -> Option<POINT> {
+        position.filter(|_| !self.tracker.tasks_locked)
     }
 
     fn info_control(&self, point: POINT) -> bool {
@@ -1529,13 +1582,13 @@ impl Overlay {
         }
 
         let visible = unsafe { IsWindowVisible(window) != 0 };
-        let position = visible
-            .then(|| pointer_in_window(window, self.height))
-            .flatten();
+        let position = self.hover_position(
+            visible
+                .then(|| pointer_in_window(window, self.height))
+                .flatten(),
+        );
         let hover = position.is_some();
-        let row = position
-            .filter(|_| !self.tracker.tasks_locked)
-            .and_then(|point| self.objective_at(point));
+        let row = position.and_then(|point| self.objective_at(point));
         if self.hover != hover || self.cursor != row {
             self.hover = hover;
             self.cursor = row;
@@ -1547,6 +1600,10 @@ impl Overlay {
         {
             self.details.resume = None;
             self.clear_hover();
+            self.dirty = true;
+        }
+        if self.details.lock_notice.is_some_and(|until| now >= until) {
+            self.details.lock_notice = None;
             self.dirty = true;
         }
         self.update_hover(position, now);
@@ -1692,11 +1749,9 @@ impl Overlay {
     }
 
     fn update_hover(&mut self, position: Option<POINT>, now: Instant) {
-        let target = position.and_then(|point| {
+        let target = self.hover_position(position).and_then(|point| {
             if contains(&self.pin_control(), point) {
                 Some(HoverTarget::Pin)
-            } else if self.tracker.tasks_locked {
-                None
             } else if self
                 .details
                 .review_rect
@@ -2588,7 +2643,13 @@ impl Overlay {
             .flatten()
             .count()
                 > 1;
-        let edition_notice = if cleanup.is_some() || masked {
+        let edition_notice = if self.details.lock_notice.is_some() {
+            Some(if self.preview {
+                PREVIEW_LOCK_NOTICE
+            } else {
+                LOCK_NOTICE
+            })
+        } else if cleanup.is_some() || masked {
             None
         } else if self.preview {
             Some("Manual guide · Drag to position · [ ] Browse · Esc close")
@@ -2655,7 +2716,14 @@ impl Overlay {
         );
         let [settings, follow] = self.header_settings_and_follow();
         let pin = self.pin_control();
-        let header_right = if self.hover { fold.left } else { WIDTH - 14 };
+        // Locked: a static lock glyph replaces the hover toolbar, so nothing moves on hover.
+        let header_right = if self.hover {
+            fold.left
+        } else if self.tracker.tasks_locked {
+            LOCK.left
+        } else {
+            WIDTH - 14
+        };
         let title_right = header_right - title_inset;
         let (title_rect, title_style) = if separate_title {
             (
@@ -2717,6 +2785,8 @@ impl Overlay {
                 line | DT_CENTER,
             );
             draw_lock(dc, self.tracker.tasks_locked);
+        } else if self.tracker.tasks_locked {
+            draw_lock(dc, true);
         }
         if warning {
             draw_label(
@@ -4175,12 +4245,12 @@ mod tests {
     use super::*;
     use crate::{guide::Guide, preferences::Backdrop};
 
-    #[test]
-    fn overlay_renders_every_page_with_compact_rows_and_hover_only_controls() -> io::Result<()> {
-        let mut app = Overlay {
+    fn test_overlay() -> Overlay {
+        Overlay {
             tracker: Tracker::new(Guide::load(None).unwrap(), None),
             guide_updates: None,
             guidance: Guidance::default(),
+            header_window: null_mut(),
             task_window: null_mut(),
             pin_window: null_mut(),
             pin: None,
@@ -4214,7 +4284,12 @@ mod tests {
             action_end: HEADER_HEIGHT,
             height: 0,
             dirty: true,
-        };
+        }
+    }
+
+    #[test]
+    fn overlay_renders_every_page_with_compact_rows_and_hover_only_controls() -> io::Result<()> {
+        let mut app = test_overlay();
         let mut surface = Surface::new()?;
         // Hold the catch-up notice open while the normal HUD reads and draws a fresh objective.
         let stamp = std::time::SystemTime::now()
@@ -4444,11 +4519,37 @@ mod tests {
         assert!(app.details.hover.is_none());
         assert!(app.details.explanation.is_none());
 
+        // Locked: every header control, including Pin, stays silent on hover.
         let pin = app.pin_control();
         let pin_point = POINT {
             x: pin.left + 1,
             y: pin.top + 1,
         };
+        assert!(app.hover_position(Some(pin_point)).is_none());
+        app.update_hover(Some(pin_point), now);
+        app.update_hover(Some(pin_point), now + HOVER_DELAY);
+        assert!(app.details.hover.is_none());
+        assert!(app.details.explanation.is_none());
+        assert!(app.details.lock_notice.is_some());
+        assert!(app.passes_input());
+        // Windows routes no clicks to the locked live header. If one arrives anyway, it is ignored.
+        let page = app.tracker.page;
+        let compact = app.prefs.compact;
+        for control in [NEXT, app.fold_control(), LOCK, CLOSE] {
+            app.click_header(POINT {
+                x: control.left + 2,
+                y: control.top + 2,
+            });
+        }
+        assert!(app.tracker.tasks_locked);
+        assert_eq!(app.tracker.page, page);
+        assert_eq!(app.prefs.compact, compact);
+        assert!(!app.hover, "locking hides the hover toolbar at once");
+        app.set_objectives_locked(false);
+        assert!(app.details.lock_notice.is_none());
+        assert!(!app.passes_input());
+        // The next poll restores hover while the pointer is still over the unlocked header.
+        app.hover = true;
         app.update_hover(Some(pin_point), now);
         app.update_hover(Some(pin_point), now + HOVER_DELAY);
         assert!(
@@ -4458,7 +4559,6 @@ mod tests {
                 .unwrap()
                 .contains("Pin current step")
         );
-        app.set_objectives_locked(false);
         unsafe { DestroyWindow(app.task_window) };
         app.task_window = null_mut();
         app.click_task(task_point);
@@ -4585,11 +4685,17 @@ mod tests {
         app.draw(&surface);
         assert!(!app.rows.is_empty());
         let rect = app.details.resume_rect.unwrap();
-        app.click_header(POINT {
+        let dismiss = POINT {
             x: rect.right - 22,
             y: rect.top + 12,
-        });
+        };
+        // Locked: the notice ignores the click and keeps its timed lifetime instead.
+        app.click_header(dismiss);
+        assert!(app.details.resume.is_some());
+        app.tracker.tasks_locked = false;
+        app.click_header(dismiss);
         assert!(app.details.resume.is_none());
+        app.tracker.tasks_locked = true;
         app.draw(&surface);
         assert!(!app.rows.is_empty());
         assert_eq!(app.action_end, app.header_height + 27);
@@ -4716,6 +4822,94 @@ mod tests {
             assert_eq!(unlocked_style & WS_EX_TRANSPARENT as isize, 0);
             assert_eq!(locked_style & !(WS_EX_TRANSPARENT as isize), unlocked_style);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn locking_makes_the_whole_live_hud_ignore_the_pointer() -> io::Result<()> {
+        // Header, notices and objectives all pass input when the live HUD is locked.
+        assert_ne!(header_style(false, true) & WS_EX_TRANSPARENT, 0);
+        assert_eq!(header_style(false, false) & WS_EX_TRANSPARENT, 0);
+        // The desktop preview keeps a clickable header so its lock can be released.
+        assert_eq!(header_style(true, true) & WS_EX_TRANSPARENT, 0);
+        for style in [header_style(false, true), task_style(false, true)] {
+            assert_ne!(
+                style & WS_EX_NOACTIVATE,
+                0,
+                "passive HUD windows never activate"
+            );
+            assert_ne!(style & WS_EX_LAYERED, 0);
+        }
+
+        // Hidden windows: the test never shows a window, takes focus or receives input.
+        let hidden = |style: u32| unsafe {
+            CreateWindowExW(
+                style,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                40,
+                40,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        let transparent = |window: HWND| unsafe {
+            (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT as isize) != 0
+        };
+        let mut app = test_overlay();
+        app.header_window = hidden(header_style(false, false));
+        app.task_window = hidden(task_style(false, false));
+        if app.header_window.is_null() || app.task_window.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let inside = POINT { x: 40, y: 12 };
+        app.hover = true;
+        app.set_objectives_locked(true);
+        let locked = [transparent(app.header_window), transparent(app.task_window)];
+        let locked_hover = (
+            app.hover,
+            app.hover_position(Some(inside)).is_some(),
+            app.passes_input(),
+        );
+        app.set_objectives_locked(false);
+        let unlocked = [transparent(app.header_window), transparent(app.task_window)];
+        let unlocked_hover = app.hover_position(Some(inside));
+        // The desktop preview keeps its header clickable and unlocks from the lock glyph.
+        app.preview = true;
+        app.set_objectives_locked(true);
+        let lock_point = POINT {
+            x: (LOCK.left + LOCK.right) / 2,
+            y: (LOCK.top + LOCK.bottom) / 2,
+        };
+        let preview_locked = (
+            app.tracker.tasks_locked,
+            transparent(app.header_window),
+            app.hover_position(Some(inside)).is_some(),
+        );
+        let preview_lock_target = app.header_control(lock_point);
+        let hidden_settings_target = app.header_control(POINT {
+            x: FOLLOW.left + 1,
+            y: FOLLOW.top + 1,
+        });
+        app.click_header(lock_point);
+        let preview_unlocked = !app.tracker.tasks_locked;
+        unsafe {
+            DestroyWindow(app.header_window);
+            DestroyWindow(app.task_window);
+        }
+        assert_eq!(locked, [true, true], "header and objectives pass input");
+        assert_eq!(locked_hover, (false, false, true));
+        assert_eq!(unlocked, [false, false]);
+        assert!(unlocked_hover.is_some());
+        assert_eq!(preview_locked, (true, false, false));
+        assert!(preview_lock_target);
+        assert!(!hidden_settings_target, "hidden buttons leave room to drag");
+        assert!(preview_unlocked);
         Ok(())
     }
 }
