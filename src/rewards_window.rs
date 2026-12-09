@@ -2716,7 +2716,7 @@ impl Dialog {
             ),
             Ok(Some((title, path))) => {
                 let text = wide(&format!(
-                    "Saved {title}.\r\n\r\nOpen Passive Skills in PoE 2. In the upper-left Build Planner menu, choose this plan.\r\n\r\nFile: {}",
+                    "Saved {title}.\r\n\r\nOpen Passive Skills in PoE 2. Click the blue Build Planner icon in the upper left, then choose this plan from the dropdown.\r\n\r\nFile: {}",
                     path.display(),
                 ));
                 unsafe {
@@ -6733,7 +6733,19 @@ mod tests {
                         stats as LPARAM,
                     );
                 }
+                let select_stat = |index| unsafe {
+                    SendMessageW(stats, LB_SETCURSEL, index, 0);
+                    SendMessageW(
+                        window.0,
+                        WM_COMMAND,
+                        usize::from(trade::STATS) | ((LBN_SELCHANGE as usize) << 16),
+                        stats as LPARAM,
+                    );
+                };
                 label(window.item(trade::MIN), "invalid roll");
+                select_stat(6);
+                assert_eq!(unsafe { SendMessageW(stats, LB_GETCURSEL, 0, 0) }, 0);
+                assert_eq!(window_text(window.item(trade::MIN)), "invalid roll");
                 window.click(trade::LISTING_VIEW);
                 assert!(visible(window.item(trade::MIN)));
                 DIALOG.with(|slot| {
@@ -6742,6 +6754,27 @@ mod tests {
                     assert!(window_text(dialog.status).contains("Selected stat"));
                 });
                 label(window.item(trade::MIN), "24");
+                select_stat(6);
+                assert_eq!(unsafe { SendMessageW(stats, LB_GETCURSEL, 0, 0) }, 6);
+                select_stat(0);
+                assert_eq!(window_text(window.item(trade::MIN)), "24");
+                let roll = window.item(trade::ROLL);
+                let select_roll = |index| unsafe {
+                    SendMessageW(roll, CB_SETCURSEL, index, 0);
+                    SendMessageW(
+                        window.0,
+                        WM_COMMAND,
+                        usize::from(trade::ROLL) | ((CBN_SELCHANGE as usize) << 16),
+                        roll as LPARAM,
+                    );
+                };
+                select_roll(1);
+                label(window.item(trade::MIN), "60");
+                select_roll(0);
+                assert_eq!(window_text(window.item(trade::MIN)), "24");
+                select_roll(1);
+                assert_eq!(window_text(window.item(trade::MIN)), "60");
+                select_roll(0);
                 DIALOG.with(|slot| {
                     let slot = slot.borrow();
                     let dialog = slot.as_ref().unwrap();

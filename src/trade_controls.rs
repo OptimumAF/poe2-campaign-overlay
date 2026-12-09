@@ -26,7 +26,7 @@ pub(super) const OPEN_TRADE: u16 = 296;
 pub(super) const STATS: u16 = 297;
 pub(super) const STAT_TEXT: u16 = 298;
 pub(super) const REQUIRED: u16 = 299;
-const ROLL: u16 = 300;
+pub(super) const ROLL: u16 = 300;
 pub(super) const MIN: u16 = 301;
 const MAX: u16 = 302;
 pub(super) const APPLY: u16 = 303;
@@ -62,6 +62,7 @@ pub(super) struct TradeControls {
     path: Option<PathBuf>,
     prefs: Book,
     draft: Brief,
+    stat_editor: Option<(usize, Option<usize>)>,
     loaded: bool,
     dirty: bool,
     source: Option<Arc<ItemSnapshot>>,
@@ -302,6 +303,7 @@ impl TradeControls {
             path,
             prefs: Book::default(),
             draft: Brief::default(),
+            stat_editor: None,
             loaded: false,
             dirty: false,
             source: None,
@@ -484,8 +486,9 @@ impl TradeControls {
         inspected: Option<Arc<ItemSnapshot>>,
     ) -> Option<()> {
         match (id, notification) {
-            (STATS, LBN_SELCHANGE) => self.render_stat(),
-            (ROLL, CBN_SELCHANGE) => self.render_range(),
+            (STATS, LBN_SELCHANGE) | (ROLL, CBN_SELCHANGE) => {
+                self.change_stat_selection(id);
+            }
             (URL, EN_CHANGE) => {
                 self.dirty = true;
                 let url = self.text(URL);
@@ -537,7 +540,7 @@ impl TradeControls {
             Ok(match id {
                 BRIEF_VIEW => {
                     self.view = View::Brief;
-                    "Select an affix, change its requirement or bounds, then choose Apply stat."
+                    "Edit a stat, then save the brief to keep your changes."
                 }
                 LISTING_VIEW => {
                     if self.view == View::Brief {
@@ -639,6 +642,7 @@ impl TradeControls {
                     "Updated one stat. Undo change restores its previous setting."
                 }
                 UNDO => {
+                    self.stage_stat_edits()?;
                     let index = self
                         .draft
                         .undo()
@@ -648,6 +652,7 @@ impl TradeControls {
                     "Restored the previous setting for one stat."
                 }
                 ADD_STAT => {
+                    self.stage_stat_edits()?;
                     let origin = self
                         .selected(ORIGIN)
                         .and_then(|index| Origin::ALL.get(index))
@@ -841,8 +846,42 @@ impl TradeControls {
     }
 
     fn stat_settings(&self) -> io::Result<(bool, Option<(usize, Range)>)> {
-        let roll = self
-            .selected(ROLL)
+        self.stat_settings_for(self.selected(ROLL))
+    }
+
+    fn stage_stat_edits(&mut self) -> io::Result<()> {
+        if let Some((index, axis)) = self.stat_editor {
+            let (required, roll) = self.stat_settings_for(axis)?;
+            self.draft.update_stat(index, required, roll);
+        }
+        Ok(())
+    }
+
+    fn change_stat_selection(&mut self, control: u16) {
+        let requested_stat = self.selected(STATS);
+        let requested_roll = self.selected(ROLL);
+        if let Err(error) = self.stage_stat_edits() {
+            if let Some((index, axis)) = self.stat_editor {
+                self.set_index(STATS, index);
+                if let Some(axis) = axis {
+                    self.set_index(ROLL, axis);
+                }
+            }
+            self.status = error.to_string();
+            return;
+        }
+        self.render_stats(requested_stat);
+        if control == ROLL
+            && let Some(axis) = requested_roll
+        {
+            self.set_index(ROLL, axis);
+            self.render_range();
+        }
+        self.status = "Save brief to keep changes to these stats.".into();
+    }
+
+    fn stat_settings_for(&self, axis: Option<usize>) -> io::Result<(bool, Option<(usize, Range)>)> {
+        let roll = axis
             .map(|axis| Range::parse(&self.text(MIN), &self.text(MAX)).map(|range| (axis, range)))
             .transpose()
             .map_err(|error| {
@@ -927,7 +966,7 @@ impl TradeControls {
         self.render_report();
     }
 
-    fn render_stats(&self, index: Option<usize>) {
+    fn render_stats(&mut self, index: Option<usize>) {
         let list = self.field(STATS);
         unsafe { SendMessageW(list, LB_RESETCONTENT, 0, 0) };
         for stat in &self.draft.stats {
@@ -948,7 +987,7 @@ impl TradeControls {
         self.render_stat();
     }
 
-    fn render_stat(&self) {
+    fn render_stat(&mut self) {
         let selected = self
             .selected(STATS)
             .and_then(|index| self.draft.stats.get(index));
@@ -972,11 +1011,12 @@ impl TradeControls {
         self.render_range();
     }
 
-    fn render_range(&self) {
+    fn render_range(&mut self) {
+        let axis = self.selected(ROLL);
+        self.stat_editor = self.selected(STATS).map(|index| (index, axis));
         let range = self
-            .selected(STATS)
-            .and_then(|index| self.draft.stats.get(index))
-            .and_then(|stat| stat.ranges.get(self.selected(ROLL)?));
+            .stat_editor
+            .and_then(|(index, axis)| self.draft.stats.get(index)?.ranges.get(axis?));
         for (id, amount) in [
             (MIN, range.and_then(|range| range.min)),
             (MAX, range.and_then(|range| range.max)),
@@ -1064,6 +1104,11 @@ impl TradeControls {
         usize::try_from(unsafe { SendMessageW(self.field(id), message, 0, 0) }).ok()
     }
     fn set_index(&self, id: u16, index: usize) {
-        unsafe { SendMessageW(self.field(id), CB_SETCURSEL, index, 0) };
+        let message = if id == STATS {
+            LB_SETCURSEL
+        } else {
+            CB_SETCURSEL
+        };
+        unsafe { SendMessageW(self.field(id), message, index, 0) };
     }
 }

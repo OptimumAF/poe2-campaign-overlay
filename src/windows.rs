@@ -746,6 +746,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LP
                     }
                     Some(0)
                 }
+                log_setup::ACTION if wp == log_setup::HIDE => {
+                    if let Some(status) = &mut app.status_window {
+                        status.hide();
+                    }
+                    Some(0)
+                }
                 log_setup::ACTION if wp == log_setup::USE_LOG => {
                     if let Some(path) = app
                         .status_window

@@ -62,6 +62,7 @@ pub const PREVIEW: usize = 206;
 pub const DIAGNOSTICS: usize = 207;
 pub const USE_LOG: usize = 208;
 pub const CLOSE: usize = 210;
+pub const HIDE: usize = 211;
 const LOG_CHOICES: usize = 209;
 const SURFACE: u32 = rgb(22, 25, 31);
 const READINESS_SIZE: (i32, i32) = (596, 302);
@@ -254,7 +255,7 @@ impl Status {
                 "Enter a campaign area in PoE 2 to generate a new zone event, or open the manual guide while you wait."
             }
             Self::UnknownZone => {
-                "Enter a zone covered by the current campaign edition, or open the manual guide to find your next step."
+                "There is no campaign step for this area. Hide status while you play. Launch Campaign Overlay again to reopen it."
             }
             Self::Stale => {
                 "Enter a new zone to refresh Client.txt. If the log stays old, select the current installation’s log below."
@@ -514,6 +515,7 @@ impl StatusWindow {
                 (DIAGNOSTICS, w!("Diagnostics…"), (431, 211, 142, 31)),
                 (EDITION, w!("Campaign Edition…"), (22, 256, 156, 29)),
                 (INSPECT, w!("Item Tools"), (186, 256, 99, 29)),
+                (HIDE, w!("Hide status"), (320, 256, 128, 29)),
                 (EXIT, w!("Exit overlay"), (456, 256, 117, 29)),
             ] {
                 control(handle, w!("BUTTON"), caption, bounds, id, WS_TABSTOP);
@@ -612,17 +614,27 @@ impl StatusWindow {
     }
 
     pub fn close(&mut self) -> bool {
-        if !self.shown_on_request {
+        if !self.shown_on_request && self.status != Some(Status::UnknownZone) {
             return false;
         }
-        self.shown_on_request = false;
-        self.dismissed = true;
-        unsafe { ShowWindow(self.handle, SW_HIDE) };
+        self.hide();
         true
     }
 
+    pub fn hide(&mut self) {
+        self.shown_on_request = false;
+        self.dismissed = true;
+        unsafe { ShowWindow(self.handle, SW_HIDE) };
+    }
+
     pub fn update(&mut self, status: Status, event: EventKind, hud_continues: bool) {
-        if self.status != Some(status) {
+        if self.status != Some(status)
+            && (self.status == Some(Status::Attached)
+                || matches!(
+                    status,
+                    Status::Attached | Status::Missing | Status::Unreadable
+                ))
+        {
             self.dismissed = false;
         }
         if self.status != Some(status) || self.last_event != event {
@@ -706,7 +718,15 @@ unsafe extern "system" fn status_proc(
         || message == WM_COMMAND
             && matches!(
                 id,
-                BROWSE | EXIT | EDITION | INSPECT | SETTINGS | PREVIEW | DIAGNOSTICS | USE_LOG
+                BROWSE
+                    | EXIT
+                    | EDITION
+                    | INSPECT
+                    | SETTINGS
+                    | PREVIEW
+                    | DIAGNOSTICS
+                    | USE_LOG
+                    | HIDE
             )
     {
         let command = if message == WM_CLOSE { CLOSE } else { id };
@@ -755,6 +775,7 @@ unsafe extern "system" fn status_proc(
                 SETTINGS => "Settings",
                 INSPECT => "Item Tools",
                 EDITION => "Campaign Edition…",
+                HIDE => "Hide status",
                 EXIT => "Exit overlay",
                 _ => return unsafe { DefWindowProcW(window, message, wp, lp) },
             };
@@ -982,6 +1003,31 @@ mod tests {
         assert_ne!(unsafe { IsWindowVisible(window.handle) }, 0);
         assert!(window.close());
         assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
+        window.update(Status::UnknownZone, EventKind::UnknownZone, false);
+        assert_ne!(unsafe { IsWindowVisible(window.handle) }, 0);
+        assert!(window.close());
+        for state in [
+            Status::Minimized,
+            Status::Unfocused,
+            Status::Hidden,
+            Status::UnknownZone,
+        ] {
+            window.update(state, EventKind::UnknownZone, false);
+            assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
+        }
+        window.show();
+        assert_ne!(unsafe { IsWindowVisible(window.handle) }, 0);
+        window.hide();
+        window.update(Status::UnknownZone, EventKind::CharacterLevel, false);
+        assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
+        window.update(Status::Attached, EventKind::SupportedZone, false);
+        assert_eq!(unsafe { IsWindowVisible(window.handle) }, 0);
+        window.update(Status::UnknownZone, EventKind::UnknownZone, false);
+        assert_ne!(unsafe { IsWindowVisible(window.handle) }, 0);
+        window.hide();
+        window.update(Status::Missing, EventKind::UnknownZone, false);
+        assert_ne!(unsafe { IsWindowVisible(window.handle) }, 0);
+        assert!(!window.close());
         let ids = [
             LOG_CHOICES,
             USE_LOG,
@@ -991,6 +1037,7 @@ mod tests {
             DIAGNOSTICS,
             EDITION,
             INSPECT,
+            HIDE,
             EXIT,
             LOG_CHOICES,
         ];

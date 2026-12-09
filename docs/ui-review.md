@@ -1,5 +1,17 @@
 # Windows UI review
 
+## Live build handoff and recovery pass · based on `381898d`
+
+| Surface | Verification | Evidence still needed |
+| --- | --- | --- |
+| Build Guidance | A standalone copy linked the saved build open in the real PoB2 window using **Use open PoB2 build**. The active build name and its parsed skill and passive counts appeared in Settings. | Open a matching imported character save for the separate Character Review connection path. |
+| Build Planner | The live game listed a disposable plan exported by **Add to Build Planner**. Selecting it updated the Planner dropdown. The original selection was restored and all three existing plan files matched their starting hashes. The export confirmation now names the blue Planner icon and dropdown. | Observe a matching-class route highlight with a plan that has a visible unallocated node. |
+| Character Review | With the unrelated build open, a disposable character's connection stayed unlinked. Cancel returned the page to **Connect to PoB2**. | Confirm a positive connection to the matching imported XML and a live refresh from an updated save. |
+| Tracking setup | In a live non-campaign zone, the baseline setup window stayed over Passive Skills. The candidate's **Hide status** button dismisses it while the watcher stays active. A separate Windows release run checked a second unsupported zone, launcher reopening, title-bar close, and automatic attachment in a supported zone. Native layout checks cover 96, 144 and 192 DPI. | Run the new dismissal flow over the live game and check physical high-DPI focus behavior. |
+| Trade Search | Repeatable Windows runs switched between two stats and between rolls within one stat. The baseline dropped both entered limits. The candidate kept valid limits with the brief and stayed in the editor on an invalid value. Saving used both corrected values. | Physical keyboard and high-DPI walkthrough of the populated editor. |
+
+The build handoff was observed on the running PoB2 and PoE 2 apps. The candidate UI checks used separate Windows profiles and synthetic data. No new 9.0 scores were assigned.
+
 ## Build tools pass · based on `87bb688`
 
 | Surface | Verified improvement | Evidence still needed |

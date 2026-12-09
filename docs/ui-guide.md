@@ -37,7 +37,7 @@ The linked build and selected quest define the reminder. Show the saved reward a
 
 ## Setup example · Tracking readiness
 
-Open Campaign Overlay from Start. The window separates a missing or unreadable log, a closed or minimized game, an old log, a pending zone event, a zone outside the guide, and a hidden HUD. A supported zone in a visible game shows the HUD. The Start shortcut reopens setup while it is running. The log chooser offers detected installations and opens the Windows picker for an alternate path. Manual guide uses the preview renderer with disposable progress. Diagnostics uses only version fields and fixed state and event labels.
+Open Campaign Overlay from Start. The window separates a missing or unreadable log, a closed or minimized game, an old log, a pending zone event, a zone outside the guide, and a hidden HUD. A supported zone in a visible game shows the HUD. **Hide status** dismisses setup and keeps tracking in the background. Closing the status window outside the guide also keeps tracking. Use the Start shortcut to reopen the panel. A supported zone shows the HUD again, and a new log error reopens setup. The log chooser offers detected installations and opens the Windows picker for an alternate path. Manual guide uses the preview renderer with disposable progress. Diagnostics uses only version fields and fixed state and event labels.
 
 Use a disposable Windows directory and synthetic log to exercise missing, restored, and rotated paths. Try the manual guide and confirm it can be dismissed without writing campaign progress. Open diagnostics and compare its contents with a fixture that includes a synthetic name and path. Check layout and tab order at 96, 144, and 192 DPI. [log_setup.rs](../src/log_setup.rs)
 ## Campaign example · Town Errands
@@ -53,6 +53,7 @@ Open the page from Settings or the town HUD banner. Show the live town and chara
 
 ## Test with disposable inputs
 
+- **Trade Search** · An edited bound stays with its stat and roll as the player moves through the editor. An invalid bound keeps the previous selection and focuses the editor. **Save brief** persists the draft. Test two stats, one with two rolls, and verify both corrected limits after switching away and back.
 - **Compare Gear** · Keep the selected scope and both input names above the result. Put applicability warnings and numerical evidence first. Keep secondary fields below the result. Verify tab order, a populated swap, and an invalid paste that preserves the previous item.
 - **Character Review and Campaign Edition** · Keep the active character or profile visible while a draft is edited. Keep stale-save or pending-profile details beside the affected recommendation or selection. Exercise an invalid PoB2 save followed by a readable save, and an edited campaign preview followed by a new preview and staged save.
 - **Smart Rolling** · Enter a draft Advanced regex and choose **Preview Check banner** with an Attack Speed match and then a miss. Confirm the result in Settings, unchanged focus, and automatic dismissal. [craft_window.rs](../src/craft_window.rs) shares the renderer with the live banner and keeps the preview separate from the Check and Roll handlers.
