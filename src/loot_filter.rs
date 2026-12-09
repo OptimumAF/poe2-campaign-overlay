@@ -108,6 +108,23 @@ impl Facts {
         }
         Ok(Self(map))
     }
+
+    pub fn matches_copied_identity(&self, item: &ItemSnapshot) -> bool {
+        [
+            (
+                "BaseType",
+                item.base.as_ref().map_or("?", |base| base.value.as_str()),
+            ),
+            ("Class", &item.class.value),
+            ("Rarity", &item.rarity.value),
+        ]
+        .into_iter()
+        .all(|(key, expected)| {
+            self.0
+                .get(key)
+                .is_some_and(|value| value.eq_ignore_ascii_case(expected))
+        })
+    }
 }
 
 pub fn facts_from_copy(item: &ItemSnapshot) -> String {

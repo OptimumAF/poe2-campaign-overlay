@@ -107,13 +107,8 @@ impl FilterControls {
         self.buttons[0]
     }
 
-    pub(super) fn pin_summary(&self) -> Option<String> {
-        let summary = self.summary.as_deref()?;
-        let item = self
-            .source
-            .as_ref()
-            .map_or("Entered drop facts", |source| source.name.value.as_str());
-        Some(format!("{summary} · {item}"))
+    pub(super) fn pin_summary(&self) -> Option<&str> {
+        self.summary.as_deref()
     }
 
     pub(super) fn show(&self, visible: bool, inspected: bool) {
@@ -167,7 +162,7 @@ impl FilterControls {
         };
         self.source.as_ref().map_or_else(
             || next.into(),
-            |item| format!("{} · {next}", item.name.value),
+            |item| format!("Source copy · {}. {next}", item.name.value),
         )
     }
 
@@ -191,12 +186,25 @@ impl FilterControls {
             }
         };
         let report = filter.trace(&facts);
-        self.summary = report.lines().next().map(ToOwned::to_owned);
+        let (headline, details) = report.split_once('\n').unwrap_or((&report, ""));
+        let (identity, context) = match &self.source {
+            Some(item) if facts.matches_copied_identity(item) => (
+                item.name.value.as_str(),
+                format!("Drop facts from {} and any edits shown.", item.name.value),
+            ),
+            Some(item) => (
+                "Entered drop facts",
+                format!(
+                    "Using the entered identity. {} remains available through Inspect source.",
+                    item.name.value
+                ),
+            ),
+            None => ("Entered drop facts", "Using the drop facts shown.".into()),
+        };
+        self.summary = Some(format!("{headline} · {identity}"));
+        let report = format!("{headline}\n{context}\n{details}");
         label(self.report, &report.replace('\n', "\r\n"));
-        self.status = self.source.as_ref().map_or_else(
-            || "Trace based on the entered drop facts.".into(),
-            |item| format!("{} · Trace based on the drop facts shown.", item.name.value),
-        );
+        self.status = context;
     }
 
     pub(super) fn command(
@@ -209,7 +217,10 @@ impl FilterControls {
             (FACTS, EN_CHANGE) => {
                 self.summary = None;
                 self.status = self.pending_status();
-                label(self.report, "Drop facts changed.");
+                label(
+                    self.report,
+                    "The drop facts changed. Choose Trace filter for an updated result.",
+                );
             }
             (OPEN, BN_CLICKED) => {
                 if let Some(path) = browse_file(self.window, "PoE 2 item filters\0*.filter\0") {
@@ -223,7 +234,14 @@ impl FilterControls {
                         let snapshot = item.current()?;
                         self.use_item(snapshot);
                     }
-                    Err(error) => self.status = error.to_string(),
+                    Err(error) => {
+                        let retained = if self.source.is_some() {
+                            " Previous facts kept."
+                        } else {
+                            ""
+                        };
+                        self.status = format!("{error}{retained}");
+                    }
                 }
             }
             (FROM_INSPECT, BN_CLICKED) => self.use_item(inspected?),

@@ -1,5 +1,17 @@
 # Windows UI review
 
+## Item-tool handoff pass · based on `ef4a359`
+
+| Surface | Verified improvement | Evidence still needed |
+| --- | --- | --- |
+| Item Tools | Search has a visible recovery when there are no matches. **Clear search** restores the tools and **Enter** on a focused search or result list opens the highlighted tool. | Physical keyboard and assistive-technology walkthrough. |
+| Inspect Item | The empty page shows how to supply a copy and skips the empty detail panes in the tab order. A rejected copy keeps the previous item. Paste shortcuts allow ordinary text input in the item decision fields. | Physical clipboard keyboard path and more translated or partially supported copies. |
+| Compare Gear | An inspected ring opens in the compatible slot. The ring fixture shows the Dexterity change before the model notes. An incompatible or unidentified pair cannot be pinned as a valid swap. The slot and set labels are measured against the native dropdown text area at simulated 96, 144 and 192 DPI. | Physical display scaling and a PoB2 comparison of the same gear in game. |
+| Waystone Check | The warning and highest-priority rule evidence appear before the item list. Two Tablets stay distinct, and the native fixtures cover a malformed rule, a rejected item, and recovery. | In-game stash-search handoff on an appropriate local client. |
+| Loot Filter Trace | Changing a fact invalidates the previous result. The display identifies whether the trace uses the original copied identity or the entered identity. **Inspect source** still returns the original item. | A physical keyboard and screen-reader walkthrough of the populated evidence. |
+
+The checks here used synthetic input. These screens remain unscored against the full 9.0 gate. Captures and native launch evidence are under `.build/ui-qa/item-tools-polish-20261209-reviewed/` in the checkout that ran the pass.
+
 ## Follow-up polish · based on `12cc02e`
 
 | Surface | Verified improvement | Evidence still needed |

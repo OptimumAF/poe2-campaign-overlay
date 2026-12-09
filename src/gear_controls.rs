@@ -91,15 +91,15 @@ impl CompareControls {
             Ok(handle)
         };
         let source = combo(COMPARE_ROLE, (222, 170, 139, 120), &gear_compare::SOURCES)?;
-        let weapon_set = combo(COMPARE_SET, (369, 170, 130, 120), &gear_compare::SETS)?;
-        let slot = combo(COMPARE_SLOT, (507, 170, 130, 120), &gear_compare::SLOTS)?;
-        let skill = combo(COMPARE_SKILL, (645, 170, 172, 120), &gear_compare::SKILLS)?;
+        let weapon_set = combo(COMPARE_SET, (369, 170, 114, 120), &gear_compare::SETS)?;
+        let slot = combo(COMPARE_SLOT, (491, 170, 156, 120), &gear_compare::SLOTS)?;
+        let skill = combo(COMPARE_SKILL, (655, 170, 162, 120), &gear_compare::SKILLS)?;
         let caption = |text, bounds| control(window, w!("STATIC"), text, bounds, 0, 0);
         let captions = [
             caption("Baseline source", (222, 150, 139, 18))?,
-            caption("Weapon set", (369, 150, 130, 18))?,
-            caption("Equipment slot", (507, 150, 130, 18))?,
-            caption("Skill context", (645, 150, 172, 18))?,
+            caption("Weapon set", (369, 150, 114, 18))?,
+            caption("Equipment slot", (491, 150, 156, 18))?,
+            caption("Skill context", (655, 150, 162, 18))?,
             caption("Baseline item", (222, 200, 287, 18))?,
             caption("Candidate item", (529, 200, 288, 18))?,
             caption("Swap results", (222, 319, 595, 18))?,
@@ -231,8 +231,21 @@ impl CompareControls {
     }
 
     pub(super) fn use_candidate(&mut self, item: Arc<ItemSnapshot>) {
+        let previous = self.selected_scope.2;
+        let Some(slot) = gear_compare::candidate_slot(&item, previous) else {
+            return;
+        };
+        if slot != previous {
+            unsafe { SendMessageW(self.slot, CB_SETCURSEL, slot, 0) };
+            self.change_scope();
+        }
         self.comparison.candidate.use_snapshot(item);
-        self.status = "Using the inspected item as the hypothetical candidate.".into();
+        self.status = format!(
+            "Inspected item loaded as the candidate · {} · {}.",
+            gear_compare::SETS[self.selected_scope.0],
+            gear_compare::SLOTS[slot]
+        );
+        self.render();
     }
 
     pub(super) fn paste(&mut self, id: u16, read: impl FnOnce() -> Option<String>) {
@@ -263,7 +276,13 @@ impl CompareControls {
                 CANDIDATE => "candidate",
                 _ => "off hand",
             };
-            self.status = format!("Could not paste {input}. {error}");
+            let retained = match id {
+                BASELINE => scope.baseline[slot].current().is_some(),
+                CANDIDATE => self.comparison.candidate.current().is_some(),
+                _ => matches!(scope.offhand, Offhand::Item(_)),
+            };
+            let recovery = if retained { " Previous item kept." } else { "" };
+            self.status = format!("Could not paste {input}. {error}{recovery}");
         } else if self.status.is_empty() || id != OFFHAND {
             self.status = match id {
                 BASELINE if role == 0 => {
@@ -429,6 +448,9 @@ impl CompareControls {
         let (set, source, slot) = self.selected_scope;
         let baseline = self.comparison.sets[set][source].baseline[slot].current()?;
         let candidate = self.comparison.candidate.current()?;
+        if !gear_compare::pinnable_swap(&baseline, &candidate, slot) {
+            return None;
+        }
         let comparison = format!("{} vs {}", candidate.name.value, baseline.name.value);
         let report = window_text(self.pane);
         let delta = report

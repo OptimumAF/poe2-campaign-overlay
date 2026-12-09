@@ -8,7 +8,7 @@ use crate::{
 
 const PASTE_WAYSTONE: u16 = 220;
 const PASTE_TABLET: u16 = 221;
-const REMOVE_TABLET: u16 = 222;
+pub(super) const REMOVE_TABLET: u16 = 222;
 const CLEAR_ITEMS: u16 = 223;
 pub(super) const SELECT_PROFILE: u16 = 224;
 pub(super) const PROFILE_NAME: u16 = 225;
@@ -18,7 +18,7 @@ pub(super) const REVIEW: u16 = 228;
 pub(super) const CHOOSE_SEARCH_RULE: u16 = 229;
 const COPY_SEARCH: u16 = 230;
 pub(super) const SEARCH_PREVIEW: u16 = 231;
-const CHECK: u16 = 232;
+pub(super) const CHECK: u16 = 232;
 
 type Button = (u16, &'static str, (i32, i32, i32, i32));
 const BUTTONS: [Button; 7] = [
@@ -49,7 +49,7 @@ pub(super) struct WaystoneControls {
     review: HWND,
     search_rule: HWND,
     search_preview: HWND,
-    headings: [HWND; 3],
+    headings: [HWND; 4],
     buttons: [HWND; BUTTONS.len()],
     search: Option<String>,
     active_rules: Option<Rules>,
@@ -121,7 +121,8 @@ impl WaystoneControls {
                 (222, 233, 291, 18),
             )?,
             heading("Result", (524, 233, 293, 18))?,
-            heading("Profile name", (420, 182, 176, 14))?,
+            heading("Saved profile", (222, 181, 191, 16))?,
+            heading("Profile name", (420, 181, 176, 16))?,
         ];
         let (profiles, status) = match Profiles::load(path.as_deref()) {
             Ok(profiles) => (profiles, String::new()),
@@ -147,6 +148,29 @@ impl WaystoneControls {
             search: None,
             active_rules: None,
         };
+        for handle in buttons[..4].iter().copied().chain([
+            profile_list,
+            name,
+            editor,
+            buttons[5],
+            buttons[4],
+            review,
+            search_rule,
+            search_preview,
+            buttons[6],
+        ]) {
+            unsafe {
+                SetWindowPos(
+                    handle,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+                );
+            }
+        }
         controls.reload_profiles(None);
         controls.load_selection();
         Ok(controls)
@@ -178,20 +202,42 @@ impl WaystoneControls {
         ]) {
             set_visible(handle, visible);
         }
+        let (waystone, tablets) = self.items.input_count();
         unsafe {
-            EnableWindow(self.buttons[2], i32::from(self.items.has_tablets()));
+            EnableWindow(self.buttons[2], i32::from(tablets != 0));
+            EnableWindow(self.buttons[3], i32::from(waystone || tablets != 0));
             EnableWindow(self.buttons[6], i32::from(self.search.is_some()));
         }
     }
 
     pub(super) fn paste(&mut self, kind: ItemKind, read: impl FnOnce() -> Option<String>) {
-        self.status = self.items.paste(kind, read).err().unwrap_or_default();
-        self.render();
+        let result = self.items.paste(kind, read);
+        self.apply_paste(kind, result);
     }
 
     pub(super) fn add_snapshot(&mut self, item: Arc<ItemSnapshot>) {
-        self.status = self.items.add(item).err().unwrap_or_default();
-        self.render();
+        let kind = item.kind;
+        let result = self.items.add(item);
+        self.apply_paste(kind, result);
+    }
+
+    fn apply_paste(&mut self, kind: ItemKind, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.render();
+                self.status = if self.active_rules.is_none() {
+                    "Item added. Fix the rules shown in Result, then select Check.".into()
+                } else if kind == ItemKind::Tablet {
+                    "Tablet added to the check.".into()
+                } else {
+                    "Waystone checked using the rules in the editor.".into()
+                };
+            }
+            Err(error) if self.items.source_item().is_some() => {
+                self.status = format!("{error} Previous items kept.");
+            }
+            Err(error) => self.status = error,
+        }
     }
 
     pub(super) fn command(&mut self, id: u16, notification: u32) -> Option<()> {
@@ -291,6 +337,15 @@ impl WaystoneControls {
     }
 
     fn render(&mut self) {
+        let (waystone, tablets) = self.items.input_count();
+        let tablet_label = if tablets == 1 { "Tablet" } else { "Tablets" };
+        let title = match (waystone, tablets) {
+            (false, 0) => "Result".into(),
+            (true, 0) => "Result · Waystone".into(),
+            (false, count) => format!("Result · {count} {tablet_label}"),
+            (true, count) => format!("Result · Waystone + {count} {tablet_label}"),
+        };
+        label(self.headings[1], &title);
         let prior = selection(self.search_rule).unwrap_or(0);
         unsafe { SendMessageW(self.search_rule, CB_RESETCONTENT, 0, 0) };
         let name = window_text(self.name);

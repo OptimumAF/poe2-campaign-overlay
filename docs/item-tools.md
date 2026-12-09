@@ -1,6 +1,6 @@
 # Item Tools
 
-Open **Item Tools** from the Start menu, the waiting screen, or the sidebar in Settings. Type a tool name or a task such as `weapon DPS` or `map danger`. Press **Tab** to enter the results, use the arrow keys to choose a tool, and press **Enter** to open it. The **Open tool** button and the tabs also work with the keyboard.
+Open **Item Tools** from the Start menu, the waiting screen, or the sidebar in Settings. Type a tool name or a task such as `weapon DPS` or `map danger`. Press **Enter** in the search field to open the highlighted tool. Press **Tab** to navigate to the result list and use the arrow keys to select a different tool. Use **Clear search** to restore the full list.
 
 Select a result and choose **Add favorite** to keep it at the top. Choose **Remove favorite** to undo it. Recently opened tools appear after favorites. The overlay stores only these tool names in `item-tools.json` beside the executable.
 

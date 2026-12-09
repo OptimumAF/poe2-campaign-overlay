@@ -11,12 +11,14 @@ pub(super) const FAVORITE_TOOL: u16 = 274;
 pub(super) const PIN_RESULT: u16 = 275;
 pub(super) const CLEAR_PIN: u16 = 276;
 pub(super) const INSPECT_RESULT: u16 = 277;
+pub(super) const CLEAR_QUERY: u16 = 278;
 
 pub(super) struct HubControls {
     path: Option<PathBuf>,
     prefs: tool_hub::Preferences,
     matches: Vec<Tool>,
     search: HWND,
+    clear_query: HWND,
     list: HWND,
     description: HWND,
     open: HWND,
@@ -43,11 +45,20 @@ impl HubControls {
             window,
             w!("EDIT"),
             "",
-            (222, 150, 595, 31),
+            (222, 150, 476, 31),
             FIND_TOOL,
             WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
         )?;
-        unsafe { SendMessageW(search, EM_SETLIMITTEXT, 80, 0) };
+        unsafe {
+            SendMessageW(search, EM_SETLIMITTEXT, 80, 0);
+            SendMessageW(
+                search,
+                EM_SETCUEBANNER,
+                1,
+                w!("Search by tool or task") as LPARAM,
+            );
+        }
+        let clear_query = button(CLEAR_QUERY, "Clear search", (706, 150, 111, 31))?;
         let list = control(
             window,
             w!("LISTBOX"),
@@ -74,6 +85,7 @@ impl HubControls {
             prefs: tool_hub::Preferences::default(),
             matches: Vec::new(),
             search,
+            clear_query,
             list,
             description,
             open,
@@ -89,13 +101,14 @@ impl HubControls {
         self.search
     }
 
-    pub(super) fn is_list(&self, handle: HWND) -> bool {
-        handle == self.list
+    pub(super) fn can_open_with_enter(&self, handle: HWND) -> bool {
+        (handle == self.search || handle == self.list) && self.selected().is_some()
     }
 
     pub(super) fn show(&self, hub: bool, tool: bool, can_pin: bool, can_inspect: bool) {
         for handle in [
             self.search,
+            self.clear_query,
             self.list,
             self.description,
             self.open,
@@ -133,6 +146,11 @@ impl HubControls {
     pub(super) fn command(&mut self, id: u16, notification: u32) -> Option<Option<Tool>> {
         match (id, notification) {
             (FIND_TOOL, EN_CHANGE) => self.update_matches(self.selected()),
+            (CLEAR_QUERY, BN_CLICKED) => {
+                label(self.search, "");
+                self.update_matches(self.selected());
+                unsafe { SetFocus(self.search) };
+            }
             (TOOL_LIST, LBN_SELCHANGE) => self.update_details(),
             (TOOL_LIST, LBN_DBLCLK) | (OPEN_TOOL, BN_CLICKED) => return Some(self.selected()),
             (FAVORITE_TOOL, BN_CLICKED) => {
@@ -167,6 +185,7 @@ impl HubControls {
             PIN_RESULT => Some("Pin result"),
             CLEAR_PIN => Some("Clear pin"),
             INSPECT_RESULT => Some("Inspect source"),
+            CLEAR_QUERY => Some("Clear search"),
             _ => None,
         }
     }
@@ -204,7 +223,10 @@ impl HubControls {
     fn update_details(&self) {
         let selected = self.selected();
         let detail = selected.map_or_else(
-            || "No matching tools.".into(),
+            || {
+                "No matching tools. Try one task, such as DPS or loot, or choose Clear search."
+                    .into()
+            },
             |tool| format!("{}\r\n\r\n{}", tool.title(), tool.description()),
         );
         label(self.description, &detail);
@@ -213,6 +235,10 @@ impl HubControls {
             self.button_title(FAVORITE_TOOL).unwrap_or("Add favorite"),
         );
         unsafe {
+            EnableWindow(
+                self.clear_query,
+                i32::from(!window_text(self.search).is_empty()),
+            );
             for button in [self.open, self.favorite] {
                 EnableWindow(button, i32::from(selected.is_some()));
             }

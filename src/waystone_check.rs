@@ -376,8 +376,8 @@ impl Items {
         Ok(())
     }
 
-    pub fn has_tablets(&self) -> bool {
-        !self.tablets.is_empty()
+    pub fn input_count(&self) -> (bool, usize) {
+        (self.waystone.is_some(), self.tablets.len())
     }
 
     pub fn source_item(&self) -> Option<Arc<ItemSnapshot>> {
@@ -394,11 +394,11 @@ impl Items {
         let mut list = String::new();
         let mut lines = Vec::new();
         let mut unidentified = false;
-        for item in self.waystone.iter().chain(&self.tablets) {
+        for (index, item) in self.waystone.iter().chain(&self.tablets).enumerate() {
             let label = if item.kind == ItemKind::Waystone {
-                "Waystone"
+                "Waystone".into()
             } else {
-                "Tablet"
+                format!("Tablet {}", index + usize::from(self.waystone.is_none()))
             };
             let name = &item.name.value;
             let _ = writeln!(list, "{label} · {name}");
@@ -414,8 +414,8 @@ impl Items {
             );
         }
 
-        let mut evidence = String::new();
-        let mut effects = [false; 3];
+        let mut matched: [String; 3] = Default::default();
+        let mut outside_threshold = String::new();
         for rule in &rules.0 {
             let mut hits = Vec::with_capacity(rule.terms.len());
             for term in &rule.terms {
@@ -436,7 +436,7 @@ impl Items {
                     hits.push((name, raw, term.detail(observed)));
                 } else if let Some((name, raw, observed)) = outside {
                     let _ = writeln!(
-                        evidence,
+                        outside_threshold,
                         "Line {} · {name} · “{raw}”{}",
                         rule.line,
                         term.detail(observed)
@@ -444,7 +444,7 @@ impl Items {
                 }
             }
             if hits.len() == rule.terms.len() {
-                effects[rule.effect as usize] = true;
+                let evidence = &mut matched[rule.effect as usize];
                 let _ = writeln!(
                     evidence,
                     "{} · rule on line {}",
@@ -458,7 +458,10 @@ impl Items {
         }
         let unknown: Vec<_> = lines.iter().filter(|line| !line.reviewed).collect();
         let needs_review = unidentified || self.waystone.is_none() || !unknown.is_empty();
-        let verdict = match (effects, needs_review) {
+        let verdict = match (
+            matched.each_ref().map(|evidence| !evidence.is_empty()),
+            needs_review,
+        ) {
             ([true, _, _], _) => "Avoid",
             ([_, true, _], _) => "Caution",
             (_, _) if self.waystone.is_none() => "Waiting for a Waystone",
@@ -466,12 +469,19 @@ impl Items {
             ([_, _, true], false) => "Desirable rule matched",
             _ => "No rule triggered",
         };
-        let mut out = format!("{verdict} · {name}\n{list}");
+        let mut out = format!("{verdict} · {name}\n");
         if needs_review && matches!(verdict, "Avoid" | "Caution") {
             out.push_str("Other item data still needs review.\n");
         }
-        if !evidence.is_empty() {
-            let _ = writeln!(out, "\nRule evidence\n{evidence}");
+        if matched.iter().any(|evidence| !evidence.is_empty()) {
+            out.push_str("\nMatched rules\n");
+            for evidence in matched {
+                out.push_str(&evidence);
+            }
+        }
+        let _ = writeln!(out, "\nItems checked\n{list}");
+        if !outside_threshold.is_empty() {
+            let _ = writeln!(out, "Outside thresholds\n{outside_threshold}");
         }
         if !unknown.is_empty() {
             out.push_str("\nCopied lines outside this profile\n");

@@ -5,7 +5,7 @@ To keep wanted drops visible in a separate filter, choose [Protect wanted bases]
 1. Open **Item Tools → Loot Filter Trace** from Settings or the waiting screen.
 2. Choose **Open filter** and select a local PoE 2 `.filter` file.
 3. Use **Paste item**, **Use inspected item**, or enter the drop facts by hand. Leave uncertain values as `?`. Set **AreaLevel** to the level of the area where the item dropped, and **ItemLevel** to the item's own level.
-4. Select **Trace filter**. The result gives the final visibility, the source of each supported style, and the evaluated rules in file order. Change a fact and trace it again to compare outcomes.
+4. Select **Trace filter**. The result gives the final visibility, the source of each supported style, and the evaluated rules in file order. Changing a fact clears the previous result. Trace the new facts before pinning it. If you change the copied item’s base, class, or rarity, the result uses the entered identity. **Inspect source** still opens the original copy.
 
 ```text
 BaseType: Test Dualstring Bow

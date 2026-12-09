@@ -46,9 +46,9 @@ Open the page from Settings or the town HUD banner. Show the live town and chara
 ## Tool example · Waystone Check
 
 - **Input** · Paste a copied Waystone or hand it off from Inspect Item. Show which rules profile is active and keep tablets distinct from the Waystone.
-- **Result** · Show the item, verdict, modifier text and any relevant threshold together. The player can pin a concise result with the source item named.
+- **Result** · Put the verdict and the highest-priority matched rules first. Show each matched modifier beside its roll and threshold, then list the Waystone and numbered Tablets. The player can pin a concise result with the source item named.
 - **Empty** · State how to copy an item in PoE 2 and which button accepts it.
-- **Stale or invalid** · An edited rule clears the prior result and disables pinning and copying the previous search. Point to Check. Explain parse errors in the result panel and keep the draft available for correction.
+- **Stale or invalid** · An edited rule clears the prior result and disables pinning and copying the previous search. Point to Check. Explain parse errors beside the draft and retain the entered items after an invalid paste.
 - **Implementation** · [waystone_controls.rs](../src/waystone_controls.rs) owns input and display state. [waystone_check.rs](../src/waystone_check.rs) evaluates the rules. The shared footer in `Dialog::refresh_status` carries the character and league without occupying the tool's input area.
 
 ## Test with disposable inputs

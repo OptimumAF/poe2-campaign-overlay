@@ -5,7 +5,7 @@ use crate::item_inspection::{Inspection, ItemSnapshot, ModifierKind};
 pub const SOURCES: [&str; 2] = ["Equipped gear", "Guide target"];
 pub const SETS: [&str; 2] = ["Weapon set I", "Weapon set II"];
 pub const SKILLS: [&str; 3] = ["Other skill", "Lightning Arrow", "Poisonburst Arrow"];
-pub const SLOTS: [&str; 3] = ["Main hand", "Off hand", "Armour or accessory"];
+pub const SLOTS: [&str; 3] = ["Main hand", "Off hand", "Armour / jewellery"];
 pub const TOTAL_LABELS: [&str; 9] = [
     "Level",
     "Str",
@@ -71,6 +71,10 @@ enum Gear<'a> {
 impl Gear<'_> {
     fn weapon(self) -> bool {
         matches!(self, Self::Bow | Self::TwoHand | Self::OneHand)
+    }
+
+    fn fits_with(self, other: Self, slot: usize) -> bool {
+        self.fits(slot) && other.fits(slot) && (slot != 2 || self == other)
     }
 
     fn fits(self, slot: usize) -> bool {
@@ -327,6 +331,23 @@ pub fn is_equipment(item: &ItemSnapshot) -> bool {
     Item::new(item).gear != Gear::Unsupported
 }
 
+pub fn candidate_slot(candidate: &ItemSnapshot, current_slot: usize) -> Option<usize> {
+    let gear = Item::new(candidate).gear;
+    if gear.fits(current_slot) {
+        Some(current_slot)
+    } else {
+        (0..SLOTS.len()).find(|&slot| gear.fits(slot))
+    }
+}
+
+pub fn pinnable_swap(baseline: &ItemSnapshot, candidate: &ItemSnapshot, slot: usize) -> bool {
+    baseline.unidentified.is_none()
+        && candidate.unidentified.is_none()
+        && Item::new(baseline)
+            .gear
+            .fits_with(Item::new(candidate).gear, slot)
+}
+
 /// A short, same-class comparison using visible item properties. Skill
 /// damage, requirements and interacting modifiers still need Compare Gear.
 pub fn higher_displayed_stat(
@@ -436,9 +457,7 @@ impl Comparison {
         };
         let before = Item::new(baseline);
         let after = Item::new(candidate);
-        let matches_slot = before.gear.fits(selection.slot)
-            && after.gear.fits(selection.slot)
-            && (selection.slot != 2 || before.gear == after.gear);
+        let matches_slot = before.gear.fits_with(after.gear, selection.slot);
         let identified = baseline.unidentified.is_none() && candidate.unidentified.is_none();
         let mut out = String::new();
         if !matches_slot {
@@ -569,13 +588,11 @@ fn swap_lines(
     selection: &Selection,
 ) {
     let (removed, equipment, known) = swap_offhand(before, after, &set.offhand, selection.slot);
-    let _ = writeln!(
-        out,
-        "\n{} → {}\n{equipment}",
-        before.source.name.value, after.source.name.value
-    );
-    if let Some(item) = &removed {
-        let _ = writeln!(out, "Remove off hand  ·  {}", item.source.name.value);
+    if !known {
+        let _ = writeln!(
+            out,
+            "\n{equipment}\nFlat deltas exclude unknown off-hand effects."
+        );
     }
     let (initial, final_stats) = (before.flats(), after.flats());
     let losing = removed.as_ref().map(Item::flats).unwrap_or_default();
@@ -585,27 +602,39 @@ fn swap_lines(
         .zip(selection.totals)
         .filter_map(|(name, value)| value.is_none().then_some(*name))
         .collect::<Vec<_>>();
+    out.push_str("\nCopied modifier changes\n");
+    let mut shown = false;
+    for (i, label) in STATS.iter().enumerate() {
+        let delta = final_stats[i] - initial[i] - losing[i];
+        let total = if character && known {
+            selection.totals[i + 1]
+        } else {
+            None
+        };
+        if delta == 0 && total.is_none() {
+            continue;
+        }
+        shown = true;
+        let unit = if i >= 4 { " pp" } else { "" };
+        let _ = write!(out, "{label}  ·  {delta:+}{unit}");
+        if let Some(total) = total {
+            let _ = write!(out, "  ·  {total} → {}", total + delta);
+        }
+        out.push('\n');
+    }
+    if !shown {
+        out.push_str("No supported flat modifiers changed.\n");
+    }
+    if known {
+        let _ = writeln!(out, "\n{equipment}");
+    }
+    if let Some(item) = &removed {
+        let _ = writeln!(out, "Remove off hand  ·  {}", item.source.name.value);
+    }
     if !character {
         out.push_str("\nItem-only. Missing character inputs: level, attributes, Spirit and uncapped resistances.\n");
     } else if !missing.is_empty() {
         let _ = writeln!(out, "\nMissing character inputs: {}.", missing.join(", "));
-    }
-    if !known {
-        out.push_str("Flat deltas exclude unknown off-hand effects.\n");
-    }
-    out.push_str("\nCopied flat contributions and optional character estimates\n");
-    for (i, label) in STATS.iter().enumerate() {
-        let delta = final_stats[i] - initial[i] - losing[i];
-        let unit = if i >= 4 { " pp" } else { "" };
-        let _ = write!(out, "{label}  ·  {delta:+}{unit}");
-        if character
-            && known
-            && let Some(total) = selection.totals[i + 1]
-        {
-            let after = total + delta;
-            let _ = write!(out, "  ·  {total} → {after}");
-        }
-        out.push('\n');
     }
     if character {
         out.push_str("Estimates assume unchanged modifiers elsewhere. Resistance totals are uncapped. Spirit is total, before reservation.\n");

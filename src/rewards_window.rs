@@ -489,7 +489,10 @@ impl InspectControls {
             set_visible(control, visible);
         }
         for control in [self.fields, self.source] {
-            set_visible(control, visible && !self.decision.opened);
+            set_visible(
+                control,
+                visible && !self.decision.opened && self.item.current().is_some(),
+            );
         }
         self.decision.show(visible);
     }
@@ -498,8 +501,16 @@ impl InspectControls {
         self.status = match self.item.inspect_once(read) {
             Ok(()) => {
                 self.render();
-                "Item inspected locally. Fields reference the corresponding lines in the copy."
-                    .into()
+                if self
+                    .item
+                    .current()
+                    .is_some_and(|item| item.unidentified.is_some())
+                {
+                    "This item is unidentified. Some modifiers will be missing from the copy."
+                        .into()
+                } else {
+                    "Parsed fields show the line numbers in the copied text.".into()
+                }
             }
             Err(error) => {
                 let retained = if self.item.current().is_some() {
@@ -533,22 +544,21 @@ impl InspectControls {
             EnableWindow(self.craft, i32::from(item.is_some()));
             EnableWindow(
                 self.compare,
-                i32::from(item.as_ref().is_some_and(|item| {
-                    crate::item_inspection::uncut_gem(&item.class.value, &item.name.value).is_none()
-                })),
+                i32::from(item.as_deref().is_some_and(Self::supports_handoff)),
             );
         }
     }
 
+    fn supports_handoff(item: &ItemSnapshot) -> bool {
+        matches!(item.kind, ItemKind::Waystone | ItemKind::Tablet)
+            || crate::gear_compare::is_equipment(item)
+    }
+
     fn handoff_title(&self) -> &'static str {
-        if self
-            .item
-            .current()
-            .is_some_and(|item| matches!(item.kind, ItemKind::Waystone | ItemKind::Tablet))
-        {
-            "Check Waystone"
-        } else {
-            "Compare this item"
+        match self.item.current().map(|item| item.kind) {
+            Some(ItemKind::Waystone) => "Check Waystone",
+            Some(ItemKind::Tablet) => "Add to Waystone Check",
+            _ => "Compare this item",
         }
     }
 }
@@ -782,18 +792,28 @@ fn run_page(path: PathBuf, log_path: PathBuf, page: Section) -> io::Result<()> {
     }
 }
 
+fn is_edit_control(window: HWND) -> bool {
+    let mut class = [0_u16; 16];
+    let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+    length > 0 && String::from_utf16_lossy(&class[..length as usize]).eq_ignore_ascii_case("Edit")
+}
+
+fn is_editable_text(window: HWND) -> bool {
+    is_edit_control(window) && unsafe { GetWindowLongW(window, GWL_STYLE) } & ES_READONLY == 0
+}
+
 pub fn route_message(message: &MSG) -> bool {
     let dialog = DIALOG.with(|slot| {
         slot.borrow().as_ref().map(|dialog| {
             (
                 dialog.window,
                 dialog.page,
-                dialog.hub.is_list(message.hwnd),
+                dialog.hub.can_open_with_enter(message.hwnd),
                 dialog.craft.list_action(message.hwnd),
             )
         })
     });
-    let Some((window, section, tool_list, rolling_action)) = dialog else {
+    let Some((window, section, open_tool, rolling_action)) = dialog else {
         return false;
     };
     if message.message == WM_KEYDOWN
@@ -805,18 +825,13 @@ pub fn route_message(message: &MSG) -> bool {
                 && GetKeyState(i32::from(VK_MENU)) >= 0
                 && GetKeyState(i32::from(VK_SHIFT)) >= 0
         }
+        && is_edit_control(message.hwnd)
     {
-        let mut class = [0_u16; 16];
-        let length = unsafe { GetClassNameW(message.hwnd, class.as_mut_ptr(), class.len() as i32) };
-        if length > 0
-            && String::from_utf16_lossy(&class[..length as usize]).eq_ignore_ascii_case("Edit")
-        {
-            unsafe { SendMessageW(message.hwnd, EM_SETSEL, 0, -1) };
-            return true;
-        }
+        unsafe { SendMessageW(message.hwnd, EM_SETSEL, 0, -1) };
+        return true;
     }
     if section == Section::Tools
-        && tool_list
+        && open_tool
         && message.message == WM_KEYDOWN
         && message.wParam == usize::from(VK_RETURN)
         && unsafe { GetForegroundWindow() == window }
@@ -848,11 +863,10 @@ pub fn route_message(message: &MSG) -> bool {
         let key = message.wParam;
         let ctrl = down(VK_CONTROL);
         let shift = down(VK_SHIFT);
-        if !down(VK_MENU)
-            && (ctrl && key == usize::from(b'V')
-                || ctrl && shift && key == usize::from(b'I')
-                || !ctrl && shift && key == usize::from(VK_INSERT))
-        {
+        let inspect_explicitly = ctrl && shift && key == usize::from(b'I');
+        let paste =
+            (ctrl && key == usize::from(b'V')) || (!ctrl && shift && key == usize::from(VK_INSERT));
+        if !down(VK_MENU) && (inspect_explicitly || (paste && !is_editable_text(message.hwnd))) {
             if message.lParam & (1 << 30) == 0 {
                 unsafe { SendMessageW(window, WM_COMMAND, usize::from(INSPECT_PASTE), 0) };
             }
@@ -2420,8 +2434,7 @@ impl Dialog {
             INSPECT_CLEAR => self.inspect.clear(),
             INSPECT_COMPARE => {
                 let item = self.inspect.item.current()?;
-                if crate::item_inspection::uncut_gem(&item.class.value, &item.name.value).is_some()
-                {
+                if !InspectControls::supports_handoff(&item) {
                     return None;
                 }
                 if matches!(item.kind, ItemKind::Waystone | ItemKind::Tablet) {
@@ -2445,6 +2458,7 @@ impl Dialog {
         }
         self.render_item_decision();
         self.refresh(None);
+        unsafe { InvalidateRect(self.window, null(), 0) };
         Some(())
     }
 
@@ -3146,6 +3160,25 @@ impl Dialog {
             );
         } else if self.page == Section::Inspect && self.inspect.decision.opened {
             self.inspect.decision.paint(dc);
+        } else if self.page == Section::Inspect && self.inspect.item.current().is_none() {
+            draw_text(
+                dc,
+                box_at(222, 239, 817, 268),
+                "No item inspected",
+                BODY,
+                20,
+                Font::Label,
+                DT_SINGLELINE,
+            );
+            draw_text(
+                dc,
+                box_at(222, 278, 692, 355),
+                "Hover over one item in the English PoE 2 client and press Ctrl+C. Use Paste item here to read its stats and open it in the tools that support it.",
+                MUTED,
+                15,
+                Font::Body,
+                DT_WORDBREAK,
+            );
         } else if self.page == Section::Inspect {
             for (title, x) in [("Parsed fields", 222), ("Copied text", 523)] {
                 draw_text(
@@ -4166,7 +4199,7 @@ impl Dialog {
             }
             Tool::Compare => self.compare.pin_summary()?,
             Tool::Waystone => self.waystone.pin_summary()?,
-            Tool::Filter => self.filter.pin_summary()?,
+            Tool::Filter => self.filter.pin_summary()?.into(),
             Tool::Spirit => self.spirit.pin_summary()?,
             Tool::Trade => self.trade.pin_summary()?,
             Tool::Currency | Tool::Eligibility | Tool::CraftProject => return None,
@@ -5455,6 +5488,10 @@ mod tests {
                 window.click(INSPECT_NAV);
                 window.click(TOOL_INSPECT_TAB);
                 window.click(decision::DECISION);
+                assert!(is_editable_text(window.item(decision::BASE)));
+                assert!(is_editable_text(window.item(decision::LEVEL)));
+                assert!(is_edit_control(window.item(INSPECT_SOURCE)));
+                assert!(!is_editable_text(window.item(INSPECT_SOURCE)));
                 let report = || window_text(window.item(decision::REPORT));
                 assert!(report().contains("Copy an item in PoE 2"));
                 if phase == "item-decision" {
@@ -6004,8 +6041,28 @@ mod tests {
                 assert!(prefs.recent(Tool::Compare));
                 window.click(INSPECT_NAV);
                 label(window.item(FIND_TOOL), "does not exist");
-                assert_eq!(window_text(window.item(TOOL_DETAILS)), "No matching tools.");
-                label(window.item(FIND_TOOL), "");
+                assert!(window_text(window.item(TOOL_DETAILS)).contains("No matching tools."));
+                assert_eq!(unsafe { IsWindowEnabled(window.item(OPEN_TOOL)) }, 0);
+                assert_eq!(
+                    unsafe { IsWindowEnabled(window.item(hub_controls::CLEAR_QUERY)) },
+                    1
+                );
+                window.click(hub_controls::CLEAR_QUERY);
+                assert!(window_text(window.item(FIND_TOOL)).is_empty());
+                assert_eq!(unsafe { IsWindowEnabled(window.item(OPEN_TOOL)) }, 1);
+                assert_eq!(
+                    unsafe { IsWindowEnabled(window.item(hub_controls::CLEAR_QUERY)) },
+                    0
+                );
+                DIALOG.with(|slot| {
+                    assert!(
+                        slot.borrow()
+                            .as_ref()
+                            .unwrap()
+                            .hub
+                            .can_open_with_enter(window.item(FIND_TOOL))
+                    );
+                });
                 window.click(TOOL_INSPECT_TAB);
                 let reads = std::cell::Cell::new(0);
                 let snapshot = DIALOG.with(|slot| {
@@ -6120,6 +6177,62 @@ mod tests {
                 window.click(INSPECT_CLEAR);
                 assert!(window_text(window.item(INSPECT_FIELDS)).is_empty());
                 assert!(window_text(window.item(INSPECT_SOURCE)).is_empty());
+                assert_eq!(
+                    unsafe { GetWindowLongW(window.item(INSPECT_FIELDS), GWL_STYLE) as u32 }
+                        & WS_VISIBLE,
+                    0
+                );
+                let ring = "Item Class: Rings\nRarity: Rare\nFixture Silver\nFixture Ring\n--------\nItem Level: 43\n--------\n+15 to Dexterity";
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    dialog.inspect.paste(|| Some("Item Class: Stackable Currency\nRarity: Currency\nFixture Orb\n--------\nStack Size: 1/10".into()));
+                    dialog.refresh(None);
+                });
+                assert_eq!(unsafe { IsWindowEnabled(window.item(INSPECT_COMPARE)) }, 0);
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    dialog.inspect.paste(|| Some(ring.into()));
+                    dialog.refresh(None);
+                });
+                window.click(INSPECT_COMPARE);
+                assert_eq!(
+                    unsafe {
+                        SendMessageW(window.item(gear_controls::COMPARE_SLOT), CB_GETCURSEL, 0, 0)
+                    },
+                    2
+                );
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    dialog
+                        .compare
+                        .paste(BASELINE, || Some(ring.replace("Rings", "Gloves")));
+                    assert!(dialog.compare.pin_summary().is_none());
+                    dialog.compare.paste(BASELINE, || {
+                        Some(
+                            ring.replace("Fixture Silver", "Fixture Copper")
+                                .replace("+15", "+5"),
+                        )
+                    });
+                    assert!(
+                        dialog
+                            .compare
+                            .pin_summary()
+                            .unwrap()
+                            .contains("Fixture Silver vs Fixture Copper")
+                    );
+                });
+                let comparison = window_text(window.item(COMPARE_PANE));
+                assert!(
+                    comparison
+                        .find("Dexterity  ·  +10")
+                        .zip(comparison.find("Missing character inputs"))
+                        .is_some_and(|(delta, note)| delta < note),
+                    "{comparison}"
+                );
+                window.click(TOOL_INSPECT_TAB);
                 use crate::waystone_check::{
                     Profiles,
                     tests::{TABLET, WAYSTONE},
@@ -6179,6 +6292,47 @@ mod tests {
                 assert!(window_text(report).starts_with("Avoid · Test Ranger Set I"));
                 assert!(window_text(report).contains("Test Storm Tablet"));
                 assert!(!fs::read_to_string(profiles)?.contains("Test Storm Tablet"));
+                label(window.item(EDIT_RULES), "Unrecognized effect");
+                window.click(waystone_controls::CHECK);
+                assert!(window_text(report).contains("Line 1."));
+                assert_eq!(unsafe { IsWindowEnabled(window.item(PIN_RESULT)) }, 0);
+                DIALOG.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let dialog = slot.as_mut().unwrap();
+                    dialog
+                        .waystone
+                        .paste(ItemKind::Waystone, || Some(TABLET.into()));
+                    assert!(dialog.waystone.status.contains("Previous items kept"));
+                });
+                assert!(window_text(report).contains("Line 1."));
+                label(
+                    window.item(EDIT_RULES),
+                    "caution: waystone drop chance\r\navoid: {roll}% to Maximum Resistances <= -10",
+                );
+                window.click(waystone_controls::CHECK);
+                DIALOG.with(|slot| {
+                    slot.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .waystone
+                        .paste(ItemKind::Tablet, || {
+                            Some(
+                                TABLET
+                                    .replace("Test Storm Tablet", "Fixture extra Tablet")
+                                    .replace("-10%", "-3%"),
+                            )
+                        });
+                });
+                let reviewed = window_text(report);
+                assert!(reviewed.starts_with("Avoid"));
+                assert!(
+                    reviewed.find("roll -10 · meets threshold").unwrap()
+                        < reviewed.find("Items checked").unwrap()
+                );
+                assert!(reviewed.contains("Tablet 1 · Test Storm Tablet"));
+                assert!(reviewed.contains("Tablet 2 · Fixture extra Tablet"));
+                window.click(waystone_controls::REMOVE_TABLET);
+                assert!(!window_text(report).contains("Tablet 2 ·"));
 
                 window.click(TOOL_FILTER_TAB);
                 use filter_controls::{FACTS, FROM_INSPECT, PATH, REPORT, TRACE};
@@ -6218,6 +6372,38 @@ mod tests {
                 assert!(
                     window_text(report).starts_with("Visibility · Hidden · trace-fixture.filter:5")
                 );
+                assert!(window_text(report).contains("Drop facts from Test Waystone"));
+                let facts = window.item(FACTS);
+                label(
+                    facts,
+                    &drop_facts.replace("Class: Waystones", "Class: Bows"),
+                );
+                unsafe {
+                    SendMessageW(
+                        window.0,
+                        WM_COMMAND,
+                        usize::from(FACTS) | ((EN_CHANGE as usize) << 16),
+                        facts as LPARAM,
+                    );
+                }
+                assert_eq!(unsafe { IsWindowEnabled(window.item(PIN_RESULT)) }, 0);
+                window.click(TRACE);
+                assert!(window_text(report).contains("Using the entered identity"));
+                DIALOG.with(|slot| {
+                    let slot = slot.borrow();
+                    let dialog = slot.as_ref().unwrap();
+                    assert!(
+                        dialog
+                            .filter
+                            .pin_summary()
+                            .unwrap()
+                            .ends_with("Entered drop facts")
+                    );
+                });
+                window.click(INSPECT_RESULT);
+                assert!(window_text(window.item(INSPECT_SOURCE)).contains("Test Waystone"));
+                window.click(TOOL_FILTER_TAB);
+                assert!(window_text(report).contains("Using the entered identity"));
                 assert_eq!(fs::read_to_string(&fixture)?, source);
                 fs::remove_file(fixture)?;
 
@@ -6918,6 +7104,12 @@ mod tests {
                                         "Lock HUD text clipped at {dpi} DPI"
                                     );
                                 }
+                                if section == Section::Waystone {
+                                    use waystone_controls::{CHECK, EDIT_RULES, PROFILE_NAME, SELECT_PROFILE};
+                                    for (from, to) in [(SELECT_PROFILE, PROFILE_NAME), (PROFILE_NAME, EDIT_RULES), (EDIT_RULES, CHECK)] {
+                                        assert_eq!(GetNextDlgTabItem(window.0, window.item(from), 0), window.item(to), "unexpected Waystone Check tab order at {dpi} DPI");
+                                    }
+                                }
                                 if section == Section::Compare {
                                     use gear_controls::{
                                         BASELINE, CANDIDATE, COMPARE_PANE, COMPARE_ROLE,
@@ -6935,9 +7127,33 @@ mod tests {
                                         );
                                     }
                                     use windows_sys::Win32::Graphics::Gdi::{
-                                        GetDC, GetTextMetricsW, ReleaseDC, SelectObject,
-                                        TEXTMETRICW,
+                                        GetDC, GetTextExtentPoint32W, GetTextMetricsW, ReleaseDC,
+                                        SelectObject, TEXTMETRICW,
                                     };
+                                    use windows_sys::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
+                                    for (id, titles) in [
+                                        (COMPARE_SET, crate::gear_compare::SETS.as_slice()),
+                                        (gear_controls::COMPARE_SLOT, crate::gear_compare::SLOTS.as_slice()),
+                                    ] {
+                                        let combo = window.item(id);
+                                        let mut info = COMBOBOXINFO {
+                                            cbSize: size_of::<COMBOBOXINFO>() as u32,
+                                            ..Default::default()
+                                        };
+                                        assert_ne!(GetComboBoxInfo(combo, &mut info), 0);
+                                        let dc = GetDC(combo);
+                                        assert!(!dc.is_null());
+                                        let font = SendMessageW(combo, WM_GETFONT, 0, 0);
+                                        let previous = SelectObject(dc, font as _);
+                                        for title in titles {
+                                            let text = wide(title);
+                                            let mut extent = windows_sys::Win32::Foundation::SIZE::default();
+                                            assert_ne!(GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut extent), 0);
+                                            assert!(extent.cx <= info.rcItem.right - info.rcItem.left - 4, "{title} needs {} px at {dpi} DPI; only {} px available", extent.cx, info.rcItem.right - info.rcItem.left - 4);
+                                        }
+                                        SelectObject(dc, previous);
+                                        ReleaseDC(combo, dc);
+                                    }
                                     for label in dialog.compare.total_labels() {
                                         let mut bounds = RECT::default();
                                         GetClientRect(label, &mut bounds);

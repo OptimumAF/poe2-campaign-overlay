@@ -1,7 +1,7 @@
 # Check a Waystone and its Tablets
 
 1. Open **Item Tools → Waystone Check** from Settings or the waiting screen. Copy an English Waystone in PoE 2 and select **Paste Waystone**. You can also choose **Check Waystone** from an inspected copy.
-2. Copy each Tablet you plan to use and select **Add Tablet**. The result lists every item that went into the check. You can remove the last Tablet or clear all items.
+2. Copy each Tablet you plan to use and select **Add Tablet**, or use **Add to Waystone Check** on an inspected Tablet. The result shows the strongest matches first and lists every item checked below the evidence. You can remove the last Tablet or clear all items.
 3. Select a profile or type a new name such as `Test Ranger / Poison / Set II`. Edit the rules and select **Check**. **Save profile** keeps the named profile for future use. Select the appropriate profile when you switch builds, characters or weapon sets.
 
 Enter one rule per line. Use `avoid:`, `caution:` or `desirable:`, followed by part of the English modifier text. Put `{roll}` where a number appears in the copy for a numeric rule. Add `>`, `>=`, `<` or `<=` and a threshold after the text. Join conditions with ` & ` to require every condition across the pasted Waystone and Tablets.
