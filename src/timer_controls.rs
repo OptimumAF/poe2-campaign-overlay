@@ -454,8 +454,11 @@ impl TimerControls {
                 Course::EarlyAccess => {
                     "Split at each act handoff and when you unlock the Atlas. Attach a working Early Access 0.5.5 log for automatic act splits."
                 }
+                Course::FullRelease if auto_available => {
+                    "Log splits follow Acts 1–6. The last split fires when you enter the Ziggurat Refuge."
+                }
                 Course::FullRelease => {
-                    "Split at each act handoff and when you finish Act 6. Use manual splits while 1.0 transitions are under review."
+                    "Attach the six-act 1.0 guide and enter a zone for log splits, or split manually at each act change."
                 }
                 Course::PoeOne if auto_available => {
                     "Log splits record Acts 1–10 through first entry into Karui Shores. Keep this Settings window open while timing."

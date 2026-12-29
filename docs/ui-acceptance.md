@@ -59,3 +59,11 @@ Implementation tested at `0d2549987fec733c6cb7a816c2236a8e99bdcf6b`. See the [Wi
 - **Placement.** The opt-in top-left position moved the live HUD clear of the Rust King’s centered health bar at 2560 × 1440. Native Settings verified Top-left, Lower and Reset. Narrow-window positions and DPI layout checks used fixtures. A true hidden frame requires verifying that the app is absent from the captured pixels as well as the reported window list.
 - **Craft Check.** The real Windows preview showed a match and a miss and expired without activation. The native banner renderer and a disposable Roll state fixture verified current, used and stale text without game input. Physical Check and ordinary click feedback with the live banner are still open.
 - **Trade.** The Windows Trade fixture kept the last valid bounds during invalid edits and preserved both minima across roll switches and save. The release render shows both 13 and 27 in Wanted stats and the complete selected Lightning Damage name beside them. The detailed brief and reports still include the advanced-copy tier ranges.
+
+## Six-act campaign checks
+
+- Use a clean folder with a synthetic Client.txt. Open Settings → Campaign Guide. Check 98 zones, Act 5 (18), Act 6 (9), a quest search, zero results, Clear, and a report. Switch to spoiler-light mode and verify the masked list. Browsing must keep the tracked zone.
+- On an old unscoped save, use Campaign Edition → Full Release 1.0 → Continue saved route → Preview selection → Save for next launch. Restart in the fixture. Check the Kingsmarch crossing, a return after the Grand Arena, three dream rescues in varied order, the Nexus and the Refuge. Compare hashes of legacy files. Test discard with a second selection.
+- Check the next action above resume and reward notes in expanded and compact HUDs. Mark the first objective and check the next visible row. Verify that a locked HUD routes only padlock clicks to the overlay.
+- Select a fixture character in Permanent Rewards. Verify four Act 5 and two Act 6 rewards, a manual claim, a restart and a second character. A visit alone must leave the claim open. A legacy profile must still show Interludes.
+- Record synthetic log checks separately from a real transition. For a live replay, verify the actual zone IDs and NPC choices without posting character names or raw logs.

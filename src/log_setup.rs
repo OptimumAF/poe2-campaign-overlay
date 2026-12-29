@@ -255,7 +255,7 @@ impl Status {
                 "Enter a campaign area in PoE 2 to generate a new zone event, or open the manual guide while you wait."
             }
             Self::UnknownZone => {
-                "There is no campaign step for this area. Hide status while you play. Launch Campaign Overlay again to reopen it."
+                "No route for this zone. For Acts 5 and 6, choose Full Release 1.0 in Settings → Campaign Edition. Otherwise use the manual guide."
             }
             Self::Stale => {
                 "Enter a new zone to refresh Client.txt. If the log stays old, select the current installation’s log below."

@@ -1454,7 +1454,7 @@ impl Overlay {
             .as_ref()
             .map(|path| paired_file(path, "rewards"));
         let act = self.tracker.guide.pages[self.tracker.page].act;
-        let group = if (1..=4).contains(&act) {
+        let group = if (1..=self.tracker.guide.campaign_acts()).contains(&act) {
             (act - 1) as usize
         } else {
             0
@@ -1738,6 +1738,9 @@ impl Overlay {
             return;
         }
         let Some(index) = self.objective_at(point) else {
+            // Notices drawn after the objective now belong to this layered window.
+            // Preserve their original actions when the player unlocks the HUD.
+            self.click_header(point);
             return;
         };
         if let Some((name, id, checked)) = self.tracker.reward_at(index)
@@ -2357,7 +2360,11 @@ impl Overlay {
         }
         let review = self.tracker.review_act().and_then(|(act, character)| {
             let group = usize::from(act.checked_sub(1)?);
-            if act > 4 {
+            // A detached preview has no scoped release checklist. Group 4 in
+            // its in-memory checklist belongs to the Early Access Interludes.
+            if act > self.tracker.guide.campaign_acts()
+                || (self.state_path.is_none() && self.tracker.guide.full_release())
+            {
                 return None;
             }
             let path = self
@@ -2727,10 +2734,9 @@ impl Overlay {
             action_end += 27;
             box_at(0, top, WIDTH, action_end)
         });
-        // Locked compact mode puts the next objective or travel instruction first.
+        // Lead with the next action even when several notices arrive together.
         // A return or cleanup trip already uses its notice as the primary destination.
-        let objective_first =
-            compact && self.tracker.tasks_locked && cleanup.is_none() && route_return.is_none();
+        let objective_first = cleanup.is_none() && route_return.is_none();
         let deferred_height = if objective_first {
             action_end - self.header_height
         } else {
@@ -2740,7 +2746,7 @@ impl Overlay {
         let body_limit = MAX_HEIGHT - PIN_HEIGHT - 26 - deferred_height;
         self.rows.clear();
         let mut y = self.action_end + 3;
-        let objectives: Vec<_> = self
+        let mut objectives: Vec<_> = self
             .tracker
             .objectives()
             .filter(|objective| {
@@ -2749,6 +2755,13 @@ impl Overlay {
                     && (!compact || Some(objective.index) == primary)
             })
             .collect();
+        // Keep the active instruction above checked rows without changing the objective IDs.
+        if let Some(position) = objectives
+            .iter()
+            .position(|step| Some(step.index) == primary)
+        {
+            objectives[..=position].rotate_right(1);
+        }
         let next_line = if cleanup.is_some() {
             None
         } else if let Some((_, objective)) = route_return {
@@ -2770,7 +2783,7 @@ impl Overlay {
                 if masked {
                     "Follow the story quest in game."
                 } else {
-                    "Follow the story quest in Kingsmarch to start Act 5."
+                    "Take the ship from Kingsmarch to Oriath Harbour."
                 }
                 .into(),
                 false,
@@ -2849,6 +2862,10 @@ impl Overlay {
             });
         if deferred_height > 0 {
             let offset = y - self.header_height;
+            for (bounds, _) in &mut resume_lines {
+                bounds.top += offset;
+                bounds.bottom += offset;
+            }
             for rect in [
                 &mut self.details.resume_rect,
                 &mut self.details.review_rect,
@@ -4699,6 +4716,46 @@ mod tests {
     }
 
     #[test]
+    fn six_act_hud_shows_a_readable_action_on_each_page() -> io::Result<()> {
+        let mut app = test_overlay();
+        let surface = Surface::new()?;
+        app.tracker = Tracker::new(
+            Guide::bundled(crate::campaign_edition::Edition::FullRelease)?,
+            None,
+        );
+        for page in 0..app.tracker.guide.pages.len() {
+            app.tracker.page = page;
+            let area = app.tracker.guide.pages[page].id().to_owned();
+            for compact in [false, true] {
+                app.prefs.compact = compact;
+                app.draw(&surface);
+                let expected = app.tracker.next_objective().map(|step| step.index);
+                assert_eq!(app.rows.first().map(|row| row.0), expected, "{area}");
+                if !compact {
+                    assert_eq!(app.rows.len(), app.tracker.objectives().count(), "{area}");
+                }
+                if let Some(step) = app.tracker.next_objective() {
+                    let available = WIDTH - objective_text_x(step.optional, true) - 18;
+                    let required = measure_text(surface.dc, step.text, available, Font::Label, 15);
+                    let row = app.rows[0].1;
+                    assert!(row.bottom - row.top >= required + 8, "{area}");
+                }
+                assert!(
+                    app.height <= if compact { 150 } else { 240 },
+                    "{area} needs {} pixels (compact={compact})",
+                    app.height
+                );
+                assert!(
+                    app.rows
+                        .windows(2)
+                        .all(|pair| pair[0].1.bottom <= pair[1].1.top)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn overlay_renders_every_page_with_compact_rows_and_hover_only_controls() -> io::Result<()> {
         let mut app = test_overlay();
         let mut surface = Surface::new()?;
@@ -4981,8 +5038,9 @@ mod tests {
             (settings.top..settings.bottom)
                 .any(|y| (settings.left..settings.right).any(|x| pixel(&surface, x, y)[3] == 255))
         );
+        let checked_row = app.rows.iter().find(|row| row.0 == index).unwrap().1;
         assert!(
-            (app.rows[0].1.top..app.rows[0].1.bottom).any(|y| (34..WIDTH - 24).any(|x| pixel(
+            (checked_row.top..checked_row.bottom).any(|y| (34..WIDTH - 24).any(|x| pixel(
                 &surface, x, y
             ) == [
                 154, 151, 150, 255
@@ -5085,8 +5143,10 @@ mod tests {
         app.update_notices();
         app.draw(&surface);
         assert_eq!(app.details.review.as_ref().unwrap().count, 5);
-        assert_eq!(app.action_end, app.header_height + 27);
-        assert!(app.rows[0].1.top > app.action_end);
+        assert_eq!(app.action_end, app.header_height);
+        let review = app.details.review_rect.unwrap();
+        assert_eq!(review.bottom - review.top, 27);
+        assert!(app.rows.last().unwrap().1.bottom <= review.top);
 
         app.tracker.tasks_locked = true;
         app.details.resume = Some(ResumeNotice {
@@ -5109,12 +5169,13 @@ mod tests {
         app.click_header(dismiss);
         assert!(app.details.resume.is_some());
         app.tracker.tasks_locked = false;
-        app.click_header(dismiss);
+        app.click_task(dismiss);
         assert!(app.details.resume.is_none());
         app.tracker.tasks_locked = true;
         app.draw(&surface);
         assert!(!app.rows.is_empty());
-        assert_eq!(app.action_end, app.header_height + 27);
+        assert_eq!(app.action_end, app.header_height);
+        assert!(app.rows.last().unwrap().1.bottom <= app.details.review_rect.unwrap().top);
 
         app.tracker.guide.pages[app.tracker.page].title =
             "Tiefenlabyrinth der überfluteten Zitadelle am Ende der verlorenen Kaiserstraße".into();
@@ -5161,7 +5222,16 @@ mod tests {
         );
         app.tracker.tasks_locked = false;
         app.draw(&surface);
-        assert!(app.details.detour_rect.unwrap().bottom <= app.rows[0].1.top);
+        assert!(app.rows[0].1.bottom <= app.details.detour_rect.unwrap().top);
+        let rect = app.details.resume_rect.unwrap();
+        app.click_task(POINT {
+            x: rect.right - 22,
+            y: rect.top + 12,
+        });
+        assert!(
+            app.details.resume.is_none(),
+            "deferred notices can still be dismissed"
+        );
         Ok(())
     }
 

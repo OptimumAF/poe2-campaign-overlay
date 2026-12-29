@@ -44,7 +44,11 @@ fn selection(combo: HWND) -> Option<usize> {
 }
 
 impl CleanupControls {
-    pub(super) fn new(window: HWND, path: Option<PathBuf>, group_limit: usize) -> io::Result<Self> {
+    pub(super) fn new(
+        window: HWND,
+        path: Option<PathBuf>,
+        groups: reward_catalog::Groups,
+    ) -> io::Result<Self> {
         let combo = |id, bounds| {
             control(
                 window,
@@ -69,7 +73,7 @@ impl CleanupControls {
         let summary = control(window, w!("STATIC"), "", (222, 139, 595, 24), 0, 0)?;
         let act = combo(ACT, (222, 174, 252, 190))?;
         combo_add(act, "All acts");
-        for (title, _) in &GROUPS[..group_limit] {
+        for (title, _) in groups {
             combo_add(act, title);
         }
         let benefit = combo(BENEFIT, (487, 174, 330, 190))?;
@@ -183,7 +187,7 @@ impl CleanupControls {
         ))
     }
 
-    pub(super) fn render(&mut self, checklist: &Checklist, group_limit: usize) {
+    pub(super) fn render(&mut self, checklist: &Checklist, groups: reward_catalog::Groups) {
         let actor = checklist.active_name().map(str::to_owned);
         let actor_changed = self.character != actor;
         let previous = window_text(self.picker);
@@ -200,7 +204,7 @@ impl CleanupControls {
         let mut confirmed = 0;
         let mut unknown_choice = 0;
         let mut total = 0;
-        for reward in reward_cleanup::matching(group_limit, act, benefit) {
+        for reward in reward_cleanup::matching(groups, act, benefit) {
             total += 1;
             if let Some(claim) = checklist.confirmation(reward.id) {
                 confirmed += 1;
@@ -215,7 +219,7 @@ impl CleanupControls {
             ),
         );
         let offered = if self.character.is_some() {
-            reward_cleanup::candidates(group_limit, act, benefit, |id| checklist.checked(id))
+            reward_cleanup::candidates(groups, act, benefit, |id| checklist.checked(id))
         } else {
             Vec::new()
         };
@@ -277,8 +281,8 @@ impl CleanupControls {
                     "Desktop preview · Open regular Settings to pin a trip."
                 } else if !saved && existing.is_some() {
                     "Open Saved trip and choose Clear trip before pinning another."
-                } else if group_limit < GROUPS.len() {
-                    "Early Access route reference · Check availability on the Full Release client."
+                } else if groups.len() == 6 {
+                    "Acts 1–6 · Check the map marker before confirming a permanent reward."
                 } else {
                     "Early Access 0.5.5 directions."
                 };

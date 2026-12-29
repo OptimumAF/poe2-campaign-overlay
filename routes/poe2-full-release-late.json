@@ -1,0 +1,868 @@
+[
+  {
+    "id": "oriath-harbour",
+    "act": 5,
+    "areas": [
+      "g5_1"
+    ],
+    "title": "Oriath Harbour",
+    "steps": [
+      {
+        "id": "oriath-rescue-cedrus",
+        "text": "Speak to the Hooded One inland. Free Cedrus at the city walls and hear his plan.",
+        "lookup": {
+          "quest": "The Siege of Oriath",
+          "aliases": [
+            "Stranded Man",
+            "Oriath Harbor"
+          ],
+          "related": [
+            "oriath-watch-sergeant",
+            "oriath-enter-town"
+          ]
+        }
+      },
+      {
+        "id": "oriath-watch-sergeant",
+        "text": "Follow Cedrus toward the Hideaway. Defeat Odyg at the entrance."
+      },
+      {
+        "id": "oriath-enter-town",
+        "text": "Enter the Hideaway with Cedrus.",
+        "enter": "the-hideaway"
+      }
+    ]
+  },
+  {
+    "id": "the-hideaway",
+    "act": 5,
+    "areas": [
+      "g5_town"
+    ],
+    "title": "The Hideaway",
+    "steps": [
+      {
+        "id": "hideaway-briefing",
+        "text": "Talk to Cedrus and the Hooded One. Ask Elwynian about the well before leaving for the slums.",
+        "town_errand": true,
+        "town_contact": "Cedrus and the Hooded One",
+        "destination": "slums-of-theopolis",
+        "hide_after": "find-cisterns"
+      },
+      {
+        "id": "collect-cisterns-vial",
+        "text": "Get the Mysterious Vial from Elwynian. Portal back to the Cisterns.",
+        "after": "clear-cisterns-wheel",
+        "town_errand": true,
+        "town_contact": "Elwynian",
+        "optional": true,
+        "category": "power",
+        "hide_after": "claim-cisterns-vial",
+        "destination": "cisterns"
+      },
+      {
+        "id": "collect-arena-book",
+        "text": "Give Veronica to Cedrus or Elwynian for a book. Return to the Plaza of Patrons.",
+        "after": "retrieve-veronica",
+        "hide_after": "claim-arena-book",
+        "optional": true,
+        "category": "power",
+        "town_errand": true,
+        "town_contact": "Cedrus or Elwynian",
+        "destination": "plaza-of-patrons"
+      },
+      {
+        "id": "claim-cisterns-vial",
+        "text": "Drink the Mysterious Vial for 5% increased maximum Life.",
+        "optional": true,
+        "category": "power",
+        "reward_id": "cisterns-vial",
+        "after": "collect-cisterns-vial",
+        "lookup": {
+          "quest": "Restoring the Supply",
+          "aliases": [
+            "Waterwheel",
+            "Mysterious Vial"
+          ],
+          "related": [
+            "clear-cisterns-wheel",
+            "collect-cisterns-vial"
+          ]
+        }
+      }
+    ],
+    "next": "slums-of-theopolis",
+    "reward": {
+      "id": "claim-arena-book",
+      "text": "Use the Grand Arena book for 2 weapon set passive points.",
+      "optional": true,
+      "category": "power",
+      "reward_id": "arena-book",
+      "after": "collect-arena-book"
+    }
+  },
+  {
+    "id": "slums-of-theopolis",
+    "act": 5,
+    "areas": [
+      "g5_2"
+    ],
+    "title": "Slums of Theopolis",
+    "steps": [
+      {
+        "id": "find-cisterns",
+        "text": "Find the Cisterns exit. The slums have no waypoint.",
+        "enter": "cisterns"
+      }
+    ],
+    "reward": {
+      "id": "slums-convent",
+      "text": "Search the Humble Convent or fight Ursea for extra loot.",
+      "category": "loot"
+    }
+  },
+  {
+    "id": "cisterns",
+    "act": 5,
+    "areas": [
+      "g5_3_1"
+    ],
+    "title": "The Cisterns",
+    "steps": [
+      {
+        "id": "clear-cisterns-wheel",
+        "text": "Break the Roach Nests on the Waterwheel. Return to Elwynian in the Hideaway for the Life vial.",
+        "optional": true,
+        "category": "power",
+        "destination": "the-hideaway"
+      },
+      {
+        "id": "defeat-vermin-lord",
+        "text": "Defeat the Vermin Lord to clear the way to the plaza."
+      },
+      {
+        "id": "reach-plaza-of-patrons",
+        "text": "Take the exit to the Plaza of Patrons.",
+        "enter": "plaza-of-patrons"
+      }
+    ]
+  },
+  {
+    "id": "plaza-of-patrons",
+    "act": 5,
+    "areas": [
+      "g5_5"
+    ],
+    "title": "Plaza of Patrons",
+    "steps": [
+      {
+        "id": "plaza-call-cedrus",
+        "text": "For two weapon set points, summon Cedrus and take the Grand Arena exit.",
+        "category": "power",
+        "destination": "grand-arena",
+        "hide_after": "retrieve-veronica",
+        "lookup": {
+          "quest": "Dear Veronica",
+          "aliases": [
+            "Cyclops",
+            "Book of Specialisation"
+          ],
+          "related": [
+            "arena-defeat-thrax",
+            "retrieve-veronica",
+            "collect-arena-book",
+            "claim-arena-book"
+          ]
+        },
+        "optional": true
+      },
+      {
+        "id": "enter-pantheon",
+        "text": "For the main quest, take the exit to the Eternal Pantheon.",
+        "enter": "eternal-pantheon"
+      }
+    ],
+    "reward": {
+      "id": "plaza-fountain",
+      "text": "Fight the Profane Colossus by the Reverent Fountain for extra loot.",
+      "category": "loot"
+    }
+  },
+  {
+    "id": "grand-arena",
+    "act": 5,
+    "areas": [
+      "g5_6"
+    ],
+    "title": "The Grand Arena",
+    "steps": [
+      {
+        "id": "arena-defeat-thrax",
+        "text": "Defeat Thrax, Cyclops of Trarthus, in the arena.",
+        "optional": true
+      },
+      {
+        "id": "retrieve-veronica",
+        "text": "Pick up Veronica after the fight. Visit the Hideaway, then return to the Plaza of Patrons.",
+        "destination": "the-hideaway",
+        "optional": true
+      }
+    ],
+    "category": "power",
+    "next": "plaza-of-patrons"
+  },
+  {
+    "id": "eternal-pantheon",
+    "act": 5,
+    "areas": [
+      "g5_7"
+    ],
+    "title": "Eternal Pantheon",
+    "steps": [
+      {
+        "id": "summon-at-innocence",
+        "text": "Find the Temple of Innocence. Summon Cedrus and the Hooded One, then follow them."
+      },
+      {
+        "id": "pantheon-innocence",
+        "text": "Speak to Innocence inside the temple."
+      },
+      {
+        "id": "enter-hallowed-tombs",
+        "text": "Leave the Pantheon through the passage to the Hallowed Tombs.",
+        "enter": "hallowed-tombs"
+      }
+    ]
+  },
+  {
+    "id": "hallowed-tombs",
+    "act": 5,
+    "areas": [
+      "g5_8_1"
+    ],
+    "title": "The Hallowed Tombs",
+    "steps": [
+      {
+        "id": "crypt-detour",
+        "text": "For +40 Spirit, take the Blighted Crypt exit and seek the Source of the Blight.",
+        "category": "power",
+        "destination": "blighted-crypt",
+        "hide_after": "claim-crypt-spirit",
+        "optional": true
+      },
+      {
+        "id": "enter-gardens-of-cecilia",
+        "text": "Find the way out to the Gardens of Cecilia.",
+        "enter": "gardens-of-cecilia"
+      }
+    ],
+    "reward": {
+      "id": "hallowed-caelus",
+      "text": "Defeat Caelus, the Blighted Knight, if he blocks your way to the gardens.",
+      "category": "loot"
+    }
+  },
+  {
+    "id": "blighted-crypt",
+    "act": 5,
+    "areas": [
+      "g5_8_2"
+    ],
+    "title": "Blighted Crypt",
+    "steps": [
+      {
+        "id": "crypt-summon-elwynian",
+        "text": "Summon Elwynian and ask about the Blight. Follow the quest marker to its source.",
+        "lookup": {
+          "quest": "The Blighted",
+          "aliases": [
+            "Heart of the Blight",
+            "Gemcrust Skull",
+            "Spirit"
+          ],
+          "related": [
+            "crypt-heart",
+            "take-gemcrust-skull",
+            "claim-crypt-spirit",
+            "collect-crypt-gem"
+          ]
+        },
+        "optional": true
+      },
+      {
+        "id": "crypt-heart",
+        "text": "At the Source of the Blight, defeat the waves and the Blighted Revulsion.",
+        "optional": true
+      },
+      {
+        "id": "take-gemcrust-skull",
+        "text": "Pick up the Gemcrust Skull at the Heart of the Blight.",
+        "optional": true
+      },
+      {
+        "id": "claim-crypt-spirit",
+        "text": "Consume the Gemcrust Skull for +40 Spirit.",
+        "optional": true,
+        "category": "power",
+        "reward_id": "crypt-spirit"
+      }
+    ],
+    "reward": {
+      "id": "collect-crypt-gem",
+      "text": "Ask Elwynian in the Hideaway for a skill gem, then return to the Hallowed Tombs.",
+      "optional": true,
+      "category": "loot",
+      "destination": "the-hideaway",
+      "after": "take-gemcrust-skull"
+    },
+    "category": "power",
+    "next": "hallowed-tombs"
+  },
+  {
+    "id": "gardens-of-cecilia",
+    "act": 5,
+    "areas": [
+      "g5_9"
+    ],
+    "title": "Gardens of Cecilia",
+    "steps": [
+      {
+        "id": "reach-fallen-estates",
+        "text": "Cross the gardens to the Fallen Estates.",
+        "enter": "fallen-estates"
+      }
+    ],
+    "reward": {
+      "id": "cecilia-hedge-maze",
+      "text": "Explore the Hedge Maze for a chest if you have time.",
+      "category": "loot"
+    }
+  },
+  {
+    "id": "fallen-estates",
+    "act": 5,
+    "areas": [
+      "g5_10"
+    ],
+    "title": "Fallen Estates",
+    "steps": [
+      {
+        "id": "fallen-estates-gate",
+        "text": "At the gate, summon Cedrus and Elwynian. Speak to Cedrus to advance the siege."
+      },
+      {
+        "id": "den-detour",
+        "text": "Enter the Den of Pleasure for two weapon set points, or take the later entrance in the Undercroft.",
+        "category": "power",
+        "destination": "den-of-pleasure",
+        "hide_after": "claim-den-book",
+        "optional": true
+      },
+      {
+        "id": "enter-high-templar-estate",
+        "text": "Follow the estate gate quest marker to the Estate of the High Templar.",
+        "enter": "estate-of-the-high-templar"
+      }
+    ],
+    "reward": {
+      "id": "rescue-tibbs-tullina",
+      "text": "Help Tibbs and Tullina with Pinned Down for a choice of boots.",
+      "category": "loot",
+      "lookup": {
+        "quest": "Pinned Down",
+        "aliases": [
+          "Tibbs",
+          "Tullina",
+          "Boots"
+        ]
+      }
+    }
+  },
+  {
+    "id": "den-of-pleasure",
+    "act": 5,
+    "areas": [
+      "g5_4"
+    ],
+    "title": "Den of Pleasure",
+    "steps": [
+      {
+        "id": "defeat-armando",
+        "text": "Find the Theater of Flesh and defeat Armando, the Showman.",
+        "lookup": {
+          "quest": "Pleasure and Pain",
+          "aliases": [
+            "Theater of Flesh",
+            "Rogue's Marker"
+          ],
+          "related": [
+            "take-den-book",
+            "claim-den-book"
+          ]
+        },
+        "optional": true
+      },
+      {
+        "id": "take-den-book",
+        "text": "Pick up the Book of Specialisation in the Theater of Flesh.",
+        "optional": true
+      },
+      {
+        "id": "claim-den-book",
+        "text": "Use the Den of Pleasure book for 2 weapon set passive points.",
+        "optional": true,
+        "category": "power",
+        "reward_id": "den-book"
+      },
+      {
+        "id": "leave-den",
+        "text": "Retrace your steps to the Fallen Estates or the Undercroft.",
+        "optional": true
+      }
+    ],
+    "category": "power"
+  },
+  {
+    "id": "estate-of-the-high-templar",
+    "act": 5,
+    "areas": [
+      "g5_11"
+    ],
+    "title": "Estate of the High Templar",
+    "steps": [
+      {
+        "id": "collect-estate-busts",
+        "text": "Talk to Elwynian and search the estate for four busts."
+      },
+      {
+        "id": "place-estate-busts",
+        "text": "Meet Elwynian in the Dining Room. Set the four busts on the plinths.",
+        "after": "collect-estate-busts"
+      },
+      {
+        "id": "defeat-siro",
+        "text": "Defeat Siro, the Tortured Beast, to open the passage below."
+      },
+      {
+        "id": "enter-undercroft",
+        "text": "Descend into the Undercroft.",
+        "enter": "undercroft"
+      }
+    ]
+  },
+  {
+    "id": "undercroft",
+    "act": 5,
+    "areas": [
+      "g5_12"
+    ],
+    "title": "The Undercroft",
+    "steps": [
+      {
+        "id": "den-second-entrance",
+        "text": "Missed the book in the Den of Pleasure? Enter here, defeat Armando, then return.",
+        "category": "power",
+        "destination": "den-of-pleasure",
+        "hide_after": "claim-den-book",
+        "optional": true
+      },
+      {
+        "id": "meet-rafe",
+        "text": "Look for Rafe in the Makeshift Prison. His clues point to the Cisterns, Blighted Crypt and Den of Pleasure.",
+        "optional": true,
+        "category": "loot",
+        "lookup": {
+          "quest": "The Rat Eater",
+          "aliases": [
+            "Deranged Man",
+            "Makeshift Prison",
+            "Rafe"
+          ]
+        }
+      },
+      {
+        "id": "enter-cradle-of-the-nine",
+        "text": "Find the passage to the Cradle of the Nine.",
+        "enter": "cradle-of-the-nine"
+      }
+    ]
+  },
+  {
+    "id": "cradle-of-the-nine",
+    "act": 5,
+    "areas": [
+      "g5_13"
+    ],
+    "title": "Cradle of the Nine",
+    "steps": [
+      {
+        "id": "summon-cedrus-cradle",
+        "text": "Call Cedrus. Watch the Choosing and find the sarcophagus."
+      },
+      {
+        "id": "defeat-paulius",
+        "text": "Talk to Essie. Defeat Paulius, Protector of the Nine."
+      },
+      {
+        "id": "investigate-sarcophagus",
+        "text": "Examine the sarcophagus. Speak to Innocence before the transfer, then to the Hooded One and Innocence."
+      },
+      {
+        "id": "enter-procession-hall",
+        "text": "Continue into the Procession Hall.",
+        "enter": "procession-hall"
+      }
+    ],
+    "reward": {
+      "id": "twilight-doctrine",
+      "text": "Use the Twilight Doctrine from the Children's Library for bonus experience.",
+      "category": "loot"
+    }
+  },
+  {
+    "id": "procession-hall",
+    "act": 5,
+    "areas": [
+      "g5_14"
+    ],
+    "title": "The Procession Hall",
+    "steps": [
+      {
+        "id": "defeat-nero",
+        "text": "Follow the procession to Nero, Pontifex of Utopia. Defeat him."
+      },
+      {
+        "id": "enter-noble-terraces",
+        "text": "Take the exit to the Noble Terraces.",
+        "enter": "noble-terraces"
+      }
+    ]
+  },
+  {
+    "id": "noble-terraces",
+    "act": 5,
+    "areas": [
+      "g5_15"
+    ],
+    "title": "Noble Terraces",
+    "steps": [
+      {
+        "id": "defeat-magnus",
+        "text": "Reach the Sea Gate. After the speech, defeat Magnus, Gavel of the Saviour."
+      },
+      {
+        "id": "open-sea-gate",
+        "text": "Pull the lever at the Sea Gate."
+      },
+      {
+        "id": "enter-square-of-the-saviour",
+        "text": "Go through the gate into the Square of the Saviour.",
+        "enter": "square-of-the-saviour"
+      }
+    ]
+  },
+  {
+    "id": "square-of-the-saviour",
+    "act": 5,
+    "areas": [
+      "g5_16"
+    ],
+    "title": "Square of the Saviour",
+    "steps": [
+      {
+        "id": "defeat-lumerius",
+        "text": "Talk to the Hooded One. Approach the Beast and defeat Lumerius, the Saviour."
+      },
+      {
+        "id": "enter-all-that-remains",
+        "text": "Stay for Oriana's scene, then follow the quest into All That Remains.",
+        "enter": "all-that-remains"
+      }
+    ],
+    "act_exit": true
+  },
+  {
+    "id": "all-that-remains",
+    "act": 6,
+    "areas": [
+      "g6_town"
+    ],
+    "title": "All That Remains",
+    "steps": [
+      {
+        "id": "a6-hooded-one",
+        "text": "Ask the Hooded One about the Beast.",
+        "town_errand": true,
+        "town_contact": "The Hooded One",
+        "hide_after": "enter-corrupted-expanse",
+        "lookup": {
+          "quest": "The Edge of Oblivion",
+          "aliases": [
+            "The Beast",
+            "Nexus of Nightmare"
+          ],
+          "related": [
+            "expanse-find-dreams",
+            "open-oriana-dream",
+            "defeat-oriana-fractured",
+            "defeat-final-beast",
+            "claim-refuge-book"
+          ]
+        }
+      },
+      {
+        "id": "enter-corrupted-expanse",
+        "text": "Leave town for the Corrupted Expanse.",
+        "enter": "corrupted-expanse"
+      }
+    ]
+  },
+  {
+    "id": "corrupted-expanse",
+    "act": 6,
+    "areas": [
+      "g6_1"
+    ],
+    "title": "Corrupted Expanse",
+    "steps": [
+      {
+        "id": "expanse-find-dreams",
+        "text": "Speak to the Hooded One by the waypoint. Check this step to see which dream to enter next.",
+        "hide_after": "open-oriana-dream"
+      },
+      {
+        "id": "open-oriana-dream",
+        "text": "With all three rescues complete, return to the Hooded One to open Oriana's Dream.",
+        "after": [
+          "free-asala",
+          "free-doryani",
+          "free-tavakai"
+        ],
+        "hide_after": "enter-orianas-dream"
+      },
+      {
+        "id": "enter-orianas-dream",
+        "text": "Enter Oriana's Dream through the new portal.",
+        "enter": "orianas-dream",
+        "after": "open-oriana-dream"
+      }
+    ],
+    "branch_plan": {
+      "after": "expanse-find-dreams",
+      "before": "open-oriana-dream",
+      "choices": [
+        {
+          "start": "asalas-dream",
+          "objective": "free-asala"
+        },
+        {
+          "start": "doryanis-dream",
+          "objective": "free-doryani"
+        },
+        {
+          "start": "tavakais-dream",
+          "objective": "free-tavakai"
+        }
+      ]
+    },
+    "next": "orianas-dream"
+  },
+  {
+    "id": "asalas-dream",
+    "act": 6,
+    "areas": [
+      "g6_2"
+    ],
+    "title": "Asala's Dream",
+    "steps": [
+      {
+        "id": "defeat-dream-asala",
+        "text": "Find the Hooded One. Follow the quest marker to Asala, the Divine Sekhema, and defeat her.",
+        "lookup": {
+          "quest": "Saving the Sekhema",
+          "aliases": [
+            "Asala",
+            "Cocoon"
+          ],
+          "related": [
+            "free-asala"
+          ]
+        }
+      },
+      {
+        "id": "free-asala",
+        "text": "Open the Cocoon and speak to Asala before leaving."
+      },
+      {
+        "id": "return-from-asala",
+        "text": "Return to the Corrupted Expanse. After the third rescue, speak to the Hooded One.",
+        "enter": "corrupted-expanse"
+      }
+    ]
+  },
+  {
+    "id": "doryanis-dream",
+    "act": 6,
+    "areas": [
+      "g6_3"
+    ],
+    "title": "Doryani's Dream",
+    "steps": [
+      {
+        "id": "defeat-dream-doryani",
+        "text": "Find the Hooded One. Track down Doryani, the Prodigium, and defeat him.",
+        "lookup": {
+          "quest": "Saving the Thaumaturge",
+          "aliases": [
+            "Doryani",
+            "Cocoon"
+          ],
+          "related": [
+            "free-doryani"
+          ]
+        }
+      },
+      {
+        "id": "free-doryani",
+        "text": "Open the Cocoon and speak to Doryani before leaving."
+      },
+      {
+        "id": "return-from-doryani",
+        "text": "Return to the Corrupted Expanse. After the third rescue, speak to the Hooded One.",
+        "enter": "corrupted-expanse"
+      }
+    ]
+  },
+  {
+    "id": "tavakais-dream",
+    "act": 6,
+    "areas": [
+      "g6_4"
+    ],
+    "title": "Tavakai's Dream",
+    "steps": [
+      {
+        "id": "defeat-dream-tavakai",
+        "text": "Find the Hooded One. Follow the trial to Tavakai and defeat him.",
+        "lookup": {
+          "quest": "Saving the Chieftain",
+          "aliases": [
+            "Tavakai",
+            "Cocoon"
+          ],
+          "related": [
+            "free-tavakai"
+          ]
+        }
+      },
+      {
+        "id": "free-tavakai",
+        "text": "Open the Cocoon and speak to Tavakai before leaving."
+      },
+      {
+        "id": "return-from-tavakai",
+        "text": "Return to the Corrupted Expanse. After the third rescue, speak to the Hooded One.",
+        "enter": "corrupted-expanse"
+      }
+    ]
+  },
+  {
+    "id": "orianas-dream",
+    "act": 6,
+    "areas": [
+      "g6_5"
+    ],
+    "title": "Oriana's Dream",
+    "steps": [
+      {
+        "id": "defeat-oriana-fractured",
+        "text": "Find Oriana at the Church of the Fractured. Let her finish speaking."
+      },
+      {
+        "id": "defeat-oriana",
+        "text": "Defeat Oriana, the Fractured, and check the church for the book."
+      },
+      {
+        "id": "claim-oriana-book",
+        "text": "Use the book from the Church of the Fractured for 2 weapon set passive points.",
+        "optional": true,
+        "category": "power",
+        "reward_id": "oriana-book"
+      },
+      {
+        "id": "enter-domain-of-the-beast",
+        "text": "Leave the church for the Domain of the Beast.",
+        "enter": "domain-of-the-beast"
+      }
+    ]
+  },
+  {
+    "id": "domain-of-the-beast",
+    "act": 6,
+    "areas": [
+      "g6_6_1"
+    ],
+    "title": "Domain of the Beast",
+    "steps": [
+      {
+        "id": "enter-nexus-of-nightmare",
+        "text": "Follow the Beast's trail into the Nexus of Nightmare. Refill flasks before the fight.",
+        "enter": "nexus-of-nightmare"
+      }
+    ]
+  },
+  {
+    "id": "nexus-of-nightmare",
+    "act": 6,
+    "areas": [
+      "g6_6_2"
+    ],
+    "title": "Nexus of Nightmare",
+    "steps": [
+      {
+        "id": "defeat-final-beast",
+        "text": "Defeat the Beast in the Nexus. Look for a Book of Specialisation among its drops."
+      },
+      {
+        "id": "report-to-doryani",
+        "text": "Watch the Hooded One's scene, then speak to Doryani about the Refuge."
+      },
+      {
+        "id": "travel-to-refuge",
+        "text": "Open the Act 6 world map and quick travel to the Ziggurat Refuge.",
+        "enter": "ziggurat-refuge"
+      }
+    ],
+    "act_exit": true
+  },
+  {
+    "id": "ziggurat-refuge",
+    "act": 6,
+    "areas": [
+      "g_endgame_town"
+    ],
+    "title": "The Ziggurat Refuge",
+    "steps": [
+      {
+        "id": "finish-edge-of-oblivion",
+        "text": "Speak to Doryani to finish The Edge of Oblivion. Follow him downstairs if he moves.",
+        "town_errand": true,
+        "town_contact": "Doryani"
+      },
+      {
+        "id": "claim-refuge-book",
+        "text": "Ask Doryani for any missing book. Use it for 2 weapon set passive points.",
+        "optional": true,
+        "category": "power",
+        "reward_id": "refuge-book"
+      },
+      {
+        "id": "begin-atlas",
+        "text": "Ask Doryani about the Map Device and follow the Atlas quest to your first map.",
+        "town_errand": true,
+        "town_contact": "Doryani",
+        "after": "finish-edge-of-oblivion"
+      }
+    ]
+  }
+]

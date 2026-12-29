@@ -2,7 +2,9 @@
 
 **[Download for Windows x64](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.2.0/PoE2-Campaign-Overlay-v0.2.0-Windows-x64-Setup.exe)** · [Latest release, portable ZIP, and checksums](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
 
-A Windows companion that follows your PoE 2 campaign, tracks permanent rewards per character, and helps you review gear, builds, and crafting targets. The campaign guide covers Early Access 0.5.5 Acts 1–4, with a checklist for rewards in the Interludes. Full Release routing is provisional. [Campaign coverage](docs/campaign-coverage.md)
+A Windows companion that follows your PoE 2 campaign, tracks permanent rewards per character, and helps you review gear, builds, and crafting targets. The 1.0 guide in this checkout follows all six acts from the Riverbank to the Ziggurat Refuge. [Campaign coverage](docs/campaign-coverage.md)
+
+**Upgrading from Early Access?** Open **Settings → Campaign Edition**, choose **Full Release 1.0**, then preview and save your starting point. Restart the overlay. Your original checklist and route stay available under Early Access. [Profile options](docs/campaign-editions.md)
 
 [![The campaign overlay at the top of the screen in Clearfell Encampment](docs/screenshots/campaign-hud.jpg)](docs/screenshots/campaign-hud.jpg)
 
@@ -77,4 +79,4 @@ This is an independent community project. Path of Exile 2 gameplay imagery belon
 
 [Contribution guide](CONTRIBUTING.md) · [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
 
-The bundled route lives in `routes/poe2-early-access.json`. On Windows, run `cargo test --locked` with the pinned Rust toolchain. See the [Windows log performance checks](docs/client-log-performance.md) for the reproducible startup and log catch-up measurements. Maintainers can build the installer and portable ZIP locally with [the Windows packaging script](packaging/Build-Release.ps1).
+[The route format](docs/route-format.md) describes how the overlay assembles both editions from the JSON files in `routes/`. On Windows, run `cargo test --locked` with the pinned Rust toolchain. See the [Windows log performance checks](docs/client-log-performance.md) for the reproducible startup and log catch-up measurements. Maintainers can build the installer and portable ZIP locally with [the Windows packaging script](packaging/Build-Release.ps1).

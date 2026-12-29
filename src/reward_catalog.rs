@@ -71,14 +71,23 @@ impl Reward {
 }
 
 pub fn all() -> impl Iterator<Item = &'static Reward> {
-    GROUPS.iter().flat_map(|(_, group)| group.iter())
+    GROUPS
+        .iter()
+        .chain(&FULL_RELEASE[4..])
+        .flat_map(|(_, group)| group.iter())
 }
 
 pub fn by_id(id: &str) -> Option<&'static Reward> {
     all().find(|reward| reward.id == id)
 }
 
-pub const GROUPS: &[(&str, &[Reward])] = &[
+pub type Groups = &'static [(&'static str, &'static [Reward])];
+
+pub fn groups(full_release: bool) -> Groups {
+    if full_release { FULL_RELEASE } else { GROUPS }
+}
+
+pub const GROUPS: Groups = &[
     (
         "Act 1",
         &[
@@ -328,7 +337,7 @@ pub const GROUPS: &[(&str, &[Reward])] = &[
                 "Khari Crossing • Molten Shrine",
                 "5% increased maximum life",
             )
-            .log(&[], &["5% increased maximum Life."]),
+            .log(&["P2_1", "P2_town"], &["5% increased maximum Life."]),
             reward(
                 "seven-pillars",
                 "Qimah • The Seven Pillars",
@@ -384,11 +393,58 @@ pub const GROUPS: &[(&str, &[Reward])] = &[
                 "Kriar Village • Lythara",
                 "+40 Spirit from the Gemcrust Skull",
             )
-            .log(&[], &["+40 to [Spirit|Spirit]."]),
+            .log(&["P3_2", "P3_town"], &["+40 to [Spirit|Spirit]."]),
             reward(
                 "siege-oriath",
                 "Kingsmarch • Siege of Oriath",
                 "2 weapon set passive points from the interlude finale",
+            ),
+        ],
+    ),
+];
+
+const FULL_RELEASE: Groups = &[
+    GROUPS[0],
+    GROUPS[1],
+    GROUPS[2],
+    GROUPS[3],
+    (
+        "Act 5",
+        &[
+            reward(
+                "cisterns-vial",
+                "The Cisterns • Waterwheel",
+                "5% increased maximum life from the vial",
+            ),
+            reward(
+                "arena-book",
+                "The Grand Arena • Dear Veronica",
+                "2 weapon set passive points",
+            ),
+            reward(
+                "crypt-spirit",
+                "Blighted Crypt • Heart of the Blight",
+                "+40 Spirit from the skull",
+            ),
+            reward(
+                "den-book",
+                "Den of Pleasure • Armando",
+                "2 weapon set passive points",
+            ),
+        ],
+    ),
+    (
+        "Act 6",
+        &[
+            reward(
+                "oriana-book",
+                "Oriana's Dream • Oriana",
+                "2 weapon set passive points",
+            ),
+            reward(
+                "refuge-book",
+                "The Ziggurat Refuge • The Beast",
+                "2 weapon set passive points from the final quest",
             ),
         ],
     ),

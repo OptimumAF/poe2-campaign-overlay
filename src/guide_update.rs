@@ -156,7 +156,7 @@ impl SavedPack {
             || !text_ok(&pack.coverage, 180)
             || !text_ok(&pack.summary, 280)
             || pack.objectives.len() > 64
-            || pack.provisional.len() > 70
+            || pack.provisional.len() > guide.pages.len()
             || (pack.objectives.is_empty() && pack.provisional.is_empty())
         {
             return Err(invalid(

@@ -1,5 +1,24 @@
 # Campaign coverage and route review
 
+## Full Release 1.0
+
+The bundled story guide has 98 pages and 260 objectives. Search **Settings → Campaign Guide** by area, quest, reward or act. The compact HUD gives the next action priority over a resume note or reward reminder. Use **Campaign Edition** to change routes without overwriting your earlier save.
+
+| Act | Pages | Story milestone |
+| --- | ---: | --- |
+| 1 | 16 | The Riverbank to Ogham Manor |
+| 2 | 18 | Vastiri Outskirts to The Dreadnought |
+| 3 | 18 | Sandswept Marsh to The Black Chambers |
+| 4 | 19 | Kingsmarch, the islands and passage to Oriath |
+| 5 | 18 | Oriath Harbour to Square of the Saviour |
+| 6 | 9 | All That Remains to The Ziggurat Refuge |
+
+[Early route decisions](full-release-early-review.md) · [Late route and quest sources](full-release-sources.md) · [Profile selection](campaign-editions.md)
+
+Zone changes confirm travel between linked areas. Check kills, pickups, hand-ins and item use yourself. Track the four Act 5 and two Act 6 permanent rewards on the character checklist. League-specific battles, random layouts and Atlas maps are outside the story route. Published quest and area data and synthetic log transitions support this guide. A full in-game walkthrough remains open.
+
+## Early Access archive
+
 Reviewed December 7, 2026. The bundled guide covers the 0.5.5 Early Access paths through Geonor, Jamanra, Doryani, and Tavakai. It includes the reward and trial detours listed below. Game logs establish zone travel. Boss kills, quest items, and hand-ins still need manual confirmation unless the log has a recognized reward grant.
 
 | Act | Pages | Playable path in the bundled guide | 1.0 coverage |
@@ -9,7 +28,7 @@ Reviewed December 7, 2026. The bundled guide covers the 0.5.5 Early Access paths
 | 3 | 18 | Ziggurat through Doryani and the Kingsmarch handoff | Client replay pending |
 | 4 | 18 | Kingsmarch islands through Tavakai, plus Plunder's Point | Client replay pending, including the new Act 5 handoff |
 
-The sections below compare 70 shipped areas with Early Access references. **Adjusted** means the guide changed on that evidence. **Reviewed** means the sources supported the bundled path or optional objective. **Recheck** marks a detail that needs local observation. All rows still await a 1.0 walkthrough. The overlay displays that status and adds specific notes at high-uncertainty pages. The old aliases below remain available for existing logs and saves. The reviewed area list is limited to the 70 guide pages.
+The sections below compare 70 shipped areas with Early Access references. **Adjusted** means the guide changed on that evidence. **Reviewed** means the sources supported the bundled path or optional objective. **Recheck** marks a detail that needs local observation. These historical rows describe the earlier route. The release-specific changes are documented above. The old aliases below remain available for existing logs and saves. The reviewed area list is limited to the 70 guide pages.
 
 ## Act 1 · 0.5.5
 
@@ -111,7 +130,9 @@ Follow Makoru's markers for the weapon pieces and Matiki because those locations
 
 ## Reproduce the verification
 
-The Windows test `replays_act_entrances_town_returns_and_boss_exits_through_client_log` writes synthetic area messages to a temporary file and runs them through the production log reader. It checks all 70 pages, the four act entrances, town returns, all four boss exits, retained aliases, and the Early Access Interlude boundary. A separate test exercises the Act 3 checkpoint and old Dreadnought and Waterways checkmarks. These tests verify the overlay's behavior with the supplied inputs.
+For Full Release, `release_log_follows_every_bundled_area_without_claiming_manual_rewards` replays all 106 area identifiers through the production log reader. The HUD test checks each page in compact and expanded modes.
+
+The Early Access Windows test `replays_act_entrances_town_returns_and_boss_exits_through_client_log` writes synthetic area messages to a temporary file and runs them through the production log reader. It checks all 70 pages, the four act entrances, town returns, all four boss exits, retained aliases, and the Early Access Interlude boundary. A separate test exercises the Act 3 checkpoint and old Dreadnought and Waterways checkmarks. These tests verify the overlay's behavior with the supplied inputs.
 
 On the 1.0 client, record the actual patch, quest text, area transitions, and result for the affected paths. Walk from Red Vale to Ogham Manor's act exit, from Tor Gul through the caravan to Jamanra, and from the Jungle Ruins through the Sanctum return, Waterways, Ziggurat, Kopec and Doryani. Verify Act 4's league markers, the Blind Beast drop, the four-map detour, and the Act 5 handoff. Record area IDs and minimal synthetic reproductions. Keep personal character names and complete client logs out of the repository. [GGG's full-release campaign announcement][launch]
 

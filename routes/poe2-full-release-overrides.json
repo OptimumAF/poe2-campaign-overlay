@@ -1,0 +1,1575 @@
+[
+  {
+    "id": "clearfell-encampment",
+    "act": 1,
+    "areas": [
+      "g1_town"
+    ],
+    "title": "Clearfell Encampment",
+    "steps": [
+      {
+        "id": "claim-renlys-gem",
+        "text": "Claim Renly's skill gem when you first arrive, then take the exit to Clearfell.",
+        "hide_after": "red-vale-runes",
+        "destination": "clearfell"
+      },
+      {
+        "id": "hand-in-red-vale-runes",
+        "text": "Bring Red Vale runes to Renly for Runed Spikes, then return to the Grelwood.",
+        "after": "red-vale-runes",
+        "destination": "grelwood",
+        "town_errand": true,
+        "hide_after": "grelwood-seals",
+        "town_contact": "Renly"
+      },
+      {
+        "id": "report-broken-seals",
+        "text": "If you stopped in town, return to the Grim Tangle. Summon Una by the roots.",
+        "after": "grelwood-seals",
+        "destination": "grim-tangle",
+        "town_errand": true,
+        "hide_after": "grelwood-to-grim-tangle",
+        "town_contact": "Una",
+        "optional": true
+      },
+      {
+        "id": "free-hooded-one",
+        "text": "Give Lachlann's ring to Una. After the Hooded One recovers, ask Renly for Finding the Forge.",
+        "after": "lachlann-ring",
+        "destination": "hunting-grounds",
+        "town_errand": true,
+        "town_contact": "Una",
+        "hide_after": "enter-manor-ramparts"
+      }
+    ],
+    "reward": {
+      "id": "ogham-farmlands-optional-reward",
+      "text": "Return the lute to Una and take her Book of Specialisation.",
+      "after": "unas-lute",
+      "town_errand": true,
+      "town_contact": "Una",
+      "category": "power"
+    }
+  },
+  {
+    "id": "grelwood",
+    "act": 1,
+    "areas": [
+      "g1_4"
+    ],
+    "title": "The Grelwood",
+    "steps": [
+      {
+        "id": "follow-roots-to-red-vale",
+        "text": "Find the Red Vale exit.",
+        "enter": "red-vale",
+        "hide_after": "red-vale-runes",
+        "landmark": {
+          "destination": "red-vale",
+          "cue": "Trace the river upstream to the Red Vale entrance. Glowing roots lead to the Tree of Souls and the Grelwood waypoint.",
+          "recovery": "If you reached the Grim Tangle or Clearfell, go back to the Grelwood. Start from its waypoint and look for the riverbank.",
+          "patch": "0.5.5",
+          "evidence": [
+            "https://domistae.github.io/poe2-leveling/poe2_act1_guide.html",
+            "https://mobalytics.gg/poe-2/guides/campaign-layout-act-1"
+          ],
+          "wrong_exits": [
+            "grim-tangle",
+            "clearfell"
+          ]
+        }
+      },
+      {
+        "id": "grelwood-seals",
+        "text": "Use the three Runed Spikes on the seals around the Tree of Souls.",
+        "after": "red-vale-runes"
+      },
+      {
+        "id": "grelwood-to-grim-tangle",
+        "text": "Head straight to the Grim Tangle. You can summon Una there.",
+        "after": "grelwood-seals",
+        "enter": "grim-tangle"
+      },
+      {
+        "id": "grelwood-return",
+        "text": "For supplies, portal to Clearfell before you go.",
+        "after": "grelwood-seals",
+        "enter": "clearfell-encampment",
+        "optional": true,
+        "hide_after": "grelwood-to-grim-tangle",
+        "category": "loot"
+      }
+    ]
+  },
+  {
+    "id": "grim-tangle",
+    "act": 1,
+    "areas": [
+      "g1_6"
+    ],
+    "title": "The Grim Tangle",
+    "steps": [
+      {
+        "id": "pass-roots",
+        "text": "Summon Una at the roots. If she won't appear, check all three seals in the Grelwood."
+      },
+      {
+        "id": "enter-cemetery",
+        "text": "Follow the tunnels into the Cemetery of the Eternals.",
+        "enter": "cemetery-of-the-eternals"
+      }
+    ]
+  },
+  {
+    "id": "cemetery-of-the-eternals",
+    "act": 1,
+    "areas": [
+      "g1_7"
+    ],
+    "title": "Cemetery of the Eternals",
+    "next": "hunting-grounds",
+    "steps": [
+      {
+        "id": "recover-cemetery-keys",
+        "text": "Take the waypoint. Get one key piece from each tomb boss, Asinia and Draven."
+      },
+      {
+        "id": "lachlann-ring",
+        "text": "Unlock the Memorial Gate. Follow Lachlann inside, then defeat him and take the ring."
+      },
+      {
+        "id": "hand-in-lachlanns-ring",
+        "text": "Take Lachlann's ring to Una in town. After she heals the Hooded One, talk to Renly about his tools.",
+        "after": "lachlann-ring"
+      }
+    ]
+  },
+  {
+    "id": "ogham-farmlands",
+    "act": 1,
+    "areas": [
+      "g1_13_1"
+    ],
+    "title": "Ogham Farmlands",
+    "steps": [
+      {
+        "id": "unas-lute",
+        "text": "Search Una's hut near the checkpoint. Take the lute from its case and bring it to her in town.",
+        "category": "power"
+      },
+      {
+        "id": "enter-ogham-village",
+        "text": "Follow the road into Ogham Village.",
+        "enter": "ogham-village"
+      },
+      {
+        "id": "use-unas-book",
+        "text": "Use the passive-point book after giving Una her lute.",
+        "reward_id": "una-lute",
+        "optional": true,
+        "after": "ogham-farmlands-optional-reward"
+      }
+    ]
+  },
+  {
+    "id": "ogham-village",
+    "act": 1,
+    "areas": [
+      "g1_13_2"
+    ],
+    "title": "Ogham Village",
+    "steps": [
+      {
+        "id": "renlys-tools",
+        "text": "Search Renly's workshop under the anvil sign for his Smithing Tools.",
+        "category": "unlock"
+      },
+      {
+        "id": "free-leitis",
+        "text": "Defeat the Executioner. Climb the scaffold and untie Leitis, then speak to her in town."
+      },
+      {
+        "id": "enter-manor-ramparts",
+        "text": "Continue to the Manor Ramparts.",
+        "enter": "manor-ramparts"
+      }
+    ],
+    "reward": {
+      "id": "ogham-village-optional-reward",
+      "text": "Return the tools to Renly in Clearfell to unlock the Salvage Bench.",
+      "category": "unlock"
+    }
+  },
+  {
+    "id": "ogham-manor",
+    "act": 1,
+    "areas": [
+      "g1_15"
+    ],
+    "title": "Ogham Manor",
+    "act_exit": true,
+    "next": "clearfell-encampment",
+    "steps": [
+      {
+        "id": "count-geonor",
+        "text": "Take the stairs to Count Geonor. Defeat both his human and wolf forms.",
+        "boss_prep": {
+          "encounter": "Count Geonor",
+          "patch": "0.5.5",
+          "cue": "The wolf's breath leaves a broad white patch on the floor.",
+          "response": "Move onto clear ground before attacking again.",
+          "retry": "When blue fog rolls in, keep moving and clear the smaller wolves before they surround you.",
+          "prep": "If cold hits are wearing you down, the Head of the Winter Wolf from Beira grants cold resistance.",
+          "source": {
+            "name": "PoE2 Forge",
+            "url": "https://www.poe2forge.com/guides/path-of-exile-2-count-geonor/"
+          }
+        },
+        "lookup": {
+          "quest": "The Mad Wolf of Ogham",
+          "aliases": [
+            "Putrid Wolf"
+          ]
+        }
+      },
+      {
+        "id": "depart-for-vastiri",
+        "text": "Return to town. Ask the Hooded One for passage to the Vastiri Outskirts."
+      }
+    ],
+    "reward": {
+      "id": "ogham-manor-optional-reward",
+      "text": "Before Geonor, defeat Candlemass. Use Candlemass' Essence for +20 maximum Life.",
+      "reward_id": "candlemass"
+    }
+  },
+  {
+    "id": "ardura-caravan",
+    "act": 2,
+    "areas": [
+      "g2_town"
+    ],
+    "title": "Ardura Caravan",
+    "steps": [
+      {
+        "id": "depart-for-mawdun",
+        "text": "Speak to the Hooded One and Asala. If the Halani Gates are shut, pick Mawdun Quarry on the Desert Map.",
+        "hide_after": "start-horn-quest"
+      },
+      {
+        "id": "report-risu-rescue",
+        "text": "After Risu's rescue, visit the Halani Gates. Return to Risu and Asala to open Traitor's Passage.",
+        "after": "rescue-risu",
+        "hide_after": "start-horn-quest"
+      },
+      {
+        "id": "hand-in-horn-components",
+        "text": "Give Zarka the Mastodon Tusks, Essence of Water and Flame Ruby. Take the Horn of the Vastiri.",
+        "after": [
+          "mastodon-tusks",
+          "free-halani",
+          "zalmaraths-ruby"
+        ],
+        "town_errand": true,
+        "town_contact": "Zarka"
+      },
+      {
+        "id": "sound-horn",
+        "text": "Travel to the storm at the Halani Gates. Blow the horn on the lead cart. Speak to Asala about Deshar.",
+        "after": "hand-in-horn-components",
+        "destination": "deshar",
+        "town_errand": true,
+        "town_contact": "Desert Map and caravan horn"
+      }
+    ],
+    "reward": {
+      "id": "hand-in-final-letter",
+      "text": "Give the Final Letter to Shambrin to obtain the passive-point book.",
+      "after": "deshar-final-letter",
+      "town_errand": true,
+      "town_contact": "Shambrin",
+      "category": "power"
+    },
+    "branch_plan": {
+      "after": "start-horn-quest",
+      "before": "hand-in-horn-components",
+      "choices": [
+        {
+          "start": "mastodon-badlands",
+          "objective": "mastodon-tusks"
+        },
+        {
+          "start": "keth",
+          "objective": "free-halani"
+        },
+        {
+          "start": "valley-of-the-titans",
+          "objective": "zalmaraths-ruby"
+        }
+      ]
+    }
+  },
+  {
+    "id": "mawdun-quarry",
+    "act": 2,
+    "areas": [
+      "g2_10_1"
+    ],
+    "title": "Mawdun Quarry",
+    "steps": [
+      {
+        "id": "enter-mawdun-mine",
+        "text": "Follow the tracks to the mine entrance. Look for the Faridun War Hoard on the way.",
+        "enter": "mawdun-mine"
+      }
+    ]
+  },
+  {
+    "id": "mawdun-mine",
+    "act": 2,
+    "areas": [
+      "g2_10_2"
+    ],
+    "title": "Mawdun Mine",
+    "steps": [
+      {
+        "id": "rescue-risu",
+        "text": "Kill Rudja in the Munitions Bunker. Open Risu's cage and talk to her."
+      },
+      {
+        "id": "report-to-risu",
+        "text": "Return to the lead cart. Talk to Risu and Asala, then select the Halani Gates on the Desert Map.",
+        "destination": "ardura-caravan"
+      }
+    ]
+  },
+  {
+    "id": "traitors-passage",
+    "act": 2,
+    "areas": [
+      "g2_2"
+    ],
+    "title": "Traitor's Passage",
+    "steps": [
+      {
+        "id": "find-halani-gates",
+        "text": "At the fork, follow the plain path toward the Halani Gates. The sealed branch leads to Balbala.",
+        "enter": "halani-gates"
+      },
+      {
+        "id": "balbalas-barya",
+        "text": "Break the seals and kill Balbala. Show her Barya to Zarka to unlock the Trial of the Sekhemas.",
+        "category": "trial",
+        "lookup": {
+          "quest": "Ascent to Power",
+          "aliases": [
+            "Balbala's Barya",
+            "Djinn Barya"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "halani-gates",
+    "act": 2,
+    "areas": [
+      "g2_3a",
+      "g2_3",
+      "g2_3s"
+    ],
+    "title": "The Halani Gates",
+    "steps": [
+      {
+        "id": "face-jamanra",
+        "text": "After Traitor's Passage, guard Asala at the gate levers. Climb past the last one to fight Jamanra."
+      },
+      {
+        "id": "start-horn-quest",
+        "text": "Take the arena stairs into the storm. Return to the caravan and talk to Zarka and Asala.",
+        "enter": "ardura-caravan",
+        "after": "face-jamanra"
+      }
+    ]
+  },
+  {
+    "id": "mastodon-badlands",
+    "act": 2,
+    "areas": [
+      "g2_5_1"
+    ],
+    "title": "Mastodon Badlands",
+    "steps": [
+      {
+        "id": "enter-bone-pits",
+        "text": "Take the main path to the Bone Pits.",
+        "enter": "bone-pits"
+      },
+      {
+        "id": "seek-well-of-souls",
+        "text": "Enter the Lightless Passage through the Abyss. Use the Well of Souls to reveal desecrated modifiers.",
+        "optional": true,
+        "category": "unlock"
+      }
+    ]
+  },
+  {
+    "id": "bone-pits",
+    "act": 2,
+    "areas": [
+      "g2_5_2"
+    ],
+    "title": "The Bone Pits",
+    "next": "ardura-caravan",
+    "steps": [
+      {
+        "id": "mastodon-tusks",
+        "text": "Defeat Iktab and Ekbab in the Blackrib Pit. Deliver the Mastodon Tusks to Zarka.",
+        "destination": "ardura-caravan"
+      },
+      {
+        "id": "sun-clan-relic",
+        "text": "Hunt Sun Clan scavengers for the Sun Clan Relic. Save it for the Valley of the Titans.",
+        "optional": true,
+        "category": "power"
+      }
+    ],
+    "reward": {
+      "id": "bone-pits-optional-reward",
+      "text": "Keep the Sun Clan Relic for the altar in the Valley of the Titans.",
+      "category": "power"
+    }
+  },
+  {
+    "id": "keth",
+    "act": 2,
+    "areas": [
+      "g2_4_1"
+    ],
+    "title": "Keth",
+    "steps": [
+      {
+        "id": "kabala-clan-relic",
+        "text": "For Ancient Vows, kill serpents for the Kabala Clan Relic. Keep it for the Valley of the Titans.",
+        "category": "power"
+      },
+      {
+        "id": "find-lost-city",
+        "text": "Find the Lost City exit. The road through it leads to the Buried Shrines.",
+        "enter": "lost-city"
+      },
+      {
+        "id": "keth-optional-reward",
+        "text": "Defeat Kabala in the Venom Pit and pick up the book for two weapon set points.",
+        "optional": true,
+        "category": "power"
+      }
+    ],
+    "reward": {
+      "id": "use-kabalas-book",
+      "text": "Use Kabala's Book of Specialisation.",
+      "reward_id": "kabala",
+      "after": "keth-optional-reward"
+    }
+  },
+  {
+    "id": "buried-shrines",
+    "act": 2,
+    "areas": [
+      "g2_4_3"
+    ],
+    "title": "The Buried Shrines",
+    "next": "ardura-caravan",
+    "steps": [
+      {
+        "id": "azarian",
+        "text": "Enter the Heart of Keth from the shrines. Defeat Azarian and collect the Everburning Cinders."
+      },
+      {
+        "id": "free-halani",
+        "text": "Light the Water Goddess with the cinders. Take the Essence of Water to Zarka.",
+        "after": "azarian",
+        "destination": "ardura-caravan"
+      }
+    ]
+  },
+  {
+    "id": "valley-of-the-titans",
+    "act": 2,
+    "areas": [
+      "g2_6"
+    ],
+    "title": "Valley of the Titans",
+    "steps": [
+      {
+        "id": "ancient-vows",
+        "text": "Fit the Sun and Kabala relics at the waypoint medallion.",
+        "optional": true,
+        "category": "power"
+      },
+      {
+        "id": "enter-titan-grotto",
+        "text": "Activate all 3 seals in one instance. Enter the Titan Grotto.",
+        "destination": "titan-grotto",
+        "landmark": {
+          "destination": "titan-grotto",
+          "cue": "Look for the Ancient Seals by the giant stone heads. Activate all three, then look for the sealed entrance to Titan Grotto.",
+          "recovery": "Start again from a checkpoint. If you have searched the outer edge, check the rim of the interior canyon for the seal you missed.",
+          "patch": "0.5.5",
+          "evidence": [
+            "https://domistae.github.io/poe2-leveling/poe2_act2_guide.html",
+            "https://mobalytics.gg/poe-2/guides/campaign-layout-act-2"
+          ]
+        }
+      },
+      {
+        "id": "claim-ancient-vows",
+        "text": "Claim the charm slot. Choose a bonus or swap it here later.",
+        "reward_id": "ancient-vows",
+        "optional": true
+      }
+    ],
+    "reward": {
+      "id": "valley-of-the-titans-optional-reward",
+      "text": "Relics drop in the Bone Pits (Sun Clan) and Keth (serpents).",
+      "category": "power"
+    }
+  },
+  {
+    "id": "titan-grotto",
+    "act": 2,
+    "areas": [
+      "g2_7"
+    ],
+    "title": "The Titan Grotto",
+    "next": "ardura-caravan",
+    "steps": [
+      {
+        "id": "zalmaraths-ruby",
+        "text": "Defeat Zalmarath at the Dais of Reckoning. Take the Flame Ruby to Zarka aboard the caravan.",
+        "destination": "ardura-caravan"
+      }
+    ]
+  },
+  {
+    "id": "deshar",
+    "act": 2,
+    "areas": [
+      "g2_8",
+      "g2_8a"
+    ],
+    "title": "Deshar",
+    "steps": [
+      {
+        "id": "deshar-final-letter",
+        "text": "Find the Fallen Dekhara by the towers and take the Final Letter back to Shambrin.",
+        "category": "power"
+      },
+      {
+        "id": "enter-path-of-mourning",
+        "text": "Continue into the Path of Mourning.",
+        "enter": "path-of-mourning"
+      },
+      {
+        "id": "use-shambrins-book",
+        "text": "Use Shambrin's passive-point book after turning in the letter.",
+        "reward_id": "final-letter",
+        "optional": true,
+        "after": "hand-in-final-letter",
+        "lookup": {
+          "quest": "Tradition's Toll",
+          "aliases": [
+            "Final Letter",
+            "Book of Specialisation",
+            "Book of Specialization",
+            "2 weapon set passive skill points"
+          ],
+          "related": [
+            "deshar-final-letter",
+            "hand-in-final-letter",
+            "deshar-optional-reward"
+          ]
+        }
+      }
+    ],
+    "reward": {
+      "id": "deshar-optional-reward",
+      "text": "Give the Final Letter to Shambrin aboard the caravan for two weapon set points.",
+      "category": "power"
+    },
+    "route_gate": "sound-horn"
+  },
+  {
+    "id": "spires-of-deshar",
+    "act": 2,
+    "areas": [
+      "g2_9_2"
+    ],
+    "title": "Spires of Deshar",
+    "next": "ardura-caravan",
+    "steps": [
+      {
+        "id": "sisters-of-garukhan",
+        "text": "Defeat Tor Gul at the Defiled Spire, then return to the caravan."
+      },
+      {
+        "id": "depart-for-dreadnought",
+        "text": "Back at the caravan, speak to Asala and choose the Dreadnought on the Desert Map."
+      }
+    ],
+    "reward": {
+      "id": "spires-of-deshar-optional-reward",
+      "text": "Pray at the Sisters of Garukhan shrine for +10% lightning resistance.",
+      "reward_id": "garukhan"
+    }
+  },
+  {
+    "id": "dreadnought",
+    "act": 2,
+    "areas": [
+      "g2_12",
+      "g2_12_2",
+      "g2_12_1"
+    ],
+    "title": "The Dreadnought",
+    "act_exit": true,
+    "next": "ardura-caravan",
+    "steps": [
+      {
+        "id": "cross-dreadnought",
+        "text": "Cross the wagons to the front of the Dreadnought. Defeat Jamanra there.",
+        "boss_prep": {
+          "encounter": "Jamanra, the Abomination",
+          "patch": "0.5.5",
+          "cue": "Two glowing pillars send lightning across the arena.",
+          "response": "Go around the pillars to stay clear of the beam.",
+          "retry": "When the sandstorm starts, stop attacking and move into Asala's golden shield.",
+          "prep": "If lightning damage is draining your flasks, try a lightning resistance gear swap.",
+          "source": {
+            "name": "Vtomes",
+            "url": "https://vtomes.com/poe2/guides/jamanra/"
+          }
+        }
+      },
+      {
+        "id": "depart-for-act-three",
+        "text": "Speak to Asala, then return to the caravan. Find the Hooded One near the shrine."
+      },
+      {
+        "id": "asala-travel-to-sandswept-marsh",
+        "text": "Ask Asala to take you to the Sandswept Marsh for Act 3."
+      }
+    ]
+  },
+  {
+    "id": "sandswept-marsh",
+    "act": 3,
+    "areas": [
+      "g3_1"
+    ],
+    "title": "Sandswept Marsh",
+    "steps": [
+      {
+        "id": "enter-ziggurat-encampment",
+        "text": "Take the path to the Ziggurat Encampment.",
+        "enter": "ziggurat-encampment"
+      },
+      {
+        "id": "orok-camp-basket",
+        "text": "Check the basket by the Orok campfire for a Lesser Jeweller's Orb.",
+        "optional": true,
+        "category": "loot",
+        "hide_after": "oswald-arrival"
+      }
+    ]
+  },
+  {
+    "id": "ziggurat-encampment",
+    "act": 3,
+    "areas": [
+      "g3_town"
+    ],
+    "title": "Ziggurat Encampment",
+    "steps": [
+      {
+        "id": "oswald-arrival",
+        "text": "Speak to Oswald, Alva and the Hooded One, then leave by the upper exit for the Jungle Ruins.",
+        "hide_after": "zicoatls-soul-core"
+      },
+      {
+        "id": "hand-in-corpse-snake-venom",
+        "text": "Give the Corpse-Snake Venom to Servi.",
+        "after": "corpse-snake-venom",
+        "town_errand": true,
+        "town_contact": "Servi",
+        "optional": true,
+        "category": "power"
+      },
+      {
+        "id": "depart-for-kingsmarch",
+        "text": "Use the gateway, survive the Cataclysm and use it again. Back in the present, talk to Doryani and Alva for Kingsmarch."
+      },
+      {
+        "id": "claim-servis-draught",
+        "text": "After giving Servi the venom, select and claim a permanent draught.",
+        "reward_id": "venom-draught",
+        "optional": true,
+        "after": "hand-in-corpse-snake-venom"
+      }
+    ]
+  },
+  {
+    "id": "jungle-ruins",
+    "act": 3,
+    "areas": [
+      "g3_3"
+    ],
+    "title": "Jungle Ruins",
+    "next": "infested-barrens",
+    "steps": [
+      {
+        "id": "enter-venom-crypts",
+        "text": "Take the waypoint. Go to Infested Barrens or detour to the Venom Crypts nearby for Servi.",
+        "hide_after": "zicoatls-soul-core"
+      },
+      {
+        "id": "find-silverfist",
+        "text": "Take Mighty Silverfist's book after the fight. Use it to gain two weapon set points.",
+        "category": "power"
+      },
+      {
+        "id": "find-stone-altar",
+        "text": "Use the Large Soul Core at the Stone Altar beside the Jungle Ruins waypoint.",
+        "after": "zicoatls-soul-core"
+      },
+      {
+        "id": "enter-matlan-waterways",
+        "text": "Take the opened passage to the Matlan Waterways.",
+        "enter": "matlan-waterways",
+        "after": "zicoatls-soul-core"
+      }
+    ],
+    "reward": {
+      "id": "use-silverfists-book",
+      "text": "Use Silverfist's book to add two weapon set passive points.",
+      "reward_id": "silverfist"
+    }
+  },
+  {
+    "id": "venom-crypts",
+    "act": 3,
+    "areas": [
+      "g3_4"
+    ],
+    "title": "Venom Crypts",
+    "next": "jungle-ruins",
+    "steps": [
+      {
+        "id": "corpse-snake-venom",
+        "text": "Find the body holding the Corpse-Snake Venom and take the vial."
+      },
+      {
+        "id": "return-venom-to-town",
+        "text": "Return to the Jungle Ruins. Give Servi the venom on your next trip to town."
+      }
+    ],
+    "reward": {
+      "id": "venom-crypts-optional-reward",
+      "text": "Choose a permanent bonus to stun or elemental ailment threshold, or mana regeneration."
+    },
+    "category": "power"
+  },
+  {
+    "id": "infested-barrens",
+    "act": 3,
+    "areas": [
+      "g3_2_1"
+    ],
+    "title": "Infested Barrens",
+    "steps": [
+      {
+        "id": "alva-infested-barrens",
+        "text": "Take the waypoint near Alva. Follow the outer wall to the Chimeral Wetlands.",
+        "enter": "chimeral-wetlands"
+      }
+    ]
+  },
+  {
+    "id": "chimeral-wetlands",
+    "act": 3,
+    "areas": [
+      "g3_5"
+    ],
+    "title": "Chimeral Wetlands",
+    "steps": [
+      {
+        "id": "enter-machinarium",
+        "text": "Defeat Xyclucian at the entrance to Jiquani's Machinarium, then go inside.",
+        "enter": "jiquanis-machinarium"
+      },
+      {
+        "id": "xyclucians-ultimatum",
+        "text": "Take Xyclucian's Inscribed Ultimatum to the Temple of Chaos for the trial.",
+        "category": "trial"
+      }
+    ],
+    "reward": {
+      "id": "chimeral-wetlands-optional-reward",
+      "text": "Take the Temple of Chaos waypoint so you can return for the trial.",
+      "category": "trial"
+    }
+  },
+  {
+    "id": "jiquanis-machinarium",
+    "act": 3,
+    "areas": [
+      "g3_6_1"
+    ],
+    "title": "Jiquani's Machinarium",
+    "steps": [
+      {
+        "id": "open-machinarium-doors",
+        "text": "Place Small Soul Cores in the stone altars. Save one for the Sanctum door.",
+        "landmark": {
+          "destination": "jiquanis-sanctum",
+          "cue": "Look for Alva and the Stone Altar. Place a Small Soul Core there to open the first door. Find another core for the Sanctum door.",
+          "recovery": "Return to the Machinarium waypoint or step back in from the Chimeral Wetlands. Search unopened rooms for a Small Soul Core and read the labels at the altars.",
+          "patch": "0.5.5",
+          "evidence": [
+            "https://domistae.github.io/poe2-leveling/poe2_act3_guide.html",
+            "https://www.poe2wiki.net/wiki/Jiquani%27s_Machinarium"
+          ],
+          "wrong_exits": [
+            "chimeral-wetlands"
+          ]
+        }
+      },
+      {
+        "id": "enter-jiquanis-sanctum",
+        "text": "Find the way into Jiquani's Sanctum.",
+        "enter": "jiquanis-sanctum"
+      }
+    ],
+    "reward": {
+      "id": "jiquanis-machinarium-optional-reward",
+      "text": "Open Blackjaw's room with a spare core. Kill him and use the Flame Core for +10% fire resistance.",
+      "reward_id": "blackjaw"
+    }
+  },
+  {
+    "id": "jiquanis-sanctum",
+    "act": 3,
+    "areas": [
+      "g3_6_2"
+    ],
+    "title": "Jiquani's Sanctum",
+    "next": "jungle-ruins",
+    "steps": [
+      {
+        "id": "power-sanctum-generators",
+        "text": "Place a Medium Soul Core in each of the two generators, then speak to Alva."
+      },
+      {
+        "id": "zicoatls-soul-core",
+        "text": "Activate the Large Soul Core. Defeat Zicoatl and take the core. Check this step for the altar route."
+      },
+      {
+        "id": "return-to-jungle-with-core",
+        "text": "Waypoint back to the Jungle Ruins with the Large Soul Core.",
+        "enter": "jungle-ruins",
+        "after": "zicoatls-soul-core"
+      }
+    ]
+  },
+  {
+    "id": "matlan-waterways",
+    "act": 3,
+    "areas": [
+      "g3_2_2"
+    ],
+    "title": "Matlan Waterways",
+    "next": "ziggurat-encampment",
+    "steps": [
+      {
+        "id": "drain-city",
+        "text": "Drain the canals by walking over each pressure pad. Use the main control at the end to lower the lake."
+      },
+      {
+        "id": "branch-to-azak-bog",
+        "text": "Near the waypoint, detour into Azak Bog for +30 Spirit before heading back to town.",
+        "category": "power",
+        "optional": true,
+        "destination": "azak-bog"
+      },
+      {
+        "id": "alva-drowned-city",
+        "text": "Speak to Alva at the foot of the Ziggurat stairs. Take the path into the Drowned City."
+      }
+    ]
+  },
+  {
+    "id": "azak-bog",
+    "act": 3,
+    "areas": [
+      "g3_7"
+    ],
+    "title": "Azak Bog",
+    "next": "ziggurat-encampment",
+    "steps": [
+      {
+        "id": "ignagduks-spirit",
+        "text": "Talk to Servi at the entrance. Kill Ignagduk and use the Gemrot Skull for +30 Spirit.",
+        "reward_id": "gemrot"
+      },
+      {
+        "id": "report-to-servi",
+        "text": "Bring Ignagduk's Ghastly Spear to Servi for a charm."
+      }
+    ],
+    "category": "power"
+  },
+  {
+    "id": "drowned-city",
+    "act": 3,
+    "areas": [
+      "g3_8"
+    ],
+    "title": "The Drowned City",
+    "steps": [
+      {
+        "id": "find-apex-of-filth",
+        "text": "Take the waypoint and find the path to the Apex of Filth.",
+        "enter": "apex-of-filth"
+      },
+      {
+        "id": "branch-to-molten-vault",
+        "text": "For the Reforging Bench, summon Oswald at the monkey statues and enter the Molten Vault.",
+        "category": "unlock",
+        "destination": "molten-vault"
+      }
+    ]
+  },
+  {
+    "id": "molten-vault",
+    "act": 3,
+    "areas": [
+      "g3_9"
+    ],
+    "title": "The Molten Vault",
+    "next": "ziggurat-encampment",
+    "steps": [
+      {
+        "id": "mektuls-hammer",
+        "text": "Defeat Mektul before the lava closes in. Give Oswald the Hammer of Kamasa to unlock the Reforging Bench."
+      }
+    ],
+    "category": "unlock"
+  },
+  {
+    "id": "apex-of-filth",
+    "act": 3,
+    "areas": [
+      "g3_11"
+    ],
+    "title": "Apex of Filth",
+    "steps": [
+      {
+        "id": "queen-of-filth-idol",
+        "text": "Take the Temple Door Idol from the Queen of Filth. Show it to Alva in town and use it on the temple door."
+      }
+    ],
+    "next": "ziggurat-encampment"
+  },
+  {
+    "id": "temple-of-kopec",
+    "act": 3,
+    "areas": [
+      "g3_12"
+    ],
+    "title": "Temple of Kopec",
+    "next": "utzaal",
+    "steps": [
+      {
+        "id": "ketzuli-and-alva",
+        "text": "Climb in the shade. Defeat Ketzuli, complete the ritual with Alva and ride the lift to the Ziggurat."
+      },
+      {
+        "id": "enter-utzaal",
+        "text": "At the top of the lift, use the time portal in town. Follow the path to Utzaal."
+      }
+    ]
+  },
+  {
+    "id": "utzaal",
+    "act": 3,
+    "areas": [
+      "g3_14"
+    ],
+    "title": "Utzaal",
+    "steps": [
+      {
+        "id": "find-sacrificial-heart",
+        "text": "Follow the main road to Viper Napuatzi. Defeat her and clear the guards."
+      },
+      {
+        "id": "enter-aggorat",
+        "text": "Pass the blockade and head into Aggorat.",
+        "enter": "aggorat"
+      },
+      {
+        "id": "pick-up-sacrificial-heart",
+        "text": "Look for the Sacrificial Heart here or in Aggorat. Bring it to the altar in Aggorat.",
+        "category": "power",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "id": "aggorat",
+    "act": 3,
+    "areas": [
+      "g3_16"
+    ],
+    "title": "Aggorat",
+    "steps": [
+      {
+        "id": "sacrifice-heart",
+        "text": "Place the heart on the altar and stab it with the dagger. If you need a heart, hunt Vaal Goliaths nearby.",
+        "reward_id": "sacrificial-heart"
+      },
+      {
+        "id": "enter-black-chambers",
+        "text": "Continue into the Black Chambers.",
+        "enter": "black-chambers"
+      }
+    ]
+  },
+  {
+    "id": "black-chambers",
+    "act": 3,
+    "areas": [
+      "g3_17"
+    ],
+    "title": "The Black Chambers",
+    "act_exit": true,
+    "next": "ziggurat-encampment",
+    "steps": [
+      {
+        "id": "defeat-doryani",
+        "text": "Defeat Doryani and his machine, then return to the Ziggurat Encampment and speak to him.",
+        "boss_prep": {
+          "encounter": "Doryani, Royal Thaumaturge",
+          "patch": "0.5.5",
+          "cue": "A ring appears beneath Doryani's machine as it winds up to slam.",
+          "response": "Move outside the ring and step back in after the slam.",
+          "retry": "If the laser fan catches you, move sideways out of its arc.",
+          "prep": "If elemental hits are draining your flasks, try adding fire or lightning resistance.",
+          "source": {
+            "name": "PoE2 Forge",
+            "url": "https://www.poe2forge.com/guides/path-of-exile-2-doryani/"
+          }
+        },
+        "lookup": {
+          "quest": "Legacy of the Vaal",
+          "aliases": [
+            "Doryani's Triumph"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "temple-of-chaos",
+    "act": 3,
+    "areas": [
+      "g3_10_airlock",
+      "g3_10"
+    ],
+    "title": "Temple of Chaos",
+    "steps": [
+      {
+        "id": "start-trial-of-chaos",
+        "text": "At the temple altar, offer an Inscribed Ultimatum. In the trial, choose a penalty for each round."
+      },
+      {
+        "id": "claim-chaos-ascendancy",
+        "text": "After the last boss, claim your Ascendancy points at the altar before leaving."
+      }
+    ],
+    "category": "trial"
+  },
+  {
+    "id": "kingsmarch",
+    "act": 4,
+    "areas": [
+      "g4_town"
+    ],
+    "title": "Kingsmarch",
+    "steps": [
+      {
+        "id": "makorus-boat-charter",
+        "text": "Meet Doryani and Alva, then Kanu and Makoru at the docks. Get Rog's Boat Charter and take it to Makoru.",
+        "hide_after": "sail-for-third-edict"
+      },
+      {
+        "id": "sail-for-third-edict",
+        "text": "Sail to the marked islands in any order. Check this when you have all three weapon pieces.",
+        "after": "makorus-boat-charter",
+        "hide_after": "hand-in-island-objectives"
+      },
+      {
+        "id": "hand-in-island-objectives",
+        "text": "Return the weapon pieces to the Hooded One. Speak to Makoru about Arastas.",
+        "after": "sail-for-third-edict",
+        "town_errand": true,
+        "destination": "arastas",
+        "town_contact": "The Hooded One and Makoru",
+        "hide_after": "defeat-tavakai"
+      },
+      {
+        "id": "sail-to-oriath",
+        "text": "Speak to the Hooded One in Kingsmarch. Ask Makoru at the docks to sail to Oriath Harbour for Act 5.",
+        "after": "defeat-tavakai",
+        "enter": "oriath-harbour",
+        "hide_after": "oriath-enter-town"
+      }
+    ],
+    "review_notice": "Weapon-piece and Matiki locations vary by league.",
+    "branch_plan": {
+      "after": "makorus-boat-charter",
+      "before": "sail-for-third-edict",
+      "choices": [
+        {
+          "start": "whakapanu-island",
+          "objective": "defeat-diamora"
+        },
+        {
+          "start": "shrike-island",
+          "objective": "shrike-island-map-piece"
+        },
+        {
+          "start": "abandoned-prison",
+          "objective": "defeat-prisoner"
+        },
+        {
+          "start": "isle-of-kin",
+          "objective": "follow-lava-to-objective"
+        }
+      ]
+    },
+    "reward": {
+      "id": "unlock-plunders-point",
+      "text": "Bring all four map pieces to Dannig, then ask Makoru to sail to Plunder's Point.",
+      "optional": true,
+      "category": "unlock"
+    }
+  },
+  {
+    "id": "isle-of-kin",
+    "act": 4,
+    "areas": [
+      "g4_1_1"
+    ],
+    "title": "Isle of Kin",
+    "steps": [
+      {
+        "id": "isle-of-kin-map-piece",
+        "text": "Search the Flayed Sailor near the wreck for the Torn Map Piece.",
+        "category": "unlock"
+      },
+      {
+        "id": "enter-volcanic-warrens",
+        "text": "Continue into the Volcanic Warrens.",
+        "enter": "volcanic-warrens"
+      },
+      {
+        "id": "isle-of-kin-optional-reward",
+        "text": "Defeat the Blind Beast in the Primal Arena. Check the drop before claiming any resistance.",
+        "optional": true,
+        "category": "power"
+      }
+    ],
+    "reward": {
+      "id": "use-sulphite-potion",
+      "text": "If you found a Sulphite Potion, use it and confirm +10% lightning resistance.",
+      "reward_id": "sulphite",
+      "after": "isle-of-kin-optional-reward"
+    },
+    "review_notice": "A rune alone gives no resistance. Check for the potion first."
+  },
+  {
+    "id": "volcanic-warrens",
+    "act": 4,
+    "areas": [
+      "g4_1_2"
+    ],
+    "title": "Volcanic Warrens",
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "follow-lava-to-objective",
+        "text": "Defeat Krutog. Check the quest marker for Matiki's cage or a weapon piece.",
+        "destination": "kingsmarch"
+      },
+      {
+        "id": "sail-to-kedge-bay",
+        "text": "Return to Makoru. If you freed Matiki, speak to him on the ship to unlock the Eye of Hinekora.",
+        "after": "follow-lava-to-objective",
+        "enter": "kingsmarch"
+      }
+    ]
+  },
+  {
+    "id": "kedge-bay",
+    "act": 4,
+    "areas": [
+      "g4_2_1"
+    ],
+    "title": "Kedge Bay",
+    "steps": [
+      {
+        "id": "kedge-bay-map-piece",
+        "text": "Find the Dead Man's Chest at the Smuggler's Stash for a map piece.",
+        "category": "unlock"
+      },
+      {
+        "id": "enter-journeys-end",
+        "text": "Take the coast road to Journey's End.",
+        "enter": "journeys-end"
+      }
+    ]
+  },
+  {
+    "id": "journeys-end",
+    "act": 4,
+    "areas": [
+      "g4_2_2"
+    ],
+    "title": "Journey's End",
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "hartlins-ingots",
+        "text": "Summon Tujen by Freya. Kill Hartlin and trade his ingots to Dannig in town for Verisium Spikes."
+      },
+      {
+        "id": "finish-dark-mists",
+        "text": "Use the spikes at Freya's totems. Kill Omniphobia and turn in Dark Mists to Tujen in town."
+      },
+      {
+        "id": "use-mist-shrouded-tome",
+        "text": "Use the Mist-shrouded Tome for two weapon set points.",
+        "reward_id": "mist-tome",
+        "after": "finish-dark-mists",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "id": "whakapanu-island",
+    "act": 4,
+    "areas": [
+      "g4_3_1"
+    ],
+    "title": "Whakapanu Island",
+    "steps": [
+      {
+        "id": "whakapanu-map-piece-and-fin",
+        "text": "Loot the Petrified Pirate for a map piece. Kill the Great White One and take the Shark Fin to Kaimana in Ngakanu.",
+        "category": "unlock"
+      },
+      {
+        "id": "enter-singing-caverns",
+        "text": "Continue into the Singing Caverns.",
+        "enter": "singing-caverns"
+      }
+    ]
+  },
+  {
+    "id": "singing-caverns",
+    "act": 4,
+    "areas": [
+      "g4_3_2"
+    ],
+    "title": "Singing Caverns",
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "defeat-diamora",
+        "text": "Kill Diamora. At the quest marker, free Matiki or summon the Hooded One to collect the weapon piece.",
+        "destination": "kingsmarch"
+      },
+      {
+        "id": "return-from-singing-caverns",
+        "text": "Return to Kingsmarch after the quest updates.",
+        "after": "defeat-diamora",
+        "enter": "kingsmarch"
+      },
+      {
+        "id": "speak-to-ange",
+        "text": "For a hideout, talk to Ange in Kingsmarch. Clear the Shoreline and report back to her.",
+        "optional": true,
+        "category": "unlock"
+      }
+    ]
+  },
+  {
+    "id": "eye-of-hinekora",
+    "act": 4,
+    "areas": [
+      "g4_4_1"
+    ],
+    "title": "Eye of Hinekora",
+    "steps": [
+      {
+        "id": "find-silent-hall",
+        "text": "After freeing Matiki, meet him and Navali at the well. Complete the three tests and find the Silent Hall."
+      },
+      {
+        "id": "pay-respects",
+        "text": "In the Silent Hall, pay respects at Navali's Rest for 5% increased maximum Mana.",
+        "destination": "halls-of-the-dead",
+        "reward_id": "navali-rest"
+      }
+    ],
+    "category": "power"
+  },
+  {
+    "id": "halls-of-the-dead",
+    "act": 4,
+    "areas": [
+      "g4_4_2"
+    ],
+    "title": "Halls of the Dead",
+    "steps": [
+      {
+        "id": "halls-of-the-dead-trials",
+        "text": "Trade the Blank Tattoos at all three totems. Use your tattoos. Defeat Yama the White for the Silver Coin."
+      },
+      {
+        "id": "enter-trial-of-ancestors",
+        "text": "Take the Silver Coin past Yama to the Trial of the Ancestors.",
+        "destination": "trial-of-the-ancestors"
+      },
+      {
+        "id": "claim-tawhoa-tattoo",
+        "text": "Tawhoa: +5 Dexterity or +5% lightning resistance.",
+        "reward_id": "tawhoa",
+        "optional": true
+      },
+      {
+        "id": "claim-tasalio-tattoo",
+        "text": "Tasalio: +5 Intelligence or +5% cold resistance.",
+        "reward_id": "tasalio",
+        "optional": true
+      }
+    ],
+    "reward": {
+      "id": "claim-ngamahu-tattoo",
+      "text": "Ngamahu: +5 Strength or +5% fire resistance.",
+      "reward_id": "ngamahu",
+      "optional": true
+    },
+    "category": "power"
+  },
+  {
+    "id": "trial-of-the-ancestors",
+    "act": 4,
+    "areas": [
+      "g4_4_3"
+    ],
+    "title": "Trial of the Ancestors",
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "tattoo-of-hinekora",
+        "text": "Speak to Navali and Hinekora. Apply the Tattoo of Hinekora for two weapon set points.",
+        "reward_id": "hinekora-tattoo"
+      }
+    ],
+    "category": "power"
+  },
+  {
+    "id": "abandoned-prison",
+    "act": 4,
+    "areas": [
+      "g4_5_1"
+    ],
+    "title": "The Abandoned Prison",
+    "steps": [
+      {
+        "id": "goddess-of-justice-flask",
+        "text": "Open the chapel with its key. Beat the boss and choose a flask bonus at the Goddess of Justice.",
+        "reward_id": "justice"
+      },
+      {
+        "id": "enter-solitary-confinement",
+        "text": "Use the levers to open the cell doors and reach Solitary Confinement.",
+        "enter": "solitary-confinement"
+      }
+    ]
+  },
+  {
+    "id": "solitary-confinement",
+    "act": 4,
+    "areas": [
+      "g4_5_2"
+    ],
+    "title": "Solitary Confinement",
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "defeat-prisoner",
+        "text": "Defeat the Prisoner. Use a ballista when he starts to heal. Check the map for a weapon piece or Matiki.",
+        "destination": "kingsmarch"
+      },
+      {
+        "id": "sail-to-shrike-island",
+        "text": "Return to Kingsmarch after the objective updates.",
+        "after": "defeat-prisoner",
+        "enter": "kingsmarch"
+      }
+    ]
+  },
+  {
+    "id": "shrike-island",
+    "act": 4,
+    "areas": [
+      "g4_7"
+    ],
+    "title": "Shrike Island",
+    "steps": [
+      {
+        "id": "shrike-torn-map-piece",
+        "text": "Check the Corpse Nest for the map piece.",
+        "optional": true,
+        "category": "unlock"
+      },
+      {
+        "id": "shrike-island-map-piece",
+        "text": "Kill the Scourge of the Skies. Follow the quest marker and check in with the Hooded One.",
+        "destination": "kingsmarch"
+      },
+      {
+        "id": "return-from-shrike-island",
+        "text": "Return to Kingsmarch and check the quest tracker before choosing another island.",
+        "enter": "kingsmarch",
+        "after": "shrike-island-map-piece"
+      }
+    ]
+  },
+  {
+    "id": "arastas",
+    "act": 4,
+    "areas": [
+      "g4_8a",
+      "g4_8b"
+    ],
+    "title": "Arastas",
+    "steps": [
+      {
+        "id": "follow-lorandis",
+        "text": "Follow Lorandis on the friendly visit. If the guards block you, finish the island quests and speak to the Hooded One.",
+        "hide_after": "hand-in-island-objectives"
+      },
+      {
+        "id": "defeat-torvian",
+        "text": "After the church ambush, defeat Torvian. Continue past his arena to the Excavation.",
+        "destination": "excavation"
+      }
+    ],
+    "route_gate": "hand-in-island-objectives"
+  },
+  {
+    "id": "excavation",
+    "act": 4,
+    "areas": [
+      "g4_10"
+    ],
+    "title": "The Excavation",
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "defeat-benedictus",
+        "text": "Defeat Benedictus at the Precursor Forge. Speak to the Hooded One in the Excavated Site after the weapon is ready."
+      },
+      {
+        "id": "prepare-ngakanu-trip",
+        "text": "Back in Kingsmarch, find Rhodri at the docks for passage to Ngakanu."
+      }
+    ]
+  },
+  {
+    "id": "ngakanu",
+    "act": 4,
+    "areas": [
+      "g4_11_1a",
+      "g4_11_1b"
+    ],
+    "title": "Ngakanu",
+    "steps": [
+      {
+        "id": "kaimanas-shark-fin",
+        "text": "Give the Shark Fin to Kaimana for a defence bonus. After Act 4, find her by the ship in Kingsmarch.",
+        "category": "loot"
+      },
+      {
+        "id": "enter-heart-of-the-tribe",
+        "text": "On the return visit, chase Tavakai through the village into the Heart of the Tribe.",
+        "enter": "heart-of-the-tribe"
+      }
+    ]
+  },
+  {
+    "id": "heart-of-the-tribe",
+    "act": 4,
+    "areas": [
+      "g4_11_2"
+    ],
+    "title": "Heart of the Tribe",
+    "act_exit": true,
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "defeat-tavakai",
+        "text": "Defeat Tavakai. Finish the dialogue and return to Kingsmarch for the ship to Oriath Harbour."
+      }
+    ]
+  },
+  {
+    "id": "plunders-point",
+    "act": 4,
+    "areas": [
+      "g4_13"
+    ],
+    "title": "Plunder's Point",
+    "steps": [
+      {
+        "id": "complete-plunders-point",
+        "text": "Finish Dannig's dig. Enter the Deserted Post and summon Farrow to recover the tome."
+      },
+      {
+        "id": "claim-verisium-anvil",
+        "text": "Revisit Farrow in Kingsmarch. Use the Verisium he gives you to reforge armour at his anvil."
+      }
+    ],
+    "category": "unlock"
+  },
+  {
+    "id": "brinerot-cove",
+    "act": 4,
+    "areas": [
+      "g4_14"
+    ],
+    "title": "Brinerot Cove",
+    "category": "loot",
+    "next": "kingsmarch",
+    "steps": [
+      {
+        "id": "brinerot-cove-return",
+        "text": "Take the waypoint. Return to Kingsmarch and check Makoru's chart for the next marked island.",
+        "enter": "kingsmarch"
+      }
+    ]
+  }
+]

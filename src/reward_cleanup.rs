@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     campaign_edition::paired_file,
-    reward_catalog::{GROUPS, Reward},
+    reward_catalog::{Groups, Reward},
     storage,
 };
 
@@ -197,6 +197,42 @@ pub fn directions(id: &str) -> Option<Directions> {
             "Return to Kingsmarch from an unlocked town waypoint.",
             "Finish the three Interludes. Speak to the Hooded One in Kingsmarch, then use the Book of Specialisation he gives you.",
         ),
+        "cisterns-vial" => (
+            "The Cisterns",
+            "The Cisterns",
+            "Enter from the Slums of Theopolis.",
+            "Destroy the roach nests, return to the Hideaway and use the quest vial. Use the map to check the permanent bonus.",
+        ),
+        "arena-book" => (
+            "The Grand Arena",
+            "The Grand Arena",
+            "Return to the Plaza of Patrons and take the arena exit.",
+            "Recover Veronica after the arena fight. Return to the Hideaway for the book and use it.",
+        ),
+        "crypt-spirit" => (
+            "Blighted Crypt",
+            "Blighted Crypt",
+            "Enter the crypt from the Hallowed Tombs.",
+            "Defeat the source of the blight and use the skull to gain Spirit.",
+        ),
+        "den-book" => (
+            "Den of Pleasure",
+            "Den of Pleasure",
+            "Enter from the Fallen Estates or the Undercroft.",
+            "Defeat Armando and use the Book of Specialisation.",
+        ),
+        "oriana-book" => (
+            "Oriana's Dream",
+            "Oriana's Dream",
+            "Use the portal in the Corrupted Expanse after the first three dreams.",
+            "Defeat Oriana at the church and use the book before leaving the dream.",
+        ),
+        "refuge-book" => (
+            "The Ziggurat Refuge",
+            "The Ziggurat Refuge",
+            "Complete the Nexus of Nightmare to reach the refuge.",
+            "After defeating the Beast, finish the quest with Doryani. Check your passives before marking this reward.",
+        ),
         _ => return None,
     };
     Some(Directions {
@@ -223,6 +259,8 @@ pub fn at_stop(id: &str, zone: &str, title: Option<&str>, route: &Directions) ->
         "seven-pillars" => &["P2_6"],
         "gemcrust" => &["P3_2"],
         "cave-yeti" => &["P3_4", "P3_town"],
+        "cisterns-vial" | "arena-book" => &["G5_town"],
+        "refuge-book" => &["G6_6_2", "G_Endgame_Town"],
         _ => &[],
     };
     let comparable = |name: &str| name.trim_start_matches("The ").replace('’', "'");
@@ -260,11 +298,11 @@ pub struct Candidate {
 }
 
 pub fn matching(
-    group_limit: usize,
+    groups: Groups,
     act: Option<usize>,
     benefit: usize,
 ) -> impl Iterator<Item = &'static Reward> {
-    GROUPS[..group_limit]
+    groups
         .iter()
         .enumerate()
         .filter(move |(index, _)| act.is_none_or(|act| act == *index))
@@ -273,13 +311,13 @@ pub fn matching(
 }
 
 pub fn candidates(
-    group_limit: usize,
+    groups: Groups,
     act: Option<usize>,
     benefit: usize,
     mut confirmed: impl FnMut(&str) -> bool,
 ) -> Vec<Candidate> {
     let mut trips: Vec<Candidate> = Vec::new();
-    for reward in matching(group_limit, act, benefit) {
+    for reward in matching(groups, act, benefit) {
         if confirmed(reward.id) || !matches_benefit(reward, benefit) {
             continue;
         }

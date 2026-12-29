@@ -19,6 +19,14 @@ const ACTS: [&str; 10] = [
 ];
 const EA: [&str; 5] = ["Act 1", "Act 2", "Act 3", "Act 4", "Interludes"];
 const EA_CUTS: [&str; 4] = ["G2_1", "G3_1", "G4_town", "P1_Town"];
+const RELEASE_CUTS: [&str; 6] = [
+    "G2_1",
+    "G3_1",
+    "G4_town",
+    "G5_1",
+    "G6_town",
+    "G_Endgame_Town",
+];
 const POE1_CUTS: [&str; 10] = [
     "1_2_1",
     "1_3_1",
@@ -122,6 +130,9 @@ impl Scope {
         (self.course == Course::PoeOne
             && self.route == "poe1/ten-acts"
             && self.version == "ten-acts-v1")
+            || (self.course == Course::FullRelease
+                && self.route == "poe2/full-release"
+                && self.version == crate::guide::FULL_RELEASE_VERSION)
             || (self.course == Course::EarlyAccess
                 && self.route == "poe2/early-access"
                 && self.version == "0.5.5 route • Acts 1–4")
@@ -413,7 +424,7 @@ impl Run {
                     let cuts: &[&str] = match self.scope.course {
                         Course::EarlyAccess => &EA_CUTS,
                         Course::PoeOne => &POE1_CUTS,
-                        Course::FullRelease => &[],
+                        Course::FullRelease => &RELEASE_CUTS,
                     };
                     let cut = cuts.iter().position(|id| area.id.eq_ignore_ascii_case(id));
                     if cut == Some(self.splits.len()) {
@@ -1161,6 +1172,48 @@ mod tests {
         std::fs::remove_file(&path)?;
         std::fs::remove_file(path.with_extension("lock"))?;
         std::fs::remove_dir(dir)
+    }
+
+    #[test]
+    fn full_release_follows_all_six_acts_and_ignores_interlude_entries() {
+        let mut book = Book::default();
+        let scope = scope(Course::FullRelease);
+        assert!(scope.automatic());
+        let context = Context {
+            scope: scope.clone(),
+            character: None,
+            ready: true,
+            in_hideout: false,
+        };
+        start(
+            &mut book,
+            scope,
+            Policy {
+                automatic: true,
+                ..Policy::default()
+            },
+        );
+        for (i, area) in [
+            "G2_1",
+            "G3_1",
+            "G4_town",
+            "G5_1",
+            "G6_town",
+            "G_Endgame_Town",
+        ]
+        .iter()
+        .enumerate()
+        {
+            update(
+                &mut book,
+                1000 * (i as u64 + 1),
+                &context,
+                false,
+                vec![zone("P1_town"), zone(area), zone(area)],
+            );
+            assert_eq!(book.active.as_ref().unwrap().splits.len(), i + 1);
+        }
+        assert!(book.active.as_ref().unwrap().next_segment().is_none());
     }
 
     #[test]

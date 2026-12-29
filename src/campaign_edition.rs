@@ -24,15 +24,13 @@ pub enum Edition {
 impl Edition {
     pub const CHOICES: [(Self, &'static str); 2] = [
         (Self::EarlyAccess, "Early Access 0.5.5"),
-        (Self::FullRelease, "Full Release 1.0 (provisional)"),
+        (Self::FullRelease, "Full Release 1.0"),
     ];
 
     pub fn coverage(self) -> &'static str {
         match self {
             Self::EarlyAccess => "Acts 1–4 guide and Early Access reward checklist.",
-            Self::FullRelease => {
-                "Acts 1–4 provisional. Act 5 handoff only. Acts 5–6 walkthrough pending."
-            }
+            Self::FullRelease => "Acts 1–6 • Story route, permanent rewards and Atlas handoff.",
         }
     }
 }
@@ -51,18 +49,15 @@ pub enum Start {
 
 impl Start {
     pub const CHOICES: [(Self, &'static str); 6] = [
-        (Self::Saved, "Continue this profile's saved route"),
+        (Self::Saved, "Continue saved route"),
         (Self::Fresh, "New character at the Riverbank"),
-        (Self::Campaign, "Returning from Early Access Acts 1–4"),
-        (
-            Self::Interludes,
-            "Returning from the Early Access Interludes",
-        ),
-        (Self::Atlas, "Keep my established Atlas destination"),
-        (Self::NewStory, "Start the new story from Kingsmarch"),
+        (Self::Campaign, "Return from Acts 1–4"),
+        (Self::Interludes, "Return from Interludes"),
+        (Self::Atlas, "Stay in the Atlas"),
+        (Self::NewStory, "Start Act 5 from Kingsmarch"),
     ];
 
-    fn imports(self) -> bool {
+    pub(crate) fn imports(self) -> bool {
         matches!(
             self,
             Self::Campaign | Self::Interludes | Self::Atlas | Self::NewStory
@@ -341,9 +336,9 @@ impl Selection {
         };
         let destination = match self.start {
             Start::Atlas => "Atlas • campaign guide paused",
-            Start::Interludes | Start::NewStory => "Kingsmarch • Act 5 handoff pending",
+            Start::Interludes | Start::NewStory => "Kingsmarch • Sail to Oriath Harbour for Act 5",
             _ => checkpoint.map_or(
-                "Choose an Acts 1–4 page or enter a recognized area",
+                "Choose an Acts 1–6 page or enter a recognized area",
                 |page| page.title.as_str(),
             ),
         };
@@ -431,8 +426,27 @@ pub struct Pending {
 }
 
 impl Config {
+    fn initial(root: &Path) -> Self {
+        // Pre-edition installs own the unscoped saves. Never redirect those behind a
+        // player's back. A brand-new install can start on the current campaign.
+        if ["progress.json", "rewards.json", "reward-claims.json"]
+            .iter()
+            .any(|name| root.join(name).exists())
+        {
+            return Self::default();
+        }
+        Self {
+            active: Some(Selection {
+                edition: Edition::FullRelease,
+                ..Selection::default()
+            }),
+            pending: None,
+        }
+    }
+
     pub fn load(root: &Path) -> io::Result<Self> {
-        let config: Self = storage::read(&root.join("campaign-edition.json"))?.unwrap_or_default();
+        let config: Self = storage::read(&root.join("campaign-edition.json"))?
+            .unwrap_or_else(|| Self::initial(root));
         for selection in config
             .active
             .iter()
@@ -693,6 +707,18 @@ mod tests {
     }
 
     #[test]
+    fn fresh_install_uses_six_acts_and_legacy_saves_keep_their_edition() -> io::Result<()> {
+        let fixture = Fixture::new()?;
+        let current = Config::load(&fixture.0)?.active.unwrap();
+        assert_eq!(current.edition, Edition::FullRelease);
+        assert!(is_full_release(&current.file(&fixture.0, "progress")));
+        fixture.legacy()?;
+        assert!(Config::load(&fixture.0)?.active.is_none());
+        assert!(Config::activate(&fixture.0)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn applies_the_four_starting_states_and_keeps_the_legacy_profile() -> io::Result<()> {
         let fixture = Fixture::new()?;
         fixture.legacy()?;
@@ -748,14 +774,16 @@ mod tests {
         tracker.on_zone(Some("G4_town".into()));
         assert!(tracker.town_visit().is_none());
         assert!(!tracker.toggle_objective(0));
-        assert!(
-            tracker
-                .guide
-                .coverage_notice
-                .as_deref()
-                .unwrap()
-                .contains("provisional")
-        );
+        tracker.on_zone(Some("G5_1".into()));
+        assert_eq!(tracker.guide.pages[tracker.page].id(), "oriath-harbour");
+        assert!(!tracker.holding_edition_destination());
+        assert!(tracker.objectives().next().is_some());
+        tracker.on_zone(Some("G6_town".into()));
+        assert_eq!(tracker.guide.pages[tracker.page].act, 6);
+        tracker.on_zone(Some("G4_town".into()));
+        assert!(!tracker.holding_edition_destination());
+        assert!(tracker.town_visit().is_some());
+        assert!(tracker.campaign_notice().is_none());
 
         let atlas = full("Test_Monk", Start::Atlas)?;
         let mut tracker = fixture.start(&atlas)?;

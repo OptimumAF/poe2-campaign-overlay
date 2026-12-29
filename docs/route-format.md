@@ -20,7 +20,7 @@ For a reviewed optional league encounter, use `"category": "league"` and add a `
 
 Add `town_errand: true` to a manual town objective and `town_contact` to name its NPC or interaction location. Gate acquisition and hand-in separately with `after`. Town Errands shows eligible unchecked entries for the tracked town, with required entries before optional rewards. Set `destination` when the objective points on to another zone.
 
-Set the route's `reward_catalog` to `1` and give a permanent-benefit objective a `reward_id` from [the reward catalog](../src/reward_catalog.rs). Put the link on the final claim or use objective. Keep a quest item pickup, a travel objective, and a town hand-in as separate steps when each has its own action. The bundled route links rewards across Acts 1–4. Early Access Interlude rewards are available in Permanent Rewards.
+Set the route's `reward_catalog` to `1` and give a permanent-benefit objective a `reward_id` from [the reward catalog](../src/reward_catalog.rs). Put the link on the final claim or use objective. Keep a quest item pickup, a travel objective, and a town hand-in as separate steps when each has its own action. Full Release links rewards across six acts. Early Access links Acts 1–4 and lists Interlude rewards separately in Permanent Rewards.
 
 Each catalog entry has a manual check path. Entries with receipt rules can also confirm from an exact grant in the character's log. Shared receipts such as passive-point books and +30 Spirit need a recognized source area. A zone visit or a quest pickup alone does not establish the grant. For one-of rewards, the guide and checklist distinguish detection, a manually recorded claim, and an unknown or corrected choice. Conflicting receipts leave the choice unknown until the player records the benefit. Checkmarks and choices are stored per character in the local reward state. Earlier manual checks are preserved. A prior log check without a recorded benefit can gain one if the original receipt is still in the log.
 
@@ -39,3 +39,7 @@ The v0.1.0 key map records the original English text and area aliases from the r
 If a revision omits a saved page or detour, open **Settings → Saved Progress** to find its ID. The guide can still follow recognized zones or be browsed manually. The overlay keeps the original location until you browse to another page, pin a new location, or follow a recognized zone. Restoring the same page ID during that time brings back the saved location. Restoring a pinned page brings back the pin unless you replaced it with a new one.
 
 Old custom packs with no family or edition still load. Each uses its own content-based save scope, with stable IDs and an explicit family and edition needed to carry progress across pack edits. Give a revised custom pack explicit IDs before starting a new campaign on it if you want progress to survive later edits.
+
+## Building the Full Release route
+
+The overlay starts with the Early Access pages, replaces pages by stable ID from [the release overrides](../routes/poe2-full-release-overrides.json), inserts new areas in their act and appends [Acts 5 and 6](../routes/poe2-full-release-late.json). The loader validates links, dependencies and rewards on the assembled route. Keep the original IDs for objectives that carry over. Add a new ID when the step describes a different action.

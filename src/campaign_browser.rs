@@ -154,6 +154,18 @@ impl Snapshot {
             return Vec::new();
         }
         let query = normalized(query);
+        // Let a pasted area caption ("Act 6 · …") work just like the act picker.
+        let mut words = query.splitn(3, ' ');
+        let (query, act) = if words.next() == Some("act")
+            && let Some(number) = words.next().and_then(|value| value.parse::<u8>().ok())
+        {
+            if act.is_some_and(|filter| filter != number) {
+                return Vec::new();
+            }
+            (words.next().unwrap_or_default(), Some(number))
+        } else {
+            (query.as_str(), act)
+        };
         let terms: Vec<_> = query.split_whitespace().collect();
         let mut matches: Vec<_> = self
             .entries
@@ -173,7 +185,7 @@ impl Snapshot {
                 matches.then_some((
                     if title == query {
                         0
-                    } else if title.contains(&query) {
+                    } else if title.contains(query) {
                         1
                     } else if entry.zone {
                         2
@@ -217,4 +229,33 @@ pub fn offline(path: Option<&Path>, character: Option<&str>) -> io::Result<Snaps
         tracker.sync_cleanup(reward_cleanup::Plans::load(path)?);
     }
     Ok(tracker.campaign_snapshot(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn act_search_respects_the_picker_and_spoiler_guard() -> io::Result<()> {
+        let route = crate::guide::Guide::bundled(Edition::FullRelease)?;
+        let mut guide = Tracker::new(route, None).campaign_snapshot(false);
+        guide.spoiler_light = false;
+        for act in 1..=6 {
+            let indices = guide.search(&format!("Act {act}"), None, false);
+            assert!(!indices.is_empty(), "missing Act {act} in the index");
+            assert_eq!(indices, guide.search("", Some(act), false));
+            let page = &guide.entries[indices[0]];
+            assert!(page.zone);
+            assert!(
+                guide
+                    .search(&page.caption(), Some(act), false)
+                    .contains(&indices[0])
+            );
+        }
+        assert!(guide.search("Act 6", Some(5), false).is_empty());
+        guide.spoiler_light = true;
+        assert!(guide.search("Act 6", None, false).is_empty());
+        assert!(!guide.search("Act 6", None, true).is_empty());
+        Ok(())
+    }
 }

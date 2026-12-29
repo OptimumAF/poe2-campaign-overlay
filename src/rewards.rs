@@ -16,7 +16,7 @@ use crate::{
     storage,
 };
 
-pub use crate::reward_catalog::GROUPS;
+use crate::reward_catalog::GROUPS;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Saved {
@@ -183,7 +183,13 @@ pub fn unconfirmed(
     group: usize,
 ) -> io::Result<usize> {
     let manual = path.map(load_manual).transpose()?.unwrap_or_default();
-    Ok(count_unconfirmed(&manual, observed, character, group))
+    Ok(count_unconfirmed(
+        &manual,
+        observed,
+        character,
+        group,
+        path.is_some_and(is_full_release),
+    ))
 }
 
 fn count_unconfirmed(
@@ -191,10 +197,13 @@ fn count_unconfirmed(
     observed: &Observations,
     character: &str,
     group: usize,
+    full_release: bool,
 ) -> usize {
     let key = character.to_lowercase();
-    GROUPS[group]
-        .1
+    let Some((_, rewards)) = reward_catalog::groups(full_release).get(group) else {
+        return 0;
+    };
+    rewards
         .iter()
         .filter(|reward| {
             manual
@@ -205,7 +214,13 @@ fn count_unconfirmed(
 }
 impl Checklist {
     pub fn unconfirmed(&self, observed: &Observations, character: &str, group: usize) -> usize {
-        count_unconfirmed(&self.manual, observed, character, group)
+        count_unconfirmed(
+            &self.manual,
+            observed,
+            character,
+            group,
+            self.path.as_deref().is_some_and(is_full_release),
+        )
     }
 
     pub fn open(path: Option<PathBuf>) -> io::Result<Self> {
@@ -577,6 +592,12 @@ mod tests {
             }
         }
         assert_eq!(ids.len(), 29);
+        for (_, rewards) in &reward_catalog::groups(true)[4..] {
+            for reward in *rewards {
+                assert!(ids.insert(reward.id), "duplicate reward {}", reward.id);
+            }
+        }
+        assert_eq!(ids.len(), 35);
     }
 
     #[test]
@@ -630,6 +651,12 @@ mod tests {
         assert_eq!(unconfirmed(Some(&path), &detected, "ranger", 0)?, 2);
         assert_eq!(unconfirmed(Some(&path), &detected, "ranger", 1)?, 3);
         assert_eq!(unconfirmed(Some(&path), &detected, "Monk", 0)?, 4);
+        assert_eq!(unconfirmed(None, &detected, "Ranger", 5)?, 0);
+        assert_eq!(checklist.unconfirmed(&detected, "Ranger", 5), 0);
+        assert_eq!(
+            count_unconfirmed(&ManualRewards::default(), &detected, "Ranger", 5, true),
+            2
+        );
         drop(checklist);
         clean_fixture(&path)
     }
@@ -739,6 +766,39 @@ mod tests {
             checklist.switch("Fixture_Monk")?;
             assert!(!checklist.checked("ancient-vows"));
         }
+        clean_fixture(&path)
+    }
+
+    #[test]
+    fn release_benefits_survive_restart_and_never_count_as_interludes() -> io::Result<()> {
+        let legacy = temp_path()?;
+        let path = legacy.with_file_name("rewards.full-release._.json");
+        let mut rewards = Checklist::open(Some(path.clone()))?;
+        rewards.switch("Fixture_Runner")?;
+        let observed = Observations::default();
+        for (index, (_, group)) in reward_catalog::groups(true).iter().enumerate().skip(4) {
+            assert_eq!(
+                unconfirmed(Some(&path), &observed, "Fixture_Runner", index)?,
+                group.len()
+            );
+            for reward in *group {
+                rewards.toggle(reward.id)?;
+            }
+        }
+        drop(rewards);
+        let mut saved = Checklist::open(Some(path.clone()))?;
+        for group in [4, 5] {
+            assert_eq!(
+                unconfirmed(Some(&path), &observed, "Fixture_Runner", group)?,
+                0
+            );
+            assert!(unconfirmed(Some(&path), &observed, "Other_Runner", group)? > 0);
+        }
+        assert!(saved.checked("refuge-book"));
+        saved.toggle("refuge-book")?;
+        assert_eq!(unconfirmed(Some(&path), &observed, "Fixture_Runner", 5)?, 1);
+        assert!(!legacy.exists());
+        drop(saved);
         clean_fixture(&path)
     }
 

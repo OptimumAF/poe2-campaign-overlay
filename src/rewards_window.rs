@@ -58,9 +58,9 @@ use crate::{
     open_pob,
     preferences::{Backdrop, Preferences},
     quest_choices::{self, QUESTS, QuestPlans, REASON_LIMIT},
-    reward_catalog::Reward,
+    reward_catalog::{self, Reward},
     reward_log::{ChoiceOverride, Observations},
-    rewards::{Checklist, GROUPS},
+    rewards::Checklist,
     storage,
     tool_hub::{self, Pin, Tool},
     windows::{
@@ -371,7 +371,7 @@ struct Dialog {
     standalone: bool,
     preview: bool,
     group: usize,
-    group_limit: usize,
+    groups: reward_catalog::Groups,
     page: Section,
     prefs_path: Option<PathBuf>,
     progress_path: Option<PathBuf>,
@@ -430,6 +430,7 @@ struct Dialog {
     layout: NativeLayout,
     _accessible_names: AccessibleNames,
     rows: [HWND; ROWS],
+    reward_labels: [HWND; ROWS],
 }
 
 struct EditionControls {
@@ -612,8 +613,23 @@ impl EditionControls {
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )
         };
-        let current = control(window, w!("STATIC"), "", (222, 115, 409, 22), 0, 0)?;
-        let queued = control(window, w!("STATIC"), "", (222, 140, 595, 36), 0, 0)?;
+        use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
+        let current = control(
+            window,
+            w!("STATIC"),
+            "",
+            (222, 115, 409, 22),
+            0,
+            SS_ENDELLIPSIS | SS_NOPREFIX,
+        )?;
+        let queued = control(
+            window,
+            w!("STATIC"),
+            "",
+            (222, 140, 595, 36),
+            0,
+            SS_NOPREFIX,
+        )?;
         let edition = combo(CAMPAIGN_EDITION, (222, 208, 287, 137))?;
         let league = edit(LEAGUE_PROFILE, (530, 208, 287, 28))?;
         let character = edit(EDITION_CHARACTER, (222, 269, 287, 28))?;
@@ -643,6 +659,13 @@ impl EditionControls {
             combo_add(start, title);
         }
         unsafe {
+            SendMessageW(
+                league,
+                EM_SETCUEBANNER,
+                1,
+                w!("Blank uses Default") as LPARAM,
+            );
+            SendMessageW(character, EM_SETCUEBANNER, 1, w!("In-game name") as LPARAM);
             SendMessageW(league, EM_SETLIMITTEXT, 32, 0);
             SendMessageW(character, EM_SETLIMITTEXT, 80, 0);
             EnableWindow(save, 0);
@@ -679,7 +702,7 @@ impl EditionControls {
         ]
     }
 
-    fn selection(&self) -> io::Result<EditionSelection> {
+    fn choices(&self) -> io::Result<(Edition, Start)> {
         let edition = unsafe { SendMessageW(self.edition, CB_GETCURSEL, 0, 0) } as usize;
         let start = unsafe { SendMessageW(self.start, CB_GETCURSEL, 0, 0) } as usize;
         let (Some(&(edition, _)), Some(&(start, _))) =
@@ -687,12 +710,57 @@ impl EditionControls {
         else {
             return Err(io::Error::other("Choose an edition and starting point."));
         };
-        let selection = EditionSelection::new(
-            edition,
-            &window_text(self.league),
-            &window_text(self.character),
-            start,
-        )?;
+        Ok((edition, start))
+    }
+
+    fn draft_help(&self) -> String {
+        let Ok((edition, start)) = self.choices() else {
+            return "Choose a game edition and a starting point.".into();
+        };
+        let hint = match start {
+            Start::Saved if edition == Edition::EarlyAccess => {
+                "For Acts 5 and 6, choose Full Release 1.0 and a starting point. Your Early Access profile stays available."
+            }
+            Start::Saved => {
+                "Already playing 1.0? Keep Continue saved route, then enter a zone to sync. Use Starting point to bring over an Early Access character."
+            }
+            Start::Fresh => {
+                "Enter your character name. Use a new league profile to keep the run separate."
+            }
+            _ if edition != Edition::FullRelease => {
+                "Select Full Release 1.0 to bring over an Early Access character."
+            }
+            _ => {
+                "Enter your Early Access character name and leave League profile blank. Preview selection shows which checkmarks can carry over."
+            }
+        };
+        format!("{}\r\n\r\n{hint}", edition.coverage())
+    }
+
+    fn selection(&self) -> io::Result<EditionSelection> {
+        let (edition, start) = self.choices()?;
+        let league = window_text(self.league);
+        let character = window_text(self.character);
+        let selection =
+            EditionSelection::new(edition, &league, &character, start).inspect_err(|_| {
+                let invalid_character = (!character.trim().is_empty() || start != Start::Saved)
+                    && !crate::client_log::character_name(character.trim())
+                    || character.trim().chars().count() > 40;
+                let field = if !league
+                    .trim()
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                {
+                    self.league
+                } else if invalid_character {
+                    self.character
+                } else if start.imports() && edition != Edition::FullRelease {
+                    self.edition
+                } else {
+                    self.league
+                };
+                unsafe { SetFocus(field) };
+            })?;
         if !self.shown.run.is_empty()
             && selection.edition == self.shown.edition
             && selection.league == self.shown.league
@@ -701,6 +769,7 @@ impl EditionControls {
                 .character
                 .eq_ignore_ascii_case(&self.shown.character)
             {
+                unsafe { SetFocus(self.character) };
                 return Err(io::Error::other(
                     "Open Campaign Profiles to choose or create a run for another character.",
                 ));
@@ -732,7 +801,10 @@ impl EditionControls {
 
     fn clear_preview(&mut self) {
         self.previewed = None;
-        unsafe { EnableWindow(self.save, 0) };
+        unsafe {
+            EnableWindow(self.save, 0);
+            InvalidateRect(self.preview, null(), 0);
+        }
     }
 
     fn show_profiles(&self, current: &EditionSelection, next: Option<&EditionSelection>) {
@@ -746,11 +818,16 @@ impl EditionControls {
             } else {
                 &selection.league
             };
-            if selection.run.is_empty() {
-                format!("{edition} / {league}")
-            } else {
-                format!("{edition} / {league} / {}", selection.run)
+            let mut title = format!("{edition} / {league}");
+            if !selection.run.is_empty() {
+                title.push_str(" / ");
+                title.push_str(&selection.run);
             }
+            if !selection.character.is_empty() {
+                title.push_str(" · ");
+                title.push_str(&selection.character);
+            }
+            title
         }
         label(
             self.current,
@@ -759,15 +836,8 @@ impl EditionControls {
         label(
             self.queued,
             &match next {
-                Some(selection) if !selection.character.is_empty() => {
-                    format!(
-                        "Next launch · {} · {}",
-                        profile(selection),
-                        selection.character
-                    )
-                }
                 Some(selection) => format!("Next launch · {}", profile(selection)),
-                None => "Next launch · No change saved".into(),
+                None => "Next launch · Keep the active profile".into(),
             },
         );
     }
@@ -1174,12 +1244,8 @@ impl Dialog {
         progress_path: Option<PathBuf>,
     ) -> io::Result<Self> {
         let preview = prefs_path.is_none();
-        let group_limit = if progress_path.as_deref().is_some_and(is_full_release) {
-            4
-        } else {
-            GROUPS.len()
-        };
-        let group = entry.0.min(group_limit - 1);
+        let groups = reward_catalog::groups(progress_path.as_deref().is_some_and(is_full_release));
+        let group = entry.0.min(groups.len() - 1);
         let preferences = Preferences::load(prefs_path.as_deref()).unwrap_or_default();
         let town = TownControls::new(
             window,
@@ -1452,11 +1518,7 @@ impl Dialog {
             cleanup_controls::OPEN,
             WS_TABSTOP | BS_OWNERDRAW as u32,
         )?;
-        let cleanup = RefCell::new(CleanupControls::new(
-            window,
-            progress_path.clone(),
-            group_limit,
-        )?);
+        let cleanup = RefCell::new(CleanupControls::new(window, progress_path.clone(), groups)?);
         let section = control(
             window,
             w!("COMBOBOX"),
@@ -1465,7 +1527,7 @@ impl Dialog {
             SECTION,
             WS_TABSTOP | CBS_DROPDOWNLIST as u32,
         )?;
-        for (title, _) in &GROUPS[..group_limit] {
+        for (title, _) in groups {
             combo_add(section, title);
         }
         unsafe {
@@ -1473,6 +1535,7 @@ impl Dialog {
             SendMessageW(section, CB_SETCURSEL, group, 0);
         }
         let mut rows = [null_mut(); ROWS];
+        let mut reward_labels = [null_mut(); ROWS];
         for (index, row) in rows.iter_mut().enumerate() {
             *row = control(
                 window,
@@ -1481,6 +1544,15 @@ impl Dialog {
                 (222, 235 + index as i32 * 37, 595, 36),
                 FIRST_ROW + index as u16,
                 WS_TABSTOP | BS_CHECKBOX as u32 | BS_MULTILINE as u32,
+            )?;
+            // A static caption keeps read-only rewards legible on a dark background.
+            reward_labels[index] = control(
+                window,
+                w!("STATIC"),
+                "",
+                (222, 236 + index as i32 * 37, 595, 35),
+                0,
+                windows_sys::Win32::System::SystemServices::SS_NOPREFIX,
             )?;
         }
         let claim_reward = control(
@@ -1630,7 +1702,7 @@ impl Dialog {
             standalone,
             preview,
             group,
-            group_limit,
+            groups,
             prefs_path,
             progress_path,
             preferences,
@@ -1780,6 +1852,7 @@ impl Dialog {
                     (BUILD_CHARACTER, "Character for Build Planner"),
                     (BUILD_LEVEL, "Character level"),
                     (CAMPAIGN_EDITION, "Game edition"),
+                    (LEAGUE_PROFILE, "League profile, optional"),
                     (EDITION_CHARACTER, "Character name"),
                     (EDITION_START, "Starting point"),
                     (EDITION_REVIEW, "Campaign selection preview"),
@@ -1899,6 +1972,7 @@ impl Dialog {
                 ],
             ),
             rows,
+            reward_labels,
         };
         dialog.read_observed();
         dialog.reload_names(None);
@@ -2385,10 +2459,10 @@ impl Dialog {
     }
 
     fn show_filtered(&mut self, group: usize, character: &str, page: Section) -> io::Result<()> {
-        if group >= self.group_limit {
+        if group >= self.groups.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "That reward section is for Early Access.",
+                "This act is outside the selected campaign. Review Campaign Edition.",
             ));
         }
         self.checklist.filter_to(character)?;
@@ -2583,7 +2657,7 @@ impl Dialog {
         label(
             self.edition.review,
             &config.pending.as_ref().map_or_else(
-                || "The game log identifies zones. Choose your edition, league profile, and starting point here. Select Preview selection to see the destination and any changes to your saved progress.".into(),
+                || self.edition.draft_help(),
                 |pending| format!("{EDITION_RESTART}\r\n\r\n{}", pending.review),
             ),
         );
@@ -2605,32 +2679,38 @@ impl Dialog {
             }
             return Some(());
         }
-        if [
-            CAMPAIGN_EDITION,
-            LEAGUE_PROFILE,
-            EDITION_CHARACTER,
-            EDITION_START,
-        ]
-        .contains(&id)
-        {
+        if matches!(
+            (id, notification),
+            (CAMPAIGN_EDITION | EDITION_START, CBN_SELCHANGE)
+                | (LEAGUE_PROFILE | EDITION_CHARACTER, EN_CHANGE)
+        ) {
+            let mut help = self.edition.draft_help();
+            if self.edition.previewed.is_some() {
+                help.push_str("\r\n\r\nSelection edited. Preview it again before saving.");
+            }
             self.edition.clear_preview();
-            label(
-                self.edition.review,
-                "Selection edited. Preview it again before saving.",
-            );
+            label(self.edition.review, &help);
             return Some(());
         }
         if notification != BN_CLICKED || ![EDITION_PREVIEW, EDITION_SAVE].contains(&id) {
             return None;
         }
         let root = self.prefs_path.as_deref()?.parent()?.to_path_buf();
+        if id == EDITION_PREVIEW {
+            self.edition.clear_preview();
+        }
         let result = self.edition.selection().and_then(|selection| {
             if id == EDITION_PREVIEW {
-                self.edition.clear_preview();
                 let review = selection.preview(&root)?;
                 self.edition.previewed = Some((selection, review.clone()));
-                unsafe { EnableWindow(self.edition.save, 1) };
-                Ok(review.text)
+                unsafe {
+                    EnableWindow(self.edition.save, 1);
+                    InvalidateRect(self.edition.preview, null(), 0);
+                }
+                Ok(format!(
+                    "Preview ready. Select Save for next launch to use this profile.\r\n\r\n{}",
+                    review.text
+                ))
             } else {
                 let Some((_, reviewed)) = self
                     .edition
@@ -2638,6 +2718,7 @@ impl Dialog {
                     .take()
                     .filter(|(draft, _)| draft == &selection)
                 else {
+                    self.edition.clear_preview();
                     return Err(io::Error::other("Review the preview before saving."));
                 };
                 self.edition.clear_preview();
@@ -2997,7 +3078,7 @@ impl Dialog {
             ),
             Section::Edition => (
                 "Campaign Edition",
-                "Choose a route and a local profile for the character you plan to play.",
+                "Choose Full Release 1.0 for Acts 1–6 or reopen an Early Access profile.",
             ),
             Section::Craft => (
                 "Smart Rolling",
@@ -3086,7 +3167,7 @@ impl Dialog {
             ),
             Section::Campaign => (
                 "Campaign Guide",
-                "Find a zone, quest, NPC, item or reward in the active route.",
+                "Search for a quest or reward, or browse zones by act.",
             ),
         };
         draw_text(
@@ -3172,7 +3253,7 @@ impl Dialog {
                 );
                 return;
             }
-            for index in 0..=GROUPS[self.group].1.len() as i32 {
+            for index in 0..=self.groups[self.group].1.len() as i32 {
                 let top = 234 + index * 37;
                 fill(dc, box_at(222, top, 817, top + 1), RULE);
             }
@@ -3369,10 +3450,10 @@ impl Dialog {
         } else if self.page == Section::Edition {
             for (text, x, top) in [
                 ("Game edition", 222, 183),
-                ("League profile (blank for Default)", 530, 183),
+                ("League profile (optional)", 530, 183),
                 ("Character name", 222, 245),
                 ("Starting point", 530, 245),
-                ("Selection preview", 222, 358),
+                ("Profile and progress", 222, 358),
             ] {
                 draw_text(
                     dc,
@@ -3598,8 +3679,16 @@ impl Dialog {
             pace_controls::BACK => ("Overlay & Tracking", false),
             pace_controls::APPLY => ("Use manual level", false),
             pace_controls::CLEAR => ("Clear manual level", false),
-            campaign_controls::CURRENT => ("Current objective", false),
-            campaign_controls::RECAP => ("Session recap", false),
+            campaign_controls::CURRENT => (
+                "Current objective",
+                self.campaign.selected_view(campaign_controls::CURRENT),
+            ),
+            campaign_controls::RECAP => (
+                "Session recap",
+                self.campaign.selected_view(campaign_controls::RECAP),
+            ),
+            campaign_controls::CLEAR_SEARCH => ("Clear", false),
+            campaign_controls::OPEN_EDITION => ("Campaign Edition", false),
             campaign_controls::REVEAL => (self.campaign.reveal_title(), false),
             campaign_controls::REPORT => (self.campaign.report_title(), false),
             campaign_controls::COPY_REPORT => ("Copy report", false),
@@ -3729,6 +3818,8 @@ impl Dialog {
             route_controls::REVEAL,
             campaign_controls::CURRENT,
             campaign_controls::RECAP,
+            campaign_controls::CLEAR_SEARCH,
+            campaign_controls::OPEN_EDITION,
             campaign_controls::REVEAL,
             campaign_controls::REPORT,
             campaign_controls::COPY_REPORT,
@@ -3787,7 +3878,6 @@ impl Dialog {
                 | LINK_BUILD
                 | CRAFT_SAVE
                 | INSPECT_PASTE
-                | EDITION_PREVIEW
                 | SAVE_CHOICE
                 | PREVIEW_OVERLAY
                 | cleanup_controls::PIN
@@ -3795,7 +3885,12 @@ impl Dialog {
                 | OPEN_TOOL
                 | timer_controls::CLOCK
                 | guide_update_controls::APPLY
-        );
+        ) || item.CtlID as u16
+            == if self.edition.previewed.is_some() {
+                EDITION_SAVE
+            } else {
+                EDITION_PREVIEW
+            };
         let background = if selected || pressed || focused {
             SELECTED
         } else if primary && !disabled {
@@ -3917,7 +4012,9 @@ impl Dialog {
                 SETTINGS_NAV => Some(Section::Overlay),
                 BUILD_NAV => Some(Section::Build),
                 PROGRESS_NAV => Some(Section::Progress),
-                EDITION_NAV | profile_controls::BACK => Some(Section::Edition),
+                EDITION_NAV | profile_controls::BACK | campaign_controls::OPEN_EDITION => {
+                    Some(Section::Edition)
+                }
                 profile_controls::OPEN => Some(Section::Profiles),
                 CRAFT_NAV => Some(Section::Craft),
                 INSPECT_NAV => Some(Section::Tools),
@@ -4259,7 +4356,7 @@ impl Dialog {
         }
         if id == SECTION && notification == CBN_SELCHANGE {
             let selection = unsafe { SendMessageW(source, CB_GETCURSEL, 0, 0) } as usize;
-            if selection < self.group_limit {
+            if selection < self.groups.len() {
                 self.group = selection;
                 self.refresh(None);
                 unsafe { InvalidateRect(self.window, null(), 0) };
@@ -4289,7 +4386,7 @@ impl Dialog {
             return Some(());
         }
         let index = id.checked_sub(FIRST_ROW)? as usize;
-        let reward = GROUPS[self.group].1.get(index)?;
+        let reward = self.groups[self.group].1.get(index)?;
         if notification != BN_CLICKED || source != self.rows[index] {
             return None;
         }
@@ -4367,7 +4464,7 @@ impl Dialog {
     }
 
     fn choice_rewards(&self) -> impl Iterator<Item = &'static Reward> {
-        GROUPS[self.group]
+        self.groups[self.group]
             .1
             .iter()
             .filter(|reward| !reward.choices.is_empty())
@@ -4461,7 +4558,7 @@ impl Dialog {
             let open = self.page == Section::Cleanup && !gated;
             cleanup.show(open);
             if open {
-                cleanup.render(&self.checklist, self.group_limit);
+                cleanup.render(&self.checklist, self.groups);
             }
         }
         for handle in self.settings_fields.into_iter().chain(self.tracking_fields) {
@@ -4575,7 +4672,7 @@ impl Dialog {
             self.settings_fields[3],
             &format!("{}%", self.preferences.transparency.min(100)),
         );
-        let rewards = GROUPS[self.group].1;
+        let rewards = self.groups[self.group].1;
         let claimed = rewards
             .iter()
             .filter(|reward| self.checklist.checked(reward.id))
@@ -4592,6 +4689,7 @@ impl Dialog {
         };
         label(self.header, &header);
         for (index, &row) in self.rows.iter().enumerate() {
+            set_visible(self.reward_labels[index], false);
             if !rewards_visible || gated {
                 label(row, "");
                 set_visible(row, false);
@@ -4619,8 +4717,14 @@ impl Dialog {
                 label(row, &format!("{title}\r\n{effect}"));
                 unsafe {
                     SendMessageW(row, BM_SETCHECK, usize::from(confirmation.is_some()), 0);
-                    EnableWindow(row, i32::from(active.is_some() && !observed));
-                    set_visible(row, rewards_visible);
+                    let editable = active.is_some() && !observed;
+                    EnableWindow(row, i32::from(editable));
+                    set_visible(row, editable);
+                    if !editable {
+                        let caption = self.reward_labels[index];
+                        label(caption, &format!("{title}\r\n{effect}"));
+                        set_visible(caption, true);
+                    }
                 }
             } else {
                 unsafe { ShowWindow(row, SW_HIDE) };
@@ -4766,13 +4870,16 @@ impl Dialog {
             "This report is read-only. Use Campaign Edition to preview a different profile."
                 .to_owned()
         } else if self.page == Section::Edition {
-            "Preview changes before switching profiles. Original Early Access saves stay available."
+            "Preview first, then save and restart the overlay. Early Access saves stay available."
                 .to_owned()
         } else if self.page == Section::Craft {
             "Save target to apply hotkey changes. Ctrl+Shift+L checks. Ctrl+Shift+K rolls once when ready."
                 .to_owned()
         } else if self.preview {
             "Preview only • Checks are discarded when you close this window.".to_owned()
+        } else if self.group >= 4 && self.groups.len() == reward_catalog::groups(true).len() {
+            "Check each reward after using it. Visiting a zone leaves its rewards unchecked."
+                .to_owned()
         } else {
             match self.reward_history {
                 Some(HistoryStatus::Checking) => "Checking older log entries. More rewards may be confirmed shortly.",
@@ -5086,7 +5193,7 @@ unsafe extern "system" fn window_proc(
             } else {
                 data.dwData
                     .checked_sub(FILTER_REWARDS)
-                    .filter(|&group| group < GROUPS.len())
+                    .filter(|&group| group < reward_catalog::groups(true).len())
             };
             if let Some(group) = group
                 && (1..=160).contains(&data.cbData)
@@ -7244,7 +7351,7 @@ mod tests {
                 );
                 assert_eq!(
                     unsafe { SendMessageW(full.item(SECTION), CB_GETCOUNT, 0, 0) },
-                    4
+                    6
                 );
                 assert!(window_text(full.item(CHARACTER)).is_empty());
                 assert!(!full.checked(1));

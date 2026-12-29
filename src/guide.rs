@@ -27,6 +27,7 @@ use crate::{
     town_errands::{Confirmation, Errand, Visit},
 };
 
+pub const FULL_RELEASE_VERSION: &str = "1.0 route • Acts 1–6";
 const DEFAULT_ROUTE: &str = include_str!("../routes/poe2-early-access.json");
 const BEIRA_OBJECTIVE: &str = "beira-cold-resistance";
 
@@ -241,24 +242,43 @@ impl Guide {
     }
 
     pub fn bundled(edition: Edition) -> io::Result<Self> {
-        let mut guide = Self::parse(DEFAULT_ROUTE)?;
-        if guide.route != RouteIdentity::bundled() {
+        let mut route: RouteFile =
+            serde_json::from_str(DEFAULT_ROUTE.trim_start_matches('\u{feff}'))?;
+        if route.family.as_deref() != Some("poe2")
+            || route.edition.as_deref() != Some("early-access")
+        {
             return Err(io::Error::other("The bundled route has the wrong identity"));
         }
         if edition == Edition::FullRelease {
-            guide.route = RouteIdentity::full_release();
-            guide.coverage_notice = Some("Full Release 1.0 · Acts 1–4 provisional".into());
-            if let Some(&index) = guide.page_ids.get("heart-of-the-tribe") {
-                for step in &mut guide.pages[index].steps {
-                    if let Step::WithRules(rules) = step
-                        && rules.id == "defeat-tavakai"
-                    {
-                        rules.text = "Defeat Tavakai and follow the in-game story dialogue back to Kingsmarch.".into();
-                    }
+            // Validate links only after both editions' shared pages and the new exits are in place.
+            let corrections: Vec<Page> =
+                serde_json::from_str(include_str!("../routes/poe2-full-release-overrides.json"))?;
+            let mut changed = BTreeSet::new();
+            for page in corrections {
+                if !changed.insert(page.id.clone()) {
+                    return Err(io::Error::other(format!(
+                        "Duplicate release page {}",
+                        page.id
+                    )));
+                }
+                if let Some(original) = route.pages.iter_mut().find(|old| old.id == page.id) {
+                    *original = page;
+                } else {
+                    // Keep newly introduced zones within their act for manual paging.
+                    let next = route
+                        .pages
+                        .partition_point(|earlier| earlier.act <= page.act);
+                    route.pages.insert(next, page);
                 }
             }
+            let late: Vec<Page> =
+                serde_json::from_str(include_str!("../routes/poe2-full-release-late.json"))?;
+            route.pages.extend(late);
+            route.edition = Some("full-release".into());
+            route.version = FULL_RELEASE_VERSION.into();
+            route.coverage_notice = None;
         }
-        Ok(guide)
+        Self::from_route(route, DEFAULT_ROUTE)
     }
 
     #[cfg(windows)]
@@ -326,6 +346,10 @@ impl Guide {
             .is_some_and(|rules| rules.reward_id.is_some())
     }
 
+    pub fn campaign_acts(&self) -> u8 {
+        if self.full_release() { 6 } else { 4 }
+    }
+
     pub fn full_release(&self) -> bool {
         self.route.family == "poe2" && self.route.edition == "full-release"
     }
@@ -333,6 +357,10 @@ impl Guide {
     fn parse(source: &str) -> io::Result<Self> {
         let source = source.trim_start_matches('\u{feff}');
         let route: RouteFile = serde_json::from_str(source)?;
+        Self::from_route(route, source)
+    }
+
+    fn from_route(route: RouteFile, source: &str) -> io::Result<Self> {
         let catalog_linked = route
             .pages
             .iter()
@@ -957,6 +985,7 @@ impl Tracker {
     fn at_story_handoff(&self) -> bool {
         self.guide.full_release()
             && self.guide.pages[self.page].id == "kingsmarch"
+            && !self.completed_key("sail-to-oriath")
             && matches!(
                 self.starts.get(self.route_profile()),
                 Some(Start::Interludes | Start::NewStory)
@@ -980,7 +1009,7 @@ impl Tracker {
             return Some("Atlas retained · Choose the new story in Campaign Edition");
         }
         if self.at_story_handoff() {
-            return Some("Act 5 handoff · Follow the story quest in Kingsmarch");
+            return Some("Act 5 handoff · Sail from Kingsmarch to Oriath Harbour");
         }
         if self.guide.full_release() {
             if self
@@ -988,7 +1017,7 @@ impl Tracker {
                 .as_deref()
                 .is_some_and(|area| self.guide.find(area).is_none())
             {
-                return Some("Area outside provisional coverage · Check Campaign Edition");
+                return Some("Unrecognized area · Open Campaign Guide to find your quest");
             }
             if self.starts.get(self.route_profile()) == Some(&Start::Campaign)
                 && self
@@ -996,7 +1025,7 @@ impl Tracker {
                     .get(self.route_profile())
                     .is_some_and(|session| session.area.is_empty())
             {
-                return Some("Saved area unavailable · Enter a zone or browse Acts 1–4");
+                return Some("Saved area unavailable · Enter a zone or browse Acts 1–6");
             }
         }
         None
@@ -1257,6 +1286,19 @@ impl Tracker {
                 }
             }
         }
+        // A returning profile can arrive at the harbour without the old
+        // Act 4 boss check. Only its observed crossing ends the handoff.
+        if self.at_story_handoff()
+            && !on_detour
+            && self.follow
+            && next.is_some_and(|index| self.guide.pages[index].act >= 5)
+        {
+            changed |= self
+                .completed
+                .entry(self.route_profile().to_owned())
+                .or_default()
+                .insert("sail-to-oriath".into());
+        }
         self.transition_ready = zone.is_some();
         self.zone = zone;
         if self.follow {
@@ -1311,6 +1353,16 @@ impl Tracker {
         if wanted.is_none() && !arrived && (to_town || next.is_none()) {
             wanted = existing.or_else(|| {
                 let source = &self.guide.pages[previous?];
+                // Arriving in the next act or the Atlas hub completes this
+                // travel leg. A missed boss check still stays unchecked.
+                if source.act_exit
+                    && next.is_some_and(|index| {
+                        self.guide.pages[index].act > source.act
+                            || index + 1 == self.guide.pages.len()
+                    })
+                {
+                    return None;
+                }
                 let pending = self.pending_story_on(source).is_some();
                 (!source.town() && pending).then_some(source.id.as_str())
             });
@@ -1861,9 +1913,9 @@ impl Tracker {
                 .as_ref()
                 .map_or(reward.effect, |directions| directions.claim);
             return BrowserCurrent {
-                act: reward_catalog::GROUPS
+                act: reward_catalog::groups(self.guide.full_release())
                     .iter()
-                    .take(4)
+                    .take(usize::from(self.guide.campaign_acts()))
                     .position(|(_, rewards)| {
                         rewards.iter().any(|candidate| candidate.id == reward.id)
                     })
@@ -2044,7 +2096,7 @@ impl Tracker {
             return match (self.completed_key(step.id()), self.step_visible(step)) {
                 (true, _) => "Confirmed · Corrected guidance",
                 (false, false) => "Earlier steps pending · Corrected guidance",
-                _ => "Unconfirmed · Corrected guidance",
+                _ => "To do · Corrected guidance",
             };
         }
         if self.completed_key(step.id()) {
@@ -2052,7 +2104,7 @@ impl Tracker {
         } else if !self.step_visible(step) {
             "Earlier steps pending"
         } else {
-            "Unconfirmed"
+            "To do"
         }
     }
 
@@ -2177,6 +2229,23 @@ impl Tracker {
 
     fn completed_destination_on(&self, page: &Page) -> Option<&str> {
         self.branch_destination(page)
+            .or_else(|| {
+                // Completed optional hand-ins can lead back to a later waypoint
+                // than the town's initial exit, even after consuming the reward.
+                page.steps
+                    .iter()
+                    .rev()
+                    .filter_map(Step::rules)
+                    .filter(|rules| {
+                        page.next.is_some()
+                            && rules.town_errand
+                            && rules.optional
+                            && self.completed_key(&rules.id)
+                    })
+                    .find_map(|rules| rules.destination.as_deref())
+                    .and_then(|area| self.guide.find_reference(area))
+                    .map(|index| self.guide.pages[index].title.as_str())
+            })
             .or_else(|| {
                 page.next
                     .as_deref()
@@ -3455,7 +3524,7 @@ mod tests {
         tracker.on_zone(Some("G1_4".into()));
         let story = tracker.page;
         let goal = tracker.next_objective().unwrap().text.to_owned();
-        let close_stops = candidates(5, Some(0), 0, |_| false)
+        let close_stops = candidates(reward_catalog::GROUPS, Some(0), 0, |_| false)
             .into_iter()
             .find(|trip| trip.stops == ["crowbell", "gembloom"])
             .unwrap();
@@ -3546,7 +3615,9 @@ mod tests {
 
         tracker.select_profile(Some("Fixture_Atlas".into()));
         tracker.starts.insert("fixture_atlas".into(), Start::Atlas);
-        let spirit = candidates(5, Some(0), 1, |_| false).pop().unwrap();
+        let spirit = candidates(reward_catalog::GROUPS, Some(0), 1, |_| false)
+            .pop()
+            .unwrap();
         plans.set("Fixture_Atlas", Some(Trip::from_candidate(&spirit, false)));
         tracker.sync_cleanup(plans.clone());
         assert_eq!(tracker.cleanup_stop().unwrap().2.id, "gembloom");
@@ -4030,6 +4101,139 @@ mod tests {
     }
 
     #[test]
+    fn release_log_follows_every_bundled_area_without_claiming_manual_rewards() -> io::Result<()> {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("six-act-zones-{}.txt", std::process::id()));
+        let mut file = fs::File::options()
+            .create_new(true)
+            .append(true)
+            .open(&path)?;
+        let mut log = crate::client_log::ClientLog::new(path.clone());
+        let guide = Guide::bundled(Edition::FullRelease)?;
+        let mut tracker = Tracker::new(guide, None);
+        tracker.select_profile(Some("Fixture_Runner".into()));
+        assert_eq!(tracker.guide.pages.len(), 98);
+        assert_eq!(
+            tracker
+                .guide
+                .pages
+                .iter()
+                .flat_map(Page::objectives)
+                .count(),
+            260
+        );
+        for index in 0..tracker.guide.pages.len() {
+            let aliases = tracker.guide.pages[index].areas.clone();
+            for alias in aliases {
+                let area = alias.to_ascii_uppercase();
+                writeln!(
+                    file,
+                    "2026/12/05 19:31:05 123 567 [DEBUG Client 42] Generating level 50 area \"{area}\""
+                )?;
+                tracker.apply_log(log.poll()?);
+                assert_eq!(tracker.page, index, "{area}");
+                assert!(tracker.campaign_notice().is_none(), "{area}");
+            }
+        }
+        assert_eq!(tracker.guide.pages[tracker.page].id(), "ziggurat-refuge");
+        assert!(tracker.detected_rewards().is_empty());
+        assert!(tracker.saved_return_page().is_none());
+        for step in tracker.guide.pages.iter().flat_map(Page::objectives) {
+            if tracker.reward_id(step.id()).is_some() {
+                assert!(!tracker.completed_key(step.id()), "{}", step.id());
+            }
+        }
+        drop(file);
+        drop(log);
+        fs::remove_file(path)
+    }
+
+    #[test]
+    fn six_act_route_tracks_the_release_client_and_preserves_manual_rewards() -> io::Result<()> {
+        let guide = Guide::bundled(Edition::FullRelease)?;
+        assert!(guide.full_release());
+        assert_eq!(guide.version, FULL_RELEASE_VERSION);
+        assert!(guide.pages.windows(2).all(|p| p[0].act <= p[1].act));
+        for (area, page) in [
+            ("g5_1", "oriath-harbour"),
+            ("G6_6_2", "nexus-of-nightmare"),
+            ("g_endgame_town", "ziggurat-refuge"),
+        ] {
+            assert_eq!(guide.pages[guide.find(area).unwrap()].id(), page);
+        }
+        for (area, position) in &guide.index {
+            assert_eq!(guide.find(&area.to_uppercase()), Some(*position));
+        }
+        assert_eq!(
+            guide
+                .pages
+                .iter()
+                .map(|page| page.act)
+                .collect::<BTreeSet<_>>(),
+            (1..=6).collect()
+        );
+        let linked: BTreeSet<_> = guide
+            .pages
+            .iter()
+            .flat_map(Page::objectives)
+            .filter_map(|step| step.rules()?.reward_id.as_deref())
+            .collect();
+        let catalog: BTreeSet<_> = reward_catalog::groups(true)
+            .iter()
+            .flat_map(|(_, group)| group.iter().map(|reward| reward.id))
+            .collect();
+        assert_eq!(linked, catalog);
+        for area in ["P1_town", "P2_1", "P3_2"] {
+            assert!(guide.find(area).is_none());
+        }
+        let mut tracker = Tracker::new(guide, None);
+        tracker.select_profile(Some("Fixture_Runner".into()));
+        for (zone, act, previous) in [
+            ("G1_1", 1, None),
+            ("G2_1", 2, Some(1)),
+            ("G3_1", 3, Some(2)),
+            ("G4_town", 4, Some(3)),
+            ("G5_1", 5, Some(4)),
+            ("G5_16", 5, Some(5)),
+            ("G6_town", 6, Some(5)),
+            ("G6_6_2", 6, Some(6)),
+            ("G_Endgame_Town", 6, Some(6)),
+        ] {
+            tracker.on_zone(Some(zone.into()));
+            assert_eq!(tracker.guide.pages[tracker.page].act, act, "{zone}");
+            assert_eq!(
+                tracker.review_act().map(|(value, _)| value),
+                previous,
+                "{zone}"
+            );
+            assert!(tracker.campaign_notice().is_none());
+            assert!(tracker.objectives().next().is_some(), "{zone}");
+        }
+        tracker.on_zone(Some("G5_town".into()));
+        let key = tracker.route_profile().to_owned();
+        tracker.completed.entry(key).or_default().extend(
+            ["find-cisterns", "retrieve-veronica", "collect-arena-book"].map(str::to_owned),
+        );
+        assert_eq!(
+            tracker.completed_page_destination(),
+            Some("Plaza of Patrons")
+        );
+        tracker.on_zone(Some("G_Endgame_Town".into()));
+        assert!(!tracker.completed_key("claim-refuge-book"));
+        assert!(!tracker.completed_key("defeat-final-beast"));
+        assert!(tracker.guide.page_with_id("ziggurat-refuge").is_some());
+        let saved = tracker.progress();
+        let restored = Tracker::new(Guide::bundled(Edition::FullRelease)?, Some(saved));
+        assert_eq!(restored.guide.pages[restored.page].id(), "ziggurat-refuge");
+        let ea = Guide::bundled(Edition::EarlyAccess)?;
+        assert!(ea.find("G5_1").is_none());
+        assert_eq!(ea.pages.len(), 70);
+        assert_eq!(ea.version, "0.5.5 route • Acts 1–4");
+        assert_eq!(ea.identity(), &RouteIdentity::bundled());
+        Ok(())
+    }
+
+    #[test]
     fn bundled_acts_link_each_reward_and_validate_the_catalog_reference() {
         let guide = Guide::load(None).expect("bundled guide");
         let linked: BTreeSet<_> = guide
@@ -4102,6 +4306,39 @@ mod tests {
         tracker.guide.pages[tracker.page]
             .objective(next.index)
             .map(Step::id)
+    }
+
+    #[test]
+    fn the_fourth_dream_requires_three_confirmed_rescues_in_any_order() {
+        let dreams = [
+            ("G6_2", "free-asala", "Asala's Dream"),
+            ("G6_3", "free-doryani", "Doryani's Dream"),
+            ("G6_4", "free-tavakai", "Tavakai's Dream"),
+        ];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let mut tracker = Tracker::new(Guide::bundled(Edition::FullRelease).unwrap(), None);
+            tracker.select_profile(Some("Test_Dreamer".into()));
+            enter_area(&mut tracker, "G6_1");
+            check_step(&mut tracker, "expanse-find-dreams");
+            let mut remaining = BTreeSet::from([0, 1, 2]);
+            for i in order {
+                assert_eq!(
+                    tracker.completed_page_destination(),
+                    Some(dreams[*remaining.first().unwrap()].2)
+                );
+                remaining.remove(&i);
+                assert_ne!(next_step(&tracker), Some("open-oriana-dream"));
+                enter_area(&mut tracker, dreams[i].0);
+                assert!(!tracker.completed_key(dreams[i].1));
+                check_step(&mut tracker, dreams[i].1);
+                enter_area(&mut tracker, "G6_1");
+            }
+            assert_eq!(next_step(&tracker), Some("open-oriana-dream"));
+            check_step(&mut tracker, "open-oriana-dream");
+            enter_area(&mut tracker, "G6_5");
+            assert!(tracker.completed_key("enter-orianas-dream"));
+            assert!(!tracker.completed_key("claim-oriana-book"));
+        }
     }
 
     #[test]

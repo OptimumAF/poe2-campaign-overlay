@@ -1,5 +1,6 @@
 use super::*;
 use crate::campaign_browser::{self, ReportTarget, Snapshot};
+use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 
 pub(super) const QUERY: u16 = 756;
 pub(super) const ACT: u16 = 757;
@@ -11,6 +12,8 @@ pub(super) const DETAIL: u16 = 762;
 pub(super) const REPORT: u16 = 801;
 pub(super) const CORRECTION: u16 = 802;
 pub(super) const COPY_REPORT: u16 = 803;
+pub(super) const CLEAR_SEARCH: u16 = 930;
+pub(super) const OPEN_EDITION: u16 = 931;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum View {
@@ -23,6 +26,8 @@ pub(super) struct BrowserControls {
     window: HWND,
     context: HWND,
     query: HWND,
+    clear_search: HWND,
+    open_edition: HWND,
     act: HWND,
     current: HWND,
     recap: HWND,
@@ -57,14 +62,28 @@ impl BrowserControls {
                 WS_TABSTOP | BS_OWNERDRAW as u32,
             )
         };
-        let context = field(w!("STATIC"), 0, (222, 112, 421, 20), 0)?;
+        let context = field(
+            w!("STATIC"),
+            0,
+            (222, 112, 421, 20),
+            SS_ENDELLIPSIS | SS_NOPREFIX,
+        )?;
         let query = field(
             w!("EDIT"),
             QUERY,
-            (222, 162, 391, 29),
+            (222, 162, 312, 29),
             WS_TABSTOP | ES_AUTOHSCROLL as u32,
         )?;
-        unsafe { SendMessageW(query, EM_SETLIMITTEXT, 128, 0) };
+        unsafe {
+            SendMessageW(query, EM_SETLIMITTEXT, 128, 0);
+            SendMessageW(
+                query,
+                EM_SETCUEBANNER,
+                1,
+                w!("Quest, area or Act 5") as LPARAM,
+            );
+        }
+        let clear_search = button(CLEAR_SEARCH, "Clear", (542, 162, 71, 29))?;
         let act = field(
             w!("COMBOBOX"),
             ACT,
@@ -74,21 +93,19 @@ impl BrowserControls {
         let current = button(CURRENT, "Current objective", (222, 204, 171, 31))?;
         let recap = button(RECAP, "Session recap", (403, 204, 140, 31))?;
         let reveal = button(REVEAL, "Reveal guide details", (627, 204, 190, 31))?;
-        let count = field(w!("STATIC"), 0, (222, 249, 595, 19), 0)?;
+        let count = field(w!("STATIC"), 0, (222, 249, 595, 19), SS_NOPREFIX)?;
         let results = field(
             w!("LISTBOX"),
             RESULTS,
-            (222, 272, 595, 119),
-            WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32,
+            (222, 272, 595, 121),
+            WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY as u32,
         )?;
         let detail = field(
             w!("EDIT"),
             DETAIL,
-            (222, 417, 595, 167),
+            (222, 432, 595, 152),
             WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
         )?;
-        let report = button(REPORT, "Report this step", (630, 390, 187, 25))?;
-        let copy_report = button(COPY_REPORT, "Copy report", (222, 390, 159, 25))?;
         let correction = field(
             w!("EDIT"),
             CORRECTION,
@@ -96,10 +113,15 @@ impl BrowserControls {
             WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL) as u32,
         )?;
         unsafe { SendMessageW(correction, EM_SETLIMITTEXT, 600, 0) };
+        let open_edition = button(OPEN_EDITION, "Campaign Edition", (222, 398, 171, 27))?;
+        let copy_report = button(COPY_REPORT, "Copy report", (222, 398, 159, 27))?;
+        let report = button(REPORT, "Report this step", (630, 398, 187, 27))?;
         Ok(Self {
             window,
             context,
             query,
+            clear_search,
+            open_edition,
             act,
             current,
             recap,
@@ -125,6 +147,8 @@ impl BrowserControls {
     pub(super) fn first(&self) -> HWND {
         if self.draft.is_some() {
             self.correction
+        } else if self.snapshot.is_none() {
+            self.open_edition
         } else if self.masked() {
             self.reveal
         } else {
@@ -151,10 +175,8 @@ impl BrowserControls {
     }
 
     pub(super) fn enter(&mut self, path: Option<&std::path::Path>, actor: Option<&str>) {
-        self.revealed = false;
         self.draft = None;
-        self.view = View::Current;
-        self.selected = None;
+        self.reset_browse();
         self.load_saved(path, actor);
         self.render();
     }
@@ -180,15 +202,35 @@ impl BrowserControls {
         });
         self.snapshot = Some(snapshot);
         if context_changed {
-            self.revealed = false;
-            self.view = View::Current;
-            self.selected = None;
+            self.reset_browse();
         }
         self.render();
     }
 
+    fn reset_browse(&mut self) {
+        self.revealed = false;
+        self.view = View::Current;
+        self.selected = None;
+        self.clear_filters();
+    }
+
+    fn clear_filters(&self) {
+        if !window_text(self.query).is_empty() {
+            label(self.query, "");
+        }
+        unsafe { SendMessageW(self.act, CB_SETCURSEL, 0, 0) };
+    }
+
     pub(super) fn status(&self) -> &str {
         &self.status
+    }
+
+    pub(super) fn selected_view(&self, id: u16) -> bool {
+        self.draft.is_none()
+            && matches!(
+                (id, self.view),
+                (CURRENT, View::Current) | (RECAP, View::Recap)
+            )
     }
 
     pub(super) fn reveal_title(&self) -> &'static str {
@@ -229,7 +271,7 @@ impl BrowserControls {
             );
             return;
         }
-        for (text, left) in [("Search the campaign", 222), ("Act", 629)] {
+        for (text, left) in [("Search by area, quest or reward", 222), ("Act", 629)] {
             draw_text(
                 dc,
                 box_at(left, 142, 817, 160),
@@ -248,6 +290,7 @@ impl BrowserControls {
         }
         for handle in [
             self.query,
+            self.clear_search,
             self.act,
             self.current,
             self.recap,
@@ -256,6 +299,15 @@ impl BrowserControls {
         ] {
             set_visible(handle, visible && self.draft.is_none());
         }
+        set_visible(
+            self.open_edition,
+            visible
+                && self.draft.is_none()
+                && self
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|guide| guide.edition == "early-access"),
+        );
         set_visible(self.correction, visible && self.draft.is_some());
         set_visible(self.copy_report, visible && self.draft.is_some());
         set_visible(
@@ -314,26 +366,29 @@ impl BrowserControls {
         let masked = self.masked();
         let ready = self.snapshot.is_some();
         let browsing = self.draft.is_none();
+        let query = window_text(self.query);
+        let selected_act = self.selected_act();
+        let filtered = !query.is_empty() || selected_act.is_some();
+        unsafe {
+            EnableWindow(
+                self.clear_search,
+                i32::from(ready && !masked && browsing && filtered),
+            );
+        }
         for handle in [self.query, self.act, self.results] {
             unsafe { EnableWindow(handle, i32::from(ready && !masked && browsing)) };
         }
         for handle in [self.current, self.recap, self.reveal] {
-            unsafe { EnableWindow(handle, i32::from(browsing)) };
+            unsafe { EnableWindow(handle, i32::from(ready && browsing)) };
         }
         label(
             self.context,
             &self.snapshot.as_ref().map_or_else(
                 || "Campaign guide unavailable".into(),
                 |snapshot| {
-                    let route = if snapshot.edition == "full-release"
-                        && !snapshot.version.contains("correction r")
-                    {
-                        "Full Release 1.0 · provisional".to_owned()
-                    } else {
-                        snapshot.version.clone()
-                    };
                     format!(
-                        "{}  ·  {route}",
+                        "{}  ·  {}",
+                        snapshot.version,
                         snapshot
                             .character
                             .as_deref()
@@ -351,9 +406,8 @@ impl BrowserControls {
             self.render_detail();
             return;
         }
-        let query = window_text(self.query);
         self.matches = self.snapshot.as_ref().map_or_else(Vec::new, |snapshot| {
-            snapshot.search(&query, self.selected_act(), self.revealed)
+            snapshot.search(&query, selected_act, self.revealed)
         });
         unsafe { SendMessageW(self.results, LB_RESETCONTENT, 0, 0) };
         if let Some(snapshot) = &self.snapshot {
@@ -376,12 +430,21 @@ impl BrowserControls {
         let count = if masked {
             "Spoiler light · Reveal details to browse or search this route.".into()
         } else if !ready {
-            "The campaign index needs a readable route.".into()
+            "Open Campaign Edition to choose a guide, then restart the overlay.".into()
         } else if self.matches.is_empty() {
-            "No matches".into()
-        } else if query.trim().is_empty() {
+            "No matches for this search".into()
+        } else if self.snapshot.as_ref().is_some_and(|snapshot| {
+            self.matches
+                .iter()
+                .all(|index| snapshot.entries[*index].zone)
+        }) {
+            let noun = if self.matches.len() == 1 {
+                "zone"
+            } else {
+                "zones"
+            };
             format!(
-                "{} zones · Choose one to see its objectives",
+                "{} {noun} · Choose a zone to see its objectives",
                 self.matches.len()
             )
         } else if self.matches.len() == 1 {
@@ -401,7 +464,11 @@ impl BrowserControls {
             unsafe { EnableWindow(self.copy_report, i32::from(!correction.trim().is_empty())) };
             return;
         }
-        unsafe { EnableWindow(self.report, i32::from(self.report_target().is_some())) };
+        unsafe {
+            EnableWindow(self.report, i32::from(self.report_target().is_some()));
+            InvalidateRect(self.current, null(), 0);
+            InvalidateRect(self.recap, null(), 0);
+        }
         let Some(snapshot) = &self.snapshot else {
             label(
                 self.detail,
@@ -411,8 +478,15 @@ impl BrowserControls {
         };
         let current = &snapshot.current;
         let masked = self.masked();
-        self.status = if self.using_overlay {
-            "The guide uses the running overlay's campaign and character.".into()
+        self.status = if snapshot.edition == "early-access" {
+            let source = if self.using_overlay {
+                "Live guide"
+            } else {
+                "Offline guide"
+            };
+            format!("{source} · Open Campaign Edition to preview Acts 1–6 in Full Release 1.0.")
+        } else if self.using_overlay {
+            "Live guide · Browsing here keeps the HUD on your current objective.".into()
         } else {
             "Offline guide · Showing the local campaign and saved progress.".into()
         };
@@ -439,16 +513,29 @@ impl BrowserControls {
                     resume.errand.as_deref().unwrap_or("None recorded"),
                 ),
             ),
-            View::Results => snapshot.entries.iter().find(|entry| self.selected.as_deref() == Some(entry.key.as_str()))
-                .filter(|entry| self.matches.iter().any(|index| snapshot.entries[*index].key == entry.key))
+            View::Results => self.selected_entry(snapshot)
                 .map_or_else(
-                    || "Try a shorter name or choose All acts.".into(),
+                    || {
+                        if snapshot.edition == "early-access" {
+                            "Try a shorter name or select Clear.\r\n\r\nEarly Access covers Acts 1–4. Open Campaign Edition for Acts 5 and 6.".into()
+                        } else {
+                            "Try an area or quest name, or select Clear to browse all acts.".into()
+                        }
+                    },
                     |entry| format!("{}\r\n\r\n{}", entry.caption(), entry.detail),
                 ),
         };
         if window_text(self.detail) != report {
             label(self.detail, &report);
         }
+    }
+
+    fn selected_entry<'a>(&self, snapshot: &'a Snapshot) -> Option<&'a campaign_browser::Entry> {
+        let key = self.selected.as_deref()?;
+        self.matches
+            .iter()
+            .map(|index| &snapshot.entries[*index])
+            .find(|entry| entry.key == key)
     }
 
     fn report_target(&self) -> Option<ReportTarget> {
@@ -458,11 +545,7 @@ impl BrowserControls {
         let snapshot = self.snapshot.as_ref()?;
         match self.view {
             View::Current => snapshot.report_target(None),
-            View::Results => snapshot
-                .entries
-                .iter()
-                .find(|entry| self.selected.as_deref() == Some(entry.key.as_str()))
-                .and_then(|entry| snapshot.report_target(Some(entry))),
+            View::Results => snapshot.report_target(Some(self.selected_entry(snapshot)?)),
             View::Recap => None,
         }
     }
@@ -479,7 +562,9 @@ impl BrowserControls {
         self.render();
         self.show(true);
         unsafe {
-            SetFocus(if closing {
+            SetFocus(if closing && self.report_target().is_none() {
+                self.first()
+            } else if closing {
                 self.report
             } else {
                 self.correction
@@ -514,6 +599,14 @@ impl BrowserControls {
             _ => {}
         }
         match (id, notification) {
+            (CLEAR_SEARCH, BN_CLICKED) if !self.masked() => {
+                self.clear_filters();
+                unsafe { SetFocus(self.query) };
+                self.view = View::Results;
+                self.selected = None;
+                self.render();
+                return Some(());
+            }
             (CURRENT | RECAP, BN_CLICKED) => {
                 self.view = if id == CURRENT {
                     View::Current
