@@ -30,7 +30,7 @@ function Wait-For([scriptblock]$Test, [string]$Label) {
 function Read-CampaignArea([string]$Progress) {
     if (-not (Test-Path -LiteralPath $Progress)) { return }
     $saved = Get-Content -LiteralPath $Progress -Raw | ConvertFrom-Json
-    ($saved.routes | Where-Object { $_.route.family -eq 'poe2' -and $_.route.edition -eq 'early-access' }).area
+    ($saved.routes | Where-Object { $_.route.family -eq 'poe2' -and $_.route.edition -eq 'full-release' }).area
 }
 
 function Run([string]$Path, [string[]]$Arguments) {
@@ -133,7 +133,9 @@ public static class TestWindow {
     $custom = Join-Path $Assets 'Game Drive Fixture\Campaign Overlay'
     Run $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="{0}"' -f $custom))
     $exe = Join-Path $custom 'Campaign Overlay.exe'
-    Require ((Get-FileHash -LiteralPath $exe).Hash -eq (Get-FileHash -LiteralPath $portableExe).Hash) 'Installer executable differs from the portable executable.'
+    foreach ($file in $files) {
+        Require ((Get-FileHash -LiteralPath (Join-Path $custom $file)).Hash -eq (Get-FileHash -LiteralPath (Join-Path $portable $file)).Hash) "Installed $file differs from the portable copy."
+    }
     $uninstaller = (Get-ChildItem -LiteralPath $custom -Filter 'unins*.exe').FullName
     $appFiles = (Get-ChildItem -LiteralPath $custom -File -Force | Where-Object Name -NotMatch '^unins\d+\.(exe|dat|msg)$').Name
     Require ($null -eq (Compare-Object ($files | Sort-Object) ($appFiles | Sort-Object))) 'Unexpected file installed.'
@@ -158,11 +160,7 @@ public static class TestWindow {
     [void](Wait-For { [TestWindow]::TextChild($status, 'Game log not found') -ne [IntPtr]::Zero } 'missing-log state')
 
     $fixture = Join-Path (New-Item -ItemType Directory -Path (Join-Path $Assets 'Synthetic Logs')).FullName 'Client.txt'
-    @(
-        '2026/01/01 00:00:01 10 3ef23348 [INFO Client 42] : Example_Ranger (Ranger) is now level 2'
-        '2026/01/01 00:00:02 11 3ef23348 [DEBUG Client 42] Generating level 2 area "G1_2" with seed 1'
-        '2026/01/01 00:00:03 12 3ef23348 [INFO Client 42] : Example_Ranger has received +10% to [Resistances|Cold Resistance].'
-    ) | Set-Content -LiteralPath $fixture -Encoding ascii
+    'Synthetic fixture' | Set-Content -LiteralPath $fixture -Encoding ascii
     [void][TestWindow]::Post($status, 0x0111, [IntPtr]201, [IntPtr]::Zero)
     $picker = Wait-For { $h=[TestWindow]::Find($app.Id, 'Select the Path of Exile 2 client log'); if($h -ne [IntPtr]::Zero){$h} } 'Client.txt picker'
     $fileControl = [TestWindow]::GetDlgItem($picker, 0x047c)
@@ -174,16 +172,24 @@ public static class TestWindow {
     [void](Wait-For { [TestWindow]::TextChild($status, 'Waiting for PoE 2') -ne [IntPtr]::Zero } 'waiting state after log selection')
     $logPreference = Join-Path $custom 'log-settings.json'
     Require ((Get-Content -LiteralPath $logPreference -Raw | ConvertFrom-Json) -eq $fixture) 'Selected log path was not persisted.'
-    $progress = Join-Path $custom 'progress.json'
+    # Full Release starts tracking at the end of the selected log. Append
+    # the first zone and character after the native picker has finished.
+    $progress = Join-Path $custom 'progress.full-release._.json'
+    @(
+        '2026/01/01 00:00:01 10 3ef23348 [INFO Client 42] : Example_Ranger (Ranger) is now level 2'
+        '2026/01/01 00:00:02 11 3ef23348 [DEBUG Client 42] Generating level 2 area "G1_2" with seed 1'
+        '2026/01/01 00:00:03 12 3ef23348 [INFO Client 42] : Example_Ranger has received +10% to [Resistances|Cold Resistance].'
+    ) | Add-Content -LiteralPath $fixture -Encoding ascii
     [void](Wait-For { (Read-CampaignArea $progress) -eq 'clearfell' } 'fixture route progress')
     '2026/01/01 00:00:04 13 3ef23348 [DEBUG Client 42] Generating level 4 area "G1_4" with seed 1' | Add-Content -LiteralPath $fixture -Encoding ascii
     [void](Wait-For { (Read-CampaignArea $progress) -eq 'grelwood' } 'live fixture area transition')
     Require ((Get-Content -LiteralPath $progress -Raw | ConvertFrom-Json).observed_rewards.example_ranger.claimed -contains 'beira') 'Fixture Beira grant was not saved.'
     [void][TestWindow]::Post($status, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     Require ($app.WaitForExit(8000)) 'Overlay did not close from readiness window.'
-    Record 'Start menu launch showed missing-log state. File picker recovered to waiting state. Synthetic log followed two zones and backfilled Beira.'
+    Record 'Start menu launch showed missing-log state. File picker recovered to waiting state. Synthetic log followed two zones and observed the live Beira fixture.'
 
-    $rewards = Join-Path $custom 'rewards.json'
+    $rewards = Join-Path $custom 'rewards.full-release._.json'
+    $claims = Join-Path $custom 'reward-claims.full-release._.json'
     $checklist = Start-Process -FilePath (Join-Path $menu 'Permanent Rewards.lnk') -PassThru
     $rewardApp = Wait-For { Get-Process -Name 'Campaign Overlay' -ErrorAction SilentlyContinue | Where-Object Path -EQ $exe | Select-Object -First 1 } 'Permanent Rewards launch'
     $dialog = Wait-For { $h=[TestWindow]::Find($rewardApp.Id, 'Campaign Overlay Settings'); if($h -ne [IntPtr]::Zero){$h} } 'Permanent Rewards window'
@@ -200,12 +206,21 @@ public static class TestWindow {
     [void][TestWindow]::Value($dialog, 0x0111, [IntPtr]122, [TestWindow]::GetDlgItem($dialog, 122))
     [void][TestWindow]::Post($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     Require ($rewardApp.WaitForExit(8000)) 'Checklist did not close.'
-    $saved = Get-Content -LiteralPath $rewards -Raw | ConvertFrom-Json
-    Require ($saved.characters.example_ranger.claimed -contains 'crowbell') 'Ranger manual progress missing.'
-    Require ($saved.characters.example_monk.claimed -contains 'gembloom') 'Monk manual progress missing.'
+    $saved = Get-Content -LiteralPath $claims -Raw | ConvertFrom-Json
+    Require ($saved.example_ranger.rewards.crowbell.checked -eq $true) 'Ranger manual progress missing.'
+    Require ($saved.example_monk.rewards.gembloom.checked -eq $true) 'Monk manual progress missing.'
     Record 'Two character checklists saved independently through the installed Start menu entry.'
 
-    $savedFiles = @($progress,$rewards,$logPreference)
+    $resume = Start-Process -FilePath $exe -ArgumentList ('--log "{0}"' -f $fixture) -PassThru
+    $ready = Wait-For { $h=[TestWindow]::Find($resume.Id, 'PoE 2 Campaign Overlay'); if($h -ne [IntPtr]::Zero){$h} } 'release restart'
+    [void](Wait-For { [TestWindow]::TextChild($ready, 'Waiting for PoE 2') -ne [IntPtr]::Zero } 'restart log readiness')
+    '2026/01/01 00:00:06 15 3ef23348 [DEBUG Client 42] Generating level 67 area "G_Endgame_Town" with seed 1' | Add-Content -LiteralPath $fixture -Encoding ascii
+    [void](Wait-For { (Read-CampaignArea $progress) -eq 'ziggurat-refuge' } 'final town after restart')
+    [void][TestWindow]::Post($ready, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Require ($resume.WaitForExit(8000)) 'Endgame fixture did not close.'
+    Record 'New Full Release profile resumed and followed a live synthetic event to the Ziggurat Refuge.'
+
+    $savedFiles = @($progress,$rewards,$claims,$logPreference)
     $before = Get-FileHash -LiteralPath $savedFiles
     Run $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
     foreach ($hash in $before) { Require ((Get-FileHash -LiteralPath $hash.Path).Hash -eq $hash.Hash) 'An in-place update changed saved data.' }

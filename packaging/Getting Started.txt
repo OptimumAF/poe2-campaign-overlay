@@ -17,13 +17,19 @@ Open Smart Rolling from Start to build a target or try the Check banner with
 the sample item. Enable and save hotkeys only when you want to use them in
 PoE 2.
 
-The guide covers Early Access 0.5.5 Acts 1-4. The permanent rewards checklist
-also includes the Early Access Interludes.
+New players start on Full Release 1.0. The guide covers Acts 1-6 and the
+handoff to the Atlas. Use Settings > Campaign Guide to search by area, quest,
+reward or act. Check Act 5 and 6 rewards by hand after claiming them.
+
+Upgrading from Early Access? Choose Settings > Campaign Edition, then Full
+Release 1.0. Preview the starting point, save for next launch, close Settings
+and restart the overlay. Enter a zone to sync. Your Early Access progress
+and rewards stay in their own profile.
 
 To update, close the overlay and install to the same folder. The installer
-keeps progress.json, rewards.json, overlay-settings.json, build-link.json,
-item-tools.json, and log-settings.json. Uninstall removes the program and shortcuts and leaves your
-saved files in that folder. Use a different writable folder for a separate
+keeps your campaign profiles, character progress, checklists and settings.
+Uninstall removes the program and shortcuts and leaves your saved files in
+that folder. Use a different writable folder for a separate
 portable copy.
 
 The program reads the local game log, and stores settings and character

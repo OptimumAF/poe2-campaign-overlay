@@ -1,8 +1,8 @@
 # PoE 2 Campaign Overlay
 
-**[Download for Windows x64](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.2.0/PoE2-Campaign-Overlay-v0.2.0-Windows-x64-Setup.exe)** · [Latest release, portable ZIP, and checksums](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
+**[Download for Windows x64](https://github.com/OptimumAF/poe2-campaign-overlay/releases/download/v0.3.0/PoE2-Campaign-Overlay-v0.3.0-Windows-x64-Setup.exe)** · [Latest release, portable ZIP, and checksums](https://github.com/OptimumAF/poe2-campaign-overlay/releases/latest)
 
-A Windows companion that follows your PoE 2 campaign, tracks permanent rewards per character, and helps you review gear, builds, and crafting targets. The 1.0 guide in this checkout follows all six acts from the Riverbank to the Ziggurat Refuge. [Campaign coverage](docs/campaign-coverage.md)
+A Windows companion that follows your PoE 2 campaign, tracks permanent rewards per character, and helps you review gear, builds, and crafting targets. The bundled 1.0 guide follows all six acts from the Riverbank to the Ziggurat Refuge. [Campaign coverage](docs/campaign-coverage.md)
 
 **Upgrading from Early Access?** Open **Settings → Campaign Edition**, choose **Full Release 1.0**, then preview and save your starting point. Restart the overlay. Your original checklist and route stay available under Early Access. [Profile options](docs/campaign-editions.md)
 
