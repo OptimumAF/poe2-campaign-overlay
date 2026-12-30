@@ -3,8 +3,6 @@
 Run the benchmark from a Windows checkout using the pinned Rust toolchain.
 
 ```powershell
-$env:TEMP = 'D:\Dev\_Temp'
-$env:TMP = 'D:\Dev\_Temp'
 cargo test --release --locked windows_client_log_budget -- --ignored --nocapture
 ```
 
